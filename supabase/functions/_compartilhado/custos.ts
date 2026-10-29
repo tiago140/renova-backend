@@ -1,0 +1,199 @@
+// Custo da IA: política vigente (modo, modelos por rota, orçamento) e registro do custo de cada chamada.
+// Usado por descrever-item, ler-laudo, nova-api (pelo núcleo empacotado) e painel-ia.
+//
+// - politicaIa(): lê public.rv_ia_politica() com a chave de serviço (cache de 30 s por instância). Diz o modo
+//   EFETIVO: "economico" (padrão), "completo" ou "minimo" (orçamento do mês/dia estourado e nenhum gestor liberou).
+//   Falhou a leitura? Usa o econômico (nunca o caro).
+// - modeloPara(politica, rota): o modelo da rota no modo efetivo (rv_ajustes.ia_modelos); no mínimo, sempre Haiku.
+// - registrarCusto(): grava em public.rv_ia_custos (rv_ia_registrar_custo calcula o custo pelo preço em
+//   rv_ajustes.ia_precos). Só metadados: rota, modelo, tokens, tempo — nunca o texto nem a foto.
+// Preços e câmbio ficam no banco (Ajustes → Custo da IA); nada de preço fixo aqui.
+
+export type Origem = "app" | "painel" | "api";
+export type Rota =
+  | "corrigir" | "descrever" | "comparar" | "comparar_texto" | "ler_laudo"
+  | "painel_texto" | "painel_foto" | "painel_critico" | "painel_geral";
+export type ModoIa = "economico" | "completo" | "minimo";
+
+export const HAIKU = "claude-haiku-5-5";
+export const SONNET = "claude-sonnet-5-5";
+export const OPUS = "claude-opus-5-5";
+export const MODELOS_PERMITIDOS = [HAIKU, SONNET, OPUS];
+
+/** Padrão do modo econômico (o mesmo de rv_ajustes.ia_modelos.economico).
+ * descrever: Haiku com até 4 fotos (~768 px, o app reduz); comparar_texto: o copiloto da saída SEM fotos (primeira
+ * passada, só textos); comparar: com fotos (2+2 a ~768 px; 4+4 a 1024 px nos itens críticos). */
+export const MODELOS_ECONOMICO: Record<Rota, string> = {
+  corrigir: HAIKU,
+  descrever: HAIKU,
+  comparar: SONNET,
+  comparar_texto: HAIKU,
+  ler_laudo: SONNET,
+  painel_texto: HAIKU,
+  painel_foto: HAIKU,
+  painel_critico: SONNET,
+  painel_geral: HAIKU,
+};
+
+export interface Limiares {
+  nitidez_min: number;
+  brilho_min: number;
+  brilho_max: number;
+}
+
+export interface Politica {
+  modo: "economico" | "completo";
+  modo_efetivo: ModoIa;
+  motivo: string | null;
+  modelos: Partial<Record<Rota, string>>;
+  limiares: Limiares;
+  orcamento: Record<string, unknown>;
+}
+
+const PADRAO: Politica = {
+  modo: "economico",
+  modo_efetivo: "economico",
+  motivo: null,
+  modelos: MODELOS_ECONOMICO,
+  limiares: { nitidez_min: 12, brilho_min: 35, brilho_max: 240 },
+  orcamento: {},
+};
+
+const VALIDADE_MS = 30_000;
+let cache: { em: number; p: Politica } | null = null;
+
+function servico(): { url: string; chave: string } | null {
+  const url = Deno.env.get("SUPABASE_URL");
+  const chave = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  return url && chave ? { url, chave } : null;
+}
+
+async function rpc(nome: string, corpo: unknown, timeoutMs = 4000): Promise<unknown> {
+  const s = servico();
+  if (!s) throw new Error("sem SUPABASE_URL/SERVICE_ROLE_KEY");
+  const controle = new AbortController();
+  const relogio = setTimeout(() => controle.abort(), timeoutMs);
+  try {
+    const r = await fetch(`${s.url}/rest/v1/rpc/${nome}`, {
+      method: "POST",
+      signal: controle.signal,
+      headers: { apikey: s.chave, Authorization: `Bearer ${s.chave}`, "Content-Type": "application/json" },
+      body: JSON.stringify(corpo ?? {}),
+    });
+    if (!r.ok) throw new Error(`${nome}: HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 200)}`);
+    return await r.json();
+  } finally {
+    clearTimeout(relogio);
+  }
+}
+
+/** Política vigente (cache de 30 s). Nunca lança: na falha, o econômico. */
+export async function politicaIa(atualizar = false): Promise<Politica> {
+  if (!atualizar && cache && Date.now() - cache.em < VALIDADE_MS) return cache.p;
+  try {
+    // deno-lint-ignore no-explicit-any
+    const v = (await rpc("rv_ia_politica", {})) as any;
+    const efetivo = ["economico", "completo", "minimo"].includes(v?.modo_efetivo) ? v.modo_efetivo : "economico";
+    const p: Politica = {
+      modo: v?.modo === "completo" ? "completo" : "economico",
+      modo_efetivo: efetivo,
+      motivo: typeof v?.motivo === "string" ? v.motivo : null,
+      modelos: { ...MODELOS_ECONOMICO, ...(v?.modelos && typeof v.modelos === "object" ? v.modelos : {}) },
+      limiares: { ...PADRAO.limiares, ...(v?.limiares && typeof v.limiares === "object" ? v.limiares : {}) },
+      orcamento: v?.orcamento && typeof v.orcamento === "object" ? v.orcamento : {},
+    };
+    cache = { em: Date.now(), p };
+    return p;
+  } catch (e) {
+    console.error("custos: politica", e instanceof Error ? e.message : e);
+    return cache?.p ?? PADRAO;
+  }
+}
+
+/** Modelo da rota no modo efetivo. Mínimo = Haiku em tudo (sem IA nas fotos, decidido por quem chama). */
+export function modeloPara(p: Politica, rota: Rota): string {
+  if (p.modo_efetivo === "minimo") return HAIKU;
+  const m = p.modelos[rota];
+  return m && MODELOS_PERMITIDOS.includes(m) ? m : MODELOS_ECONOMICO[rota];
+}
+
+/** Tokens da resposta separados (entrada sem cache, saída, leitura e gravação do cache). */
+// deno-lint-ignore no-explicit-any
+export function tokensDe(dados: any) {
+  const u = dados?.usage ?? {};
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  return {
+    entrada: n(u.input_tokens),
+    saida: n(u.output_tokens),
+    cache_leitura: n(u.cache_read_input_tokens),
+    cache_escrita: n(u.cache_creation_input_tokens),
+  };
+}
+
+export interface RegistroCusto {
+  origem: Origem;
+  rota: Rota;
+  modelo: string;
+  modo: ModoIa;
+  // deno-lint-ignore no-explicit-any
+  dados: any; // resposta da Messages API (usa usage e model)
+  nivel?: number | null;
+  vistoriaId?: string | null;
+  itemId?: string | null;
+  ms?: number;
+  /** Veio pela Message Batches API (50% de desconto; rv_ajustes.ia_precos.lote_desconto). */
+  lote?: boolean;
+}
+
+/** Grava o custo da chamada (não lança; só registra no log se falhar). Devolve o custo em R$ (ou null). */
+export async function registrarCusto(r: RegistroCusto): Promise<number | null> {
+  try {
+    const t = tokensDe(r.dados);
+    const modelo = typeof r.dados?.model === "string" && r.dados.model ? r.dados.model : r.modelo;
+    const v = (await rpc("rv_ia_registrar_custo", {
+      p: {
+        origem: r.origem, rota: r.rota, modelo, modo: r.modo, nivel: r.nivel ?? null,
+        entrada: t.entrada, saida: t.saida, cache_leitura: t.cache_leitura, cache_escrita: t.cache_escrita,
+        vistoria_id: r.vistoriaId ?? null, item_id: r.itemId ?? null, ms: r.ms != null ? Math.round(r.ms) : null,
+        lote: r.lote === true,
+      },
+    })) as { custo_brl?: unknown } | null;
+    const brl = Number(v?.custo_brl);
+    return Number.isFinite(brl) ? brl : null;
+  } catch (e) {
+    console.error("custos: registrar", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+/** SHA-256 em hex (chaves de cache). */
+export async function sha256Hex(texto: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texto));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// ---------------------------------------------------------------------------
+// Cache da comparação (Revisão da Nova ao concluir a SAÍDA): o app manda a chave (SHA-256 dos textos, ids das fotos e
+// decisão do item); o mesmo item, sem nada mudado, não é pago de novo nem que o celular perca o cache local.
+// Tabela rv_ia_comparar_cache (ia_custos_2.sql). Só o app (origem "app") usa; a API pública não manda chave.
+
+/** Resposta já paga para esta chave (ou null). Nunca lança. */
+export async function lerCacheComparar(chave: string): Promise<{ modelo: string; resposta: Record<string, unknown> } | null> {
+  try {
+    const v = (await rpc("rv_ia_comparar_cache_ler", { p_chave: chave })) as { modelo?: unknown; resposta?: unknown } | null;
+    if (!v || typeof v !== "object" || !v.resposta || typeof v.resposta !== "object") return null;
+    return { modelo: typeof v.modelo === "string" ? v.modelo : "", resposta: v.resposta as Record<string, unknown> };
+  } catch (e) {
+    console.error("custos: cache comparar ler", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+/** Guarda a resposta para a chave (não lança). */
+export async function gravarCacheComparar(chave: string, modelo: string, resposta: Record<string, unknown>): Promise<void> {
+  try {
+    await rpc("rv_ia_comparar_cache_gravar", { p_chave: chave, p_modelo: modelo, p_resposta: resposta });
+  } catch (e) {
+    console.error("custos: cache comparar gravar", e instanceof Error ? e.message : e);
+  }
+}

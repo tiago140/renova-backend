@@ -1,0 +1,1857 @@
+// Painel Renova — IA embarcada na revisão da vistoria (padrão Renova), em FUNIL de custo.
+//
+// Publicar com verificação de JWT LIGADA (padrão) — só gestor (app_eh_gestor()), junto com a pasta _compartilhado:
+//   supabase functions deploy painel-ia --project-ref xzpgufkdhtsyfiljvosi
+// Chave da IA só no servidor: secret ANTHROPIC_API_KEY ou o cofre do Supabase (chave_ia_vistoria()).
+//
+// Rotas (POST, corpo JSON; contrato em painel/BACKEND.md — inalterado; o campo "funil" da resposta é novo e opcional):
+//   {acao:"revisar_item", vistoria_id, item_id, forcar?}  → um item por chamada (o painel orquestra 3 em paralelo);
+//       revisado há < 10 min sem nada mudar → 200 {ok, ignorado: true, codigo: "sem_mudanca"} (forcar: true refaz)
+//   Gestor tem teto diário (rv_ia_contar_uso_rota rota painel_ia, padrão 3000; 429 acima dele).
+//   {acao:"revisar_geral", vistoria_id}          → regras em código + uma passada da IA no texto inteiro + medidores/chaves
+//   {acao:"pendentes", vistoria_id}              → itens ainda sem revisão concluída (para retomar)
+//   {acao:"lote_enviar"} / {acao:"lote_colher"} / {acao:"lote_rodar"} (= colher + enviar) → revisão em LOTE (abaixo);
+//       só servidor→servidor (x-ia-segredo, pg_cron a cada 10 min) ou gestor.
+// Resultados gravados por rv_ia_gravar (rv_ia_achados, rv_correcoes, rv_ia_execucoes); ao fim de cada execução o banco
+// tenta a liberação automática — desligada por padrão, ligada por imobiliária (rv_ajustes.liberacao_automatica_imobs ou
+// liberacao_automatica = todas; liberacao_auto_por_imob.sql), só sem achado aberto e sem sugestão da IA pendente.
+// A IA só trabalha com a revisão em_revisao: liberada/em contestação/encerrada → 409 {erro, codigo: "fora_de_revisao"}
+// (rv_ia_iniciar recusa com SQLSTATE RV002; rv_ia_gravar descarta o resultado se a revisão fechou no meio).
+// Mesmo item já sendo revisado (execução sem fim há < 10 min; rv_ia_iniciar → RV001): 200 {ok: true, em_andamento: true,
+// codigo: "em_andamento", aviso} — o painel só pula o item; no lote a linha sai da fila (cancelado).
+//
+// LOTE (Message Batches API, 50% de desconto; painel/CUSTO_IA.md, seção 2). Vistoria recém-concluída entra na fila
+// (rv_ia_lote, por rv_ia_lote_enfileirar). O MESMO funil roda em "modo lote": cada chamada que iria à IA vira um pedido
+// do lote (custom_id = chave de cache) e o item fica aguardando; quando o lote termina, as respostas são gravadas nos
+// caches (rv_ia_texto_cache, rv_ia_foto_veredito) e o custo em rv_ia_custos (lote = true, preço de lote); o funil roda
+// de novo e agora tudo vem do cache — o resultado cai em rv_ia_gravar exatamente como na revisão síncrona. Nível 3
+// depende do nível 2, então um item leva até 3 rodadas (~10 min a ~1 h cada). O gestor pode sempre "Revisar agora".
+//
+// FUNIL (painel/CUSTO_IA.md). Modo em rv_ajustes.ia_modo: "economico" (padrão) | "completo"; "minimo" quando o orçamento
+// do mês/dia estoura (rv_ajustes.ia_orcamento) e nenhum gestor liberou.
+//   Nível 1 — TEXTO, 100% dos itens: modelo painel_texto (Haiku no econômico), system do padrão Renova em cache.
+//             Devolve texto corrigido (escrita × fato, igual ao rv_correcoes), achados de texto e "conferir_na_foto".
+//   Níveis 0/1 do app — nitidez/brilho medidos no celular (snapshot/app_fotos): foto ruim obriga a olhar com IA.
+//   Nível 2 — FOTO, por foto (Haiku ~512 px, sem pensamento, 300 tokens): {status ok|suspeito|ilegivel, confianca, motivo}.
+//             Cache por SHA-256 da foto (rv_ia_foto_veredito): a mesma foto nunca é paga duas vezes.
+//             Pulado quando: nada a conferir na foto E as fotos passaram no app E o copiloto do app já comparou o item
+//             sem aviso ignorado.
+//   Nível 3 — CRÍTICO (Sonnet ~1024 px com fallback no servidor): só itens críticos (estrutura/infiltração/umidade/trinca;
+//             na saída/revistoria, item com alteração/reparo ou foto suspeita — com as fotos da ENTRADA; medidor e chaves
+//             na revisão geral) cuja foto saiu do nível 2 com status ≠ ok ou confiança < 0,8. No completo: todos os críticos.
+//   Nível 4 — REVISÃO HUMANA: crítico com status ≠ ok e confiança < 0,6 (ou ilegível) → achado de gravidade alta
+//             (tipo "outro", evidencia.revisao_humana = true) que BLOQUEIA a liberação até um gestor resolver.
+//   Mínimo — só regras + texto (Haiku); itens críticos com foto ganham "revisão humana" (média), sem IA nas fotos.
+// Erros: {"erro": "mensagem em pt-BR"} — 400 dados, 401/403 acesso, 404 não encontrado, 5xx IA/servidor.
+
+import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+import {
+  chamarAnthropic, chaveIa, corpoAnthropic, criarLote, ehFalha, lerLote, type PedidoLote, resultadosLote, textoBruto,
+} from "../_compartilhado/anthropic.ts";
+import {
+  HAIKU, type Limiares, modeloPara, type ModoIa, type Politica, politicaIa, registrarCusto, type Rota, sha256Hex,
+} from "../_compartilhado/custos.ts";
+// Mesmo padrão Renova do app (descrever-item): uma fonte só, em _compartilhado.
+import { MOTIVOS, REPAROS_PERMITIDOS, SYSTEM, TERMOS_OFICIAIS } from "../_compartilhado/padrao.ts";
+// Marcas: dicionário da vistoria (aparelhos e elétricos exigem marca no texto ou no campo marca).
+import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/marcas.ts";
+
+const TIMEOUT_TEXTO_MS = 60_000;
+const TIMEOUT_FOTO_MS = 30_000;
+const TIMEOUT_CRITICO_MS = 60_000;
+const TIMEOUT_GERAL_MS = 90_000;
+const MAX_FOTOS_ITEM = 6;
+const MAX_FOTOS_ENTRADA = 2; // nível 3 na saída: até 2 fotos da entrada por item
+const MAX_FOTOS_MEDIDOR = 2;
+const MAX_BYTES_FOTO = 3_500_000;
+const MAX_TEXTO_GERAL = 60_000;
+const LADO_NIVEL2 = 512;
+const LADO_NIVEL3 = 1024;
+const PARALELO_FOTOS = 4;
+const BUCKET = "vistorias";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Versões dos prompts: mudou o prompt, muda a chave de cache (veredito/texto antigo não é reaproveitado).
+const VERSAO_FOTO = "f1";
+const VERSAO_TEXTO = "t3"; // t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe
+// Lote: orçamento de tempo por chamada da função (a Edge Function tem limite de parede) e tamanho do lote.
+const LOTE_TEMPO_MS = 45_000;
+const LOTE_MAX_PEDIDOS = 200;
+const LOTE_MAX_LINHAS = 60;
+const LOTE_EXPIRA_H = 26; // a Anthropic expira um lote em 24 h
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-ia-segredo",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+// deno-lint-ignore no-explicit-any
+type Json = any;
+
+const TIPOS_ACHADO_TEXTO = ["divergencia", "faltou_descrever", "estado", "quantidade", "padrao", "reparo_ausente"] as const;
+const TIPOS_ACHADO_GERAL = ["contradicao", "padrao", "divergencia"] as const;
+const GRAVIDADES = ["alta", "media", "baixa"] as const;
+
+class ErroHttp extends Error {
+  constructor(public status: number, mensagem: string, public codigo?: string) {
+    super(mensagem);
+  }
+}
+
+/** A revisão da vistoria não está aberta (liberada, em contestação ou encerrada): a IA não reescreve o laudo. */
+const MSG_FORA_DE_REVISAO = "A revisão desta vistoria não está aberta (liberada, em contestação ou encerrada). Reabra a revisão para a IA revisar de novo.";
+const foraDeRevisao = () => new ErroHttp(409, MSG_FORA_DE_REVISAO, "fora_de_revisao");
+
+/** Outra execução da IA do mesmo item (ou da revisão geral) começou há menos de 10 min: resposta 200 para o painel só pular. */
+const MSG_EM_ANDAMENTO = "A IA já está revisando este item agora; o resultado aparece quando ela terminar.";
+
+/** Erro de rv_ia_iniciar → ErroHttp (RV001 = já em andamento; RV002 = revisão fechada). */
+function erroIniciar(e: { code?: string; message?: string } | null): ErroHttp {
+  if (e?.code === "RV001") return new ErroHttp(200, MSG_EM_ANDAMENTO, "em_andamento");
+  if (e?.code === "RV002") return foraDeRevisao();
+  console.error("painel-ia: rv_ia_iniciar", e);
+  return new ErroHttp(500, "Não foi possível registrar a revisão da IA.");
+}
+
+function json(corpo: unknown, status = 200): Response {
+  return new Response(JSON.stringify(corpo), {
+    status,
+    headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+function texto(v: unknown): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function lista(v: unknown): Json[] {
+  return Array.isArray(v) ? v : [];
+}
+
+function semAcento(s: string): string {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+function numero(v: unknown): number | null {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+// ---------------------------------------------------------------------------
+// Prompts (fixos: ficam no cache da Anthropic; nada que muda por pedido aqui)
+
+const SYSTEM_TEXTO = `${SYSTEM}
+
+=== 15. MODO REVISAR — NÍVEL TEXTO (painel Renova, antes de liberar o laudo) ===
+Você agora é o REVISOR do laudo e olha SÓ o texto: as fotos são conferidas depois, por outra etapa, e NÃO vêm neste pedido (vêm só as marcações delas). Recebe UM item já escrito pelo vistoriador (texto atual, com as correções do painel), os campos, a ficha e, na SAÍDA e na REVISTORIA, o texto do MESMO item na vistoria de ENTRADA (ou de origem).
+Faça três coisas:
+1) "texto": aplique o MODO CORRIGIR (seção 10) ao texto atual, com as mesmas regras: escrita corrigida no texto; fatos NUNCA mudam no texto — proponha em "alteracoes" com tipo "fato" (exceção de reconhecimento de voz) e explique o resto em "achados". Se o texto já estiver no padrão, devolva-o igual e "alteracoes" vazia. Texto vazio: devolva "" (não invente).
+2) "achados": só o que o TEXTO, os campos, a ficha e o texto da entrada mostram (nunca suponha nada das fotos), um por problema, sem repetir:
+- divergencia: o texto contradiz um campo, a ficha ou (saída/revistoria) o texto da entrada sem explicar a mudança.
+- faltou_descrever: falta informação essencial do MOLDE do item — só na ENTRADA e na CONSTATAÇÃO. MOLDE: material; estado (conservação ou funcionamento); se o item tem pintura, estado da pintura e cor; defeitos só se houver (ausência de defeito NÃO é falta). ANTES de apontar falta, leia o texto inteiro: o que o texto já diz ou permite deduzir NÃO falta (ex.: "funcionando" já é o estado; "pintura nova na cor branca" e "plafons de plástico" já descrevem o teto; componentes e quantidades citados contam). Não cobre campo que não se aplica ao item. A falta de MARCA (chuveiro, aquecedor, eletrodomésticos, ar-condicionado) é apontada por regra do sistema: não repita.
+- estado: estado de conservação/pintura/funcionamento ausente ou fora dos termos oficiais. O estado é fato: o campo marcado diferente do texto vira achado "estado" (gravidade "media", "O estado escolhido não bate com o texto. Confirme."), sem trocar o texto; na SAÍDA/REVISTORIA, estado pior que o da entrada sem a divergência explicada vira "divergencia".
+- quantidade: a quantidade do texto diverge da dos campos ou da ficha.
+- Expressão vaga ou sem sentido técnico (ex.: "com todas as suas funções em aberto"): NÃO crie achado; proponha em "alteracoes" (tipo "fato") a troca pelo termo oficial ou a retirada, para o revisor aceitar.
+- padrao: fora do padrão Renova e que você não pôde corrigir sem mudar fato (formato da saída "[motivo], [reparo]."; revistoria APROVADO/REPROVADO; subitem descrito dentro de Paredes; texto começando pelo nome do item).
+- reparo_ausente (só SAÍDA/REVISTORIA): divergência apontada no texto sem o reparo no imperativo; na revistoria, apontamento REPROVADO sem o reparo, ou apontamento da saída sem veredito.
+Gravidade: "alta" = muda a cobrança ou a prova; "media" = falta informação essencial ou estado; "baixa" = forma/estilo. "evidencia": o trecho do texto que mostra o problema.
+3) "conferir_na_foto": lista curta (até 6 frases de poucas palavras) do que as fotos do item precisam provar para o texto valer: defeitos, danos, manchas, umidade, trincas, quantidades, cores, materiais e estados afirmados no texto (ex.: "três tomadas", "mancha na parede da esquerda", "pintura velha", "porta sem maçaneta"). Na SAÍDA/REVISTORIA, inclua toda diferença entre o texto da entrada e o da saída. Lista vazia quando o texto não afirma nada que dependa de foto.
+LIÇÕES DA EQUIPE: o pedido pode trazer casos de itens parecidos que a equipe Renova marcou como "não é problema", com o motivo. Siga essas lições: não aponte de novo um achado igual numa situação igual. Se o caso deste item for diferente, aponte normalmente.
+"avisos": curtos, só o que o revisor precisa conferir. Responda somente com o JSON do esquema.`;
+
+const ESQUEMA_TEXTO = {
+  type: "object",
+  properties: {
+    texto: { type: "string" },
+    alteracoes: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          de: { type: "string" },
+          para: { type: "string" },
+          motivo: { type: "string", enum: [...MOTIVOS] },
+          tipo: { type: "string", enum: ["escrita", "fato"] },
+        },
+        required: ["de", "para", "motivo", "tipo"],
+        additionalProperties: false,
+      },
+    },
+    avisos: { type: "array", items: { type: "string" } },
+    achados: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          tipo: { type: "string", enum: [...TIPOS_ACHADO_TEXTO] },
+          gravidade: { type: "string", enum: [...GRAVIDADES] },
+          descricao: { type: "string" },
+          evidencia: { type: "string" },
+        },
+        required: ["tipo", "gravidade", "descricao", "evidencia"],
+        additionalProperties: false,
+      },
+    },
+    conferir_na_foto: { type: "array", items: { type: "string" } },
+  },
+  required: ["texto", "alteracoes", "avisos", "achados", "conferir_na_foto"],
+  additionalProperties: false,
+};
+
+// Nível 2 (e base do 3). Mais de 512 tokens para entrar no cache do Haiku/Sonnet 5.5.
+const REGRAS_FOTO = `Você confere UMA foto de um laudo de vistoria de imóvel da Renova (Brasil). A foto deveria mostrar o item informado (ex.: Paredes, Teto, Piso, Porta, Janela, Pia, Chuveiro, Tomadas, Medidor de energia, Chaves). Sua tarefa é dizer, com honestidade, se a foto está boa e se mostra algo que o laudo precisa registrar. Você NÃO escreve o laudo: só classifica a foto.
+
+Responda SOMENTE com o JSON {status, confianca, motivo}:
+- status "ok": a foto mostra o item com nitidez suficiente e NÃO há nada que precise ser registrado além do uso normal — sem dano, mancha, trinca, rachadura, fissura, infiltração, umidade, mofo/bolor, furo, peça faltando, quebrada, solta ou amassada, vidro trincado, ferrugem/oxidação, vazamento, pintura descascando ou estufada, sujeira muito além do normal. Riscos e marcas leves de uso normal contam como ok.
+- status "suspeito": há algo visível que precisa estar no laudo (diga O QUÊ e ONDE no motivo, ex.: "mancha de umidade no canto superior direito", "espelho da tomada quebrado", "trinca diagonal acima da porta"), OU a foto não parece mostrar o item informado (ex.: item "Pia" e a foto mostra só o piso), OU — em medidor e chaves — o que se vê não bate com o informado (leitura diferente, quantidade de chaves diferente).
+- status "ilegivel": não dá para avaliar: foto tremida/borrada, escura demais, estourada de luz, muito longe ou muito perto, item coberto ou fora de quadro.
+- confianca: de 0 a 1, o quanto você tem certeza do status (0,9+ só quando é evidente; use menos quando a luz, o ângulo ou a resolução deixam dúvida).
+- motivo: uma frase curta em português (até 120 caracteres). No ok, diga o que se vê (ex.: "parede branca, pintura em bom estado, sem marcas").
+
+Casos especiais:
+- MEDIDOR (energia, água, gás): leia o número do visor/relógio. Se vier "Leitura informada", compare: igual (ignorando zeros à esquerda e casas decimais em vermelho) → ok; diferente → suspeito com "leitura na foto X, informada Y"; não dá para ler → ilegivel.
+- CHAVES: conte as chaves (controle, tag e cartão contam como 1 cada). Se vier "Quantidade informada", compare: igual → ok; diferente → suspeito com "N chaves na foto, informadas M"; empilhadas sem dar para contar → ilegivel.
+- Uma foto só mostra parte do item (fotos em X): avalie só o que aparece; não marque suspeito por falta do resto.
+- Diferença de luz, cor da câmera, reflexo ou sombra não é defeito.
+Nunca invente: se não tem certeza, use confiança baixa.`;
+
+const REGRAS_CRITICO = `${REGRAS_FOTO}
+
+=== ITEM CRÍTICO (segunda opinião) ===
+Este item é crítico (estrutura, infiltração/umidade/trinca, medidor, chaves, ou item com alteração na saída). Olhe com atenção redobrada, com a foto em resolução maior.
+Podem vir também fotos da ENTRADA (vistoria anterior) do MESMO item, antes da foto a avaliar. Nesse caso responda também "mudanca":
+- "sim": a foto atual mostra dano, sujeira, peça faltando ou alteração que NÃO aparece nas fotos da entrada (o status deve ser "suspeito" e o motivo diz o que mudou);
+- "nao": o que se vê já estava assim na entrada (diferença de ângulo, luz ou enquadramento não conta como mudança);
+- "sem_entrada": não vieram fotos da entrada ou elas não mostram a mesma parte do item.
+Sem fotos da entrada, "mudanca" = "sem_entrada".`;
+
+const ESQUEMA_FOTO = {
+  type: "object",
+  properties: {
+    status: { type: "string", enum: ["ok", "suspeito", "ilegivel"] },
+    confianca: { type: "number" },
+    motivo: { type: "string" },
+  },
+  required: ["status", "confianca", "motivo"],
+  additionalProperties: false,
+};
+
+const ESQUEMA_CRITICO = {
+  type: "object",
+  properties: {
+    status: { type: "string", enum: ["ok", "suspeito", "ilegivel"] },
+    confianca: { type: "number" },
+    motivo: { type: "string" },
+    mudanca: { type: "string", enum: ["sim", "nao", "sem_entrada"] },
+  },
+  required: ["status", "confianca", "motivo", "mudanca"],
+  additionalProperties: false,
+};
+
+const SYSTEM_GERAL = `Você é o revisor final de laudos de vistoria de imóveis da Renova (padrão da Apostila de Capacitação Renova). Recebe o texto INTEIRO de um laudo (todos os ambientes e itens, cada linha com o id do item entre colchetes) e o tipo de vistoria. As checagens mecânicas (item sem texto, sem foto, medidores, chaves) já foram feitas por regra; NÃO repita essas.
+Procure só:
+- contradicao: dois trechos do laudo que se contradizem (ex.: Teto diz "sem luminária" e Paredes cita o interruptor da luminária; Porta "sem chaves" e Geral "duas chaves"; Piso "porcelanato" num item e "cerâmica" em outro do mesmo ambiente).
+- padrao: termos fora do vocabulário oficial que se repetem, formato errado do tipo de vistoria (saída sem "[motivo], [reparo]."; revistoria sem APROVADO/REPROVADO), subitens descritos dentro de Paredes/Teto/Piso.
+- divergencia: algo que o tipo de vistoria exige e o laudo como um todo não tem (ex.: saída com item da entrada sem conclusão), quando não for mecânico.
+${TERMOS_OFICIAIS}
+
+${REPAROS_PERMITIDOS}
+Gravidade: "alta" = muda fato/cobrança; "media" = deixa o laudo ambíguo; "baixa" = forma. "item_id": o id entre colchetes do item principal do achado, ou "" se for geral. Não invente nada que não esteja no texto. O pedido pode trazer LIÇÕES DA EQUIPE (achados que a equipe marcou como "não é problema", com o motivo): não aponte de novo um achado igual numa situação igual. Sem achados → lista vazia. Responda somente com o JSON do esquema.`;
+
+const ESQUEMA_GERAL = {
+  type: "object",
+  properties: {
+    achados: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          item_id: { type: "string" },
+          tipo: { type: "string", enum: [...TIPOS_ACHADO_GERAL] },
+          gravidade: { type: "string", enum: [...GRAVIDADES] },
+          descricao: { type: "string" },
+          evidencia: { type: "string" },
+        },
+        required: ["item_id", "tipo", "gravidade", "descricao", "evidencia"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["achados"],
+  additionalProperties: false,
+};
+
+const NOME_TIPO: Record<string, string> = {
+  entrada: "ENTRADA",
+  saida: "SAÍDA",
+  constatacao: "CONSTATAÇÃO",
+  revistoria: "REVISTORIA",
+};
+
+// ---------------------------------------------------------------------------
+// Chamada da IA com log de custo
+
+interface Gasto {
+  brl: number;
+  chamadas: number;
+}
+
+/** Metadados de um pedido do lote (vão em rv_ia_lote.pedido.chamadas — nunca o conteúdo). */
+interface MetaChamada {
+  id: string; // custom_id = chave de cache (SHA-256)
+  tipo: "texto" | "foto";
+  chave: string;
+  sha256: string;
+  nivel: number;
+  modelo: string;
+  rota: Rota;
+  /** nível 3: quantas fotos da entrada foram junto (0 → mudanca = sem_entrada). */
+  entrada: number;
+}
+
+/** Modo lote: em vez de chamar a IA, junta o pedido aqui; o item espera o lote voltar. */
+interface ColetorLote {
+  pedidos: Map<string, { pedido: PedidoLote; meta: MetaChamada }>;
+}
+
+interface Chamada {
+  rota: Rota;
+  nivel: number;
+  modelo: string;
+  modo: ModoIa;
+  system: string;
+  esquema: unknown;
+  esforco: "low" | "medium";
+  conteudo: unknown[];
+  timeoutMs: number;
+  maxTokens: number;
+  pensamento?: "adaptativo" | "desligado";
+  vistoriaId: string;
+  itemId: string | null;
+  gasto: Gasto;
+  /** Modo lote (ver topo): o pedido é juntado e a resposta vem "pendente". */
+  lote?: ColetorLote;
+  cache?: { chave: string; sha256: string; tipo: "texto" | "foto"; entrada?: number };
+}
+
+interface RespostaIa {
+  json: Json;
+  modelo: string;
+  recusada: boolean;
+  /** Modo lote: ainda não há resposta (o pedido entrou no lote). */
+  pendente?: boolean;
+}
+
+/** Chama a IA, grava o custo e devolve {json, modelo, recusada}. Falha de rede/HTTP vira ErroHttp.
+ * No modo lote, só junta o pedido (sem chamar, sem custo) e devolve pendente. */
+async function chamarIa(c: Chamada): Promise<RespostaIa> {
+  if (c.lote) {
+    if (!c.cache) throw new ErroHttp(500, "Chamada sem chave de cache no modo lote.");
+    const id = c.cache.chave;
+    if (!c.lote.pedidos.has(id)) {
+      c.lote.pedidos.set(id, {
+        pedido: {
+          custom_id: id,
+          params: corpoAnthropic({
+            modelo: c.modelo, pensamento: c.pensamento, system: c.system, esquema: c.esquema, esforco: c.esforco,
+            conteudo: c.conteudo, maxTokens: c.maxTokens,
+          }, true),
+        },
+        meta: {
+          id, tipo: c.cache.tipo, chave: c.cache.chave, sha256: c.cache.sha256, nivel: c.nivel, modelo: c.modelo, rota: c.rota,
+          entrada: c.cache.entrada ?? 0,
+        },
+      });
+    }
+    return { json: null, modelo: c.modelo, recusada: false, pendente: true };
+  }
+  const chave = await chaveIa();
+  if (!chave) throw new ErroHttp(500, "Servidor sem a chave da IA. Cadastre ANTHROPIC_API_KEY nos Secrets ou no Vault do Supabase.");
+  const inicio = Date.now();
+  const dados = await chamarAnthropic(chave, {
+    modelo: c.modelo,
+    pensamento: c.pensamento,
+    system: c.system,
+    esquema: c.esquema,
+    esforco: c.esforco,
+    conteudo: c.conteudo,
+    timeoutMs: c.timeoutMs,
+    maxTokens: c.maxTokens,
+    msgTempo: "A IA demorou demais para responder. Tente de novo.",
+    recusados: [400],
+    msgRecusado: "A IA não aceitou o pedido (fotos ou campos inválidos).",
+  });
+  if (ehFalha(dados)) throw new ErroHttp(dados.status, dados.mensagem);
+  const ms = Date.now() - inicio;
+  if (dados.usage) console.log("painel-ia: uso", c.rota, c.modelo, `${ms}ms`, JSON.stringify(dados.usage));
+  const brl = await registrarCusto({
+    origem: "painel", rota: c.rota, modelo: c.modelo, modo: c.modo, nivel: c.nivel, dados, ms,
+    vistoriaId: c.vistoriaId, itemId: c.itemId,
+  });
+  c.gasto.brl += brl ?? 0;
+  c.gasto.chamadas++;
+  const modelo = typeof dados.model === "string" ? dados.model : c.modelo;
+  if (dados.stop_reason === "refusal") return { json: null, modelo, recusada: true };
+  if (dados.stop_reason === "max_tokens") throw new ErroHttp(502, "A resposta da IA veio incompleta. Tente de novo.");
+  const j = extrairJson(textoBruto(dados));
+  if (!j) throw new ErroHttp(502, "A IA respondeu fora do formato esperado. Tente de novo.");
+  return { json: j, modelo, recusada: false };
+}
+
+function extrairJson(t: string): Json {
+  const ini = t.indexOf("{");
+  if (ini < 0) return null;
+  let nivel = 0;
+  let emString = false;
+  let escape = false;
+  for (let i = ini; i < t.length; i++) {
+    const c = t[i];
+    if (emString) {
+      if (escape) escape = false;
+      else if (c === "\\") escape = true;
+      else if (c === '"') emString = false;
+      continue;
+    }
+    if (c === '"') emString = true;
+    else if (c === "{") nivel++;
+    else if (c === "}" && --nivel === 0) {
+      try {
+        return JSON.parse(t.slice(ini, i + 1));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/** Executa em paralelo com no máximo n de cada vez. */
+async function emParalelo<T, R>(itens: T[], n: number, f: (x: T, i: number) => Promise<R>): Promise<R[]> {
+  const saida: R[] = new Array(itens.length);
+  let prox = 0;
+  await Promise.all(Array.from({ length: Math.min(n, itens.length) }, async () => {
+    while (prox < itens.length) {
+      const i = prox++;
+      saida[i] = await f(itens[i], i);
+    }
+  }));
+  return saida;
+}
+
+// ---------------------------------------------------------------------------
+// Dados da vistoria
+
+interface Vistoria {
+  id: string;
+  tipo: string;
+  status: string;
+  entrada_id: string | null;
+  total_fotos: number;
+  fotos_confirmadas: number;
+  snapshot: Json;
+}
+
+async function carregarVistoria(admin: SupabaseClient, id: string): Promise<Vistoria> {
+  const { data, error } = await admin.from("app_vistorias")
+    .select("id, tipo, status, entrada_id, total_fotos, fotos_confirmadas, snapshot").eq("id", id).maybeSingle();
+  if (error) {
+    console.error("painel-ia: app_vistorias", error);
+    throw new ErroHttp(500, "Não foi possível carregar a vistoria agora.");
+  }
+  if (!data || !data.snapshot) throw new ErroHttp(404, "Vistoria não encontrada (ou ainda sem dados do app).");
+  return data as Vistoria;
+}
+
+function idEntrada(v: Vistoria): string | null {
+  const sv = v.snapshot?.vistoria ?? {};
+  for (const c of [v.entrada_id, sv.entrada_id, sv.origem_remota]) {
+    if (typeof c === "string" && UUID.test(c.trim())) return c.trim();
+  }
+  return null;
+}
+
+/** Texto vigente por item: correção mais recente aplicada/aceita; senão o do app. */
+async function textosVigentes(admin: SupabaseClient, vistoriaId: string): Promise<Map<string, string>> {
+  const { data, error } = await admin.from("rv_correcoes").select("item_id, texto_corrigido, em")
+    .eq("vistoria_id", vistoriaId).in("situacao", ["aplicada", "aceita"]).order("em", { ascending: false });
+  if (error) console.error("painel-ia: rv_correcoes", error);
+  const m = new Map<string, string>();
+  for (const c of data ?? []) if (!m.has(c.item_id)) m.set(c.item_id, c.texto_corrigido ?? "");
+  return m;
+}
+
+interface FotoItem {
+  id: string;
+  caminho: string | null; // null = ainda não chegou ao servidor
+  marcacao: string;
+  capturada_em: string;
+  sha256: string;
+  nitidez: number | null; // nível 0/1 do app (variância do laplaciano da miniatura)
+  brilho: number | null; // nível 0/1 do app (0–255)
+  grupo: string;
+}
+
+/** Fotos visíveis (não ocultas, não vídeo) por item; das repetidas (mesmo grupo) fica só a mais nítida. */
+async function fotosPorItem(admin: SupabaseClient, v: { id: string; snapshot: Json }): Promise<Map<string, FotoItem[]>> {
+  const { data, error } = await admin.from("app_fotos").select("id, storage_path, sha256, nitidez, brilho")
+    .eq("vistoria_id", v.id).eq("confirmada", true);
+  if (error) console.error("painel-ia: app_fotos", error);
+  const servidor = new Map<string, Json>();
+  for (const f of data ?? []) servidor.set(f.id, f);
+  const m = new Map<string, FotoItem[]>();
+  const fotos = lista(v.snapshot?.fotos)
+    .filter((f) => Number(f?.oculta ?? 0) !== 1 && texto(f?.midia || "foto") !== "video")
+    .sort((a, b) => texto(a.capturada_em).localeCompare(texto(b.capturada_em)));
+  const melhorDoGrupo = new Map<string, FotoItem>();
+  const todas: [string, FotoItem][] = [];
+  for (const f of fotos) {
+    const s = servidor.get(texto(f.id));
+    const foto: FotoItem = {
+      id: texto(f.id),
+      caminho: s?.storage_path ?? null,
+      marcacao: texto(f.marcacao),
+      capturada_em: texto(f.capturada_em),
+      sha256: texto(s?.sha256) || texto(f.sha256),
+      nitidez: numero(s?.nitidez) ?? numero(f.nitidez),
+      brilho: numero(s?.brilho) ?? numero(f.brilho),
+      grupo: texto(f.grupo_id),
+    };
+    todas.push([texto(f.item_id), foto]);
+    if (foto.grupo) {
+      const atual = melhorDoGrupo.get(foto.grupo);
+      if (!atual || (foto.nitidez ?? 0) > (atual.nitidez ?? 0) * 1.05) melhorDoGrupo.set(foto.grupo, foto);
+    }
+  }
+  for (const [item, f] of todas) {
+    if (f.grupo && melhorDoGrupo.get(f.grupo) !== f) continue; // repetida: o laudo usa só a mais nítida
+    const l = m.get(item) ?? [];
+    l.push(f);
+    m.set(item, l);
+  }
+  return m;
+}
+
+/** Nível 0/1 do app: a foto passou nas checagens do celular? (sem medida = não sabemos = não passou) */
+function fotoPassouNoApp(f: FotoItem, lim: Limiares): boolean {
+  if (f.nitidez == null || f.brilho == null) return f.nitidez != null && f.nitidez >= lim.nitidez_min;
+  return f.nitidez >= lim.nitidez_min && f.brilho >= lim.brilho_min && f.brilho <= lim.brilho_max;
+}
+
+function base64(buf: Uint8Array): string {
+  let s = "";
+  const passo = 0x8000;
+  for (let i = 0; i < buf.length; i += passo) s += String.fromCharCode(...buf.subarray(i, i + passo));
+  return btoa(s);
+}
+
+function tipoImagem(b: Uint8Array): string | null {
+  if (b[0] === 0xff && b[1] === 0xd8) return "image/jpeg";
+  if (b[0] === 0x89 && b[1] === 0x50) return "image/png";
+  if (b[0] === 0x52 && b[1] === 0x49 && b[8] === 0x57) return "image/webp";
+  return null;
+}
+
+// Redimensionamento pelo Storage (transformação de imagem). Se o plano não tiver, cai para a original — a API
+// reduz sozinha, só que cobrando mais tokens (o log de custo mostra). Lembra a falha para não tentar a cada foto.
+let transformaDisponivel = true;
+
+// Sem a transformação do Storage, o nível 2 reduz a foto aqui mesmo (~0,1 s por foto de 1080 px), com teto de tempo
+// por chamada da função (o limite de CPU dela é de 2 s): estourou o teto ou deu erro, a foto vai original, como antes.
+interface OrcamentoCpu { ms: number }
+const ORCAMENTO_REDUCAO_MS = 400;
+// deno-lint-ignore no-explicit-any
+let imagescript: Promise<any> | null = null;
+let reducaoIndisponivel = false;
+
+async function reduzirNoServidor(b: Uint8Array, lado: number, orc: OrcamentoCpu): Promise<Uint8Array | null> {
+  if (reducaoIndisponivel || orc.ms <= 0) return null;
+  // deno-lint-ignore no-explicit-any
+  let lib: any;
+  try {
+    imagescript ??= import("npm:imagescript@1.3.0");
+    lib = await imagescript;
+  } catch (e) {
+    reducaoIndisponivel = true;
+    console.error("painel-ia: redução de foto indisponível", e instanceof Error ? e.message : e);
+    return null;
+  }
+  const inicio = performance.now();
+  try {
+    const img = await lib.decode(b);
+    if (Math.max(img.width, img.height) <= lado * 1.3) return null;
+    if (img.width >= img.height) img.resize(lado, lib.Image.RESIZE_AUTO);
+    else img.resize(lib.Image.RESIZE_AUTO, lado);
+    return await img.encodeJPEG(80);
+  } catch {
+    return null;
+  } finally {
+    orc.ms -= performance.now() - inicio;
+  }
+}
+
+/** Baixa a foto reduzida a ~lado px no lado maior (ou a original / miniatura). */
+async function baixarFoto(admin: SupabaseClient, caminho: string, lado: number, orc?: OrcamentoCpu): Promise<{ data: string; tipo: string } | null> {
+  const tentar = async (p: string, reduzir: boolean) => {
+    const { data, error } = await admin.storage.from(BUCKET).download(
+      p,
+      reduzir ? { transform: { width: lado, height: lado, resize: "contain", quality: 75 } } : undefined,
+    );
+    if (error || !data) {
+      if (reduzir) console.error("painel-ia: transformação de imagem indisponível", error?.message ?? error);
+      return null;
+    }
+    const b = new Uint8Array(await data.arrayBuffer());
+    const t = tipoImagem(b);
+    return t ? { b, t } : null;
+  };
+  let r = transformaDisponivel ? await tentar(caminho, true) : null;
+  if (!r && transformaDisponivel) transformaDisponivel = false;
+  if (!r) {
+    r = await tentar(caminho, false);
+    const menor = r && orc ? await reduzirNoServidor(r.b, lado, orc) : null;
+    if (menor) r = { b: menor, t: "image/jpeg" };
+  }
+  if (r && r.b.length > MAX_BYTES_FOTO) r = await tentar(caminho.replace(/\.[^./]+$/, "") + ".mini.jpg", false);
+  if (!r || r.b.length > MAX_BYTES_FOTO) return null;
+  return { data: base64(r.b), tipo: r.t };
+}
+
+// ---------------------------------------------------------------------------
+// Copiloto do app (saída/revistoria): reaproveita a comparação já feita no celular.
+
+interface Copiloto {
+  versao: number;
+  resultado: string;
+  texto_saida: string;
+  fotos_saida: string[];
+  /** Fotos da saída que a IA de fato olhou (registro v2 do app). Registro v1 (antigo): as mesmas de fotos_saida. */
+  fotos_ia: string[];
+  /** v2: "" (comparou com fotos), "texto" (só pelos textos), "cache" (resposta reaproveitada), "sem_alteracao". */
+  reaproveitado: string;
+  pendencias: { descricao: string; reparo: string; certeza: string; decisao: string; classificacao?: string; regra?: string }[];
+  revisao_final?: Copiloto;
+}
+
+function lerCopiloto(v: unknown): Copiloto | null {
+  let o: Json = v;
+  if (typeof v === "string") {
+    try {
+      o = JSON.parse(v);
+    } catch {
+      return null;
+    }
+  }
+  if (!o || typeof o !== "object" || ![1, 2].includes(Number(o.versao))) return null;
+  const fotosSaida = lista(o.fotos_saida).map((x) => texto(x)).filter(Boolean);
+  return {
+    versao: Number(o.versao),
+    resultado: texto(o.resultado),
+    texto_saida: typeof o.texto_saida === "string" ? o.texto_saida : "",
+    fotos_saida: fotosSaida,
+    fotos_ia: Array.isArray(o.fotos_ia) ? lista(o.fotos_ia).map((x) => texto(x)).filter(Boolean) : fotosSaida,
+    reaproveitado: texto(o.reaproveitado),
+    pendencias: lista(o.pendencias).map((p) => ({
+      descricao: texto(p?.descricao), reparo: texto(p?.reparo), certeza: texto(p?.certeza), decisao: texto(p?.decisao),
+      classificacao: texto(p?.classificacao), regra: texto(p?.regra),
+    })).filter((p) => p.descricao),
+    revisao_final: o.revisao_final ? lerCopiloto(o.revisao_final) ?? undefined : undefined,
+  };
+}
+
+/** O copiloto do app olhou fotos deste item? (texto-only, cache ou "sem alteração" sem fotos → não) */
+function copilotoOlhouFotos(c: Copiloto): boolean {
+  const olhou = (x: Copiloto | undefined) => !!x && x.fotos_ia.length > 0 && !["texto", "sem_alteracao"].includes(x.reaproveitado);
+  return olhou(c) || olhou(c.revisao_final);
+}
+
+/** O texto cobre a pendência? (metade ou mais das palavras de 5+ letras da descrição aparecem no texto). */
+function textoCobre(textoItem: string, descricao: string): boolean {
+  const t = semAcento(textoItem);
+  const palavras = semAcento(descricao).split(/[^a-z0-9]+/).filter((w) => w.length >= 5);
+  if (!palavras.length) return t.includes(semAcento(descricao));
+  return palavras.filter((w) => t.includes(w)).length * 2 >= palavras.length;
+}
+
+// Radicais de defeito: o motivo da foto cita um defeito e o texto cita o mesmo radical → o texto já descreve.
+const DEFEITOS = [
+  "mancha", "manchad", "trinc", "rachad", "fissur", "infiltr", "umid", "umidade", "mofo", "bolor", "furo", "furad", "quebr",
+  "falt", "ausent", "solt", "descasc", "estufad", "sujeir", "suj", "oxid", "ferrug", "amass", "risc", "arranh", "vazament",
+  "vaza", "desgast", "lascad", "danific", "emperr", "desplac", "goteir", "queimad", "rasgad", "riscad",
+];
+
+function motivoCoberto(textoItem: string, motivo: string): boolean {
+  const t = semAcento(textoItem);
+  const m = semAcento(motivo);
+  const radicais = DEFEITOS.filter((r) => m.includes(r));
+  if (radicais.length) return radicais.some((r) => t.includes(r));
+  return textoCobre(textoItem, motivo);
+}
+
+const CRITICO_TEXTO = /infiltr|umid|mofo|bolor|trinc|rachad|fissur|estrutur|vazament|goteir|desplac|recalque|viga|pilar|laje|fundac/;
+
+/** Item crítico (nível 3)? Estrutura/umidade/trinca pelo nome ou texto; na saída/revistoria, alteração/reparo/diferença. */
+function itemCritico(item: Json, textoAtual: string, comparar: boolean): boolean {
+  const alvo = semAcento(`${texto(item.nome)} ${textoAtual} ${texto(item.estado)}`);
+  if (CRITICO_TEXTO.test(alvo)) return true;
+  if (comparar) {
+    const sit = semAcento(texto(item.situacao));
+    if (["alterado", "novo", "reprovado", "com_alteracao"].includes(sit)) return true;
+    if (texto(item.reparo) || texto(item.classificacao)) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Achados
+
+interface Achado {
+  origem: "ia" | "regra";
+  tipo: string;
+  gravidade: "alta" | "media" | "baixa";
+  descricao: string;
+  evidencia?: Json;
+  foto_indice?: number | null;
+  item_id?: string | null;
+  ambiente_id?: string | null;
+}
+
+function achadosDeTexto(v: unknown, comparar: boolean): Achado[] {
+  const saida: Achado[] = [];
+  for (const a of lista(v)) {
+    const tipo = texto(a?.tipo);
+    if (!(TIPOS_ACHADO_TEXTO as readonly string[]).includes(tipo)) continue;
+    if (!comparar && tipo === "reparo_ausente") continue;
+    const descricao = texto(a?.descricao);
+    if (!descricao) continue;
+    const gravidade = (GRAVIDADES as readonly string[]).includes(texto(a?.gravidade)) ? texto(a.gravidade) as Achado["gravidade"] : "media";
+    saida.push({ origem: "ia", tipo, gravidade, descricao, evidencia: { texto: texto(a?.evidencia), nivel: 1 } });
+  }
+  return saida;
+}
+
+function alteracoesDaIa(v: unknown): { de: string; para: string; motivo: string; tipo: "escrita" | "fato" }[] {
+  const s = [];
+  for (const a of lista(v)) {
+    const de = texto(a?.de);
+    const para = texto(a?.para);
+    if ((!de && !para) || de === para) continue;
+    const motivo = (MOTIVOS as readonly string[]).includes(texto(a?.motivo)) ? texto(a.motivo) : "clareza";
+    s.push({ de, para, motivo, tipo: texto(a?.tipo) === "fato" ? "fato" as const : "escrita" as const });
+  }
+  return s;
+}
+
+function textosDeLista(v: unknown): string[] {
+  const s: string[] = [];
+  for (const x of lista(v)) {
+    const t = texto(x);
+    if (t && !s.includes(t)) s.push(t);
+  }
+  return s;
+}
+
+/** Achado de nível 4: bloqueia a liberação até um gestor resolver. Tipo "outro" + evidencia.revisao_humana. */
+function revisaoHumana(rotulo: string, motivo: string, foto: number | null, nivel: number, gravidade: Achado["gravidade"] = "alta",
+                       extra: Json = {}): Achado {
+  return {
+    origem: "ia", tipo: "outro", gravidade,
+    descricao: `Revisão humana: ${rotulo}${foto != null ? ` — foto ${foto + 1}` : ""}: ${motivo}`,
+    evidencia: { texto: motivo, revisao_humana: true, nivel, ...(foto != null ? { fotos: [foto] } : {}), ...extra },
+    foto_indice: foto,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Níveis 2 e 3 — veredito por foto, com cache por SHA-256
+
+interface Veredito {
+  status: "ok" | "suspeito" | "ilegivel";
+  confianca: number;
+  motivo: string;
+  mudanca: "sim" | "nao" | "sem_entrada" | null;
+  nivel: number;
+  fonte: "ia" | "cache";
+}
+
+interface Funil {
+  modo: ModoIa;
+  texto: "ia" | "cache" | "vazio";
+  nivel2: number;
+  nivel3: number;
+  cache: number;
+  sem_ia: number;
+  revisao_humana: number;
+  motivo_sem_ia?: string;
+}
+
+function lerVeredito(j: Json, nivel: number, fonte: Veredito["fonte"]): Veredito {
+  const status = ["ok", "suspeito", "ilegivel"].includes(texto(j?.status)) ? texto(j.status) as Veredito["status"] : "suspeito";
+  const c = Number(j?.confianca);
+  const mud = texto(j?.mudanca);
+  return {
+    status,
+    confianca: Number.isFinite(c) ? Math.max(0, Math.min(1, c > 1 ? c / 100 : c)) : 0,
+    motivo: texto(j?.motivo).slice(0, 300),
+    mudanca: mud === "sim" || mud === "nao" || mud === "sem_entrada" ? mud : null,
+    nivel,
+    fonte,
+  };
+}
+
+interface Ambiente {
+  admin: SupabaseClient;
+  pol: Politica;
+  vistoriaId: string;
+  itemId: string | null;
+  gasto: Gasto;
+  funil: Funil;
+  /** Modo lote: as chamadas à IA são juntadas aqui em vez de feitas. */
+  lote?: ColetorLote;
+  /** Tempo que ainda dá para gastar reduzindo fotos nesta chamada da função (vale para todos os itens dela). */
+  orc: OrcamentoCpu;
+}
+
+/** Modo lote: o funil parou porque há pedidos esperando o lote. */
+class AguardandoLote extends Error {
+  constructor(public pedidos: number) {
+    super(`aguardando lote: ${pedidos} pedido(s)`);
+  }
+}
+
+/** Em lote com pedidos pendentes, nada é gravado: o funil roda de novo quando o lote voltar. */
+function conferirLote(a: Ambiente) {
+  if (a.lote && a.lote.pedidos.size) throw new AguardandoLote(a.lote.pedidos.size);
+}
+
+/** Chave do cache: foto + nível + versão do prompt + item + contexto (leitura, quantidade, fotos da entrada). */
+async function chaveVeredito(sha: string, nivel: number, itemNome: string, contexto: string): Promise<string> {
+  return await sha256Hex(`${VERSAO_FOTO}|${nivel}|${sha}|${semAcento(itemNome)}|${contexto}`);
+}
+
+async function vereditoEmCache(admin: SupabaseClient, chave: string): Promise<Veredito | null> {
+  const { data, error } = await admin.from("rv_ia_foto_veredito").select("status, confianca, motivo, mudanca, nivel, usos")
+    .eq("chave", chave).maybeSingle();
+  if (error || !data) return null;
+  await admin.from("rv_ia_foto_veredito").update({ usos: (Number(data.usos) || 1) + 1 }).eq("chave", chave);
+  return lerVeredito(data, Number(data.nivel) || 2, "cache");
+}
+
+async function guardarVeredito(admin: SupabaseClient, chave: string, sha: string, modelo: string, v: Veredito) {
+  const { error } = await admin.from("rv_ia_foto_veredito").upsert({
+    chave, sha256: sha, nivel: v.nivel, modelo, status: v.status, confianca: v.confianca, motivo: v.motivo, mudanca: v.mudanca,
+  }, { onConflict: "chave" });
+  if (error) console.error("painel-ia: rv_ia_foto_veredito", error.message);
+}
+
+/** Identidade da foto no cache: o SHA-256 dela; sem SHA (app antigo), o id (vale dentro da vistoria). */
+const idFoto = (f: FotoItem) => f.sha256 || `id:${f.id}`;
+
+/** Veredito de uma resposta do nível 2/3 (também usado ao colher o lote). Recusa → suspeito/0/"recusado". */
+function vereditoDe(r: { json: Json; recusada: boolean }, nivel: number, entrada: number): Veredito {
+  const v = r.recusada
+    ? { status: "suspeito" as const, confianca: 0, motivo: "recusado", mudanca: null, nivel, fonte: "ia" as const }
+    : lerVeredito(r.json, nivel, "ia");
+  if (nivel === 3 && !entrada) v.mudanca = "sem_entrada";
+  return v;
+}
+
+/** Nível 2: Haiku, ~512 px, sem pensamento, 300 tokens. Recusa → suspeito/0/"recusado". */
+async function nivel2(a: Ambiente, f: FotoItem, itemNome: string, contexto: string): Promise<Veredito | null> {
+  if (!f.caminho) return null;
+  const chave = await chaveVeredito(idFoto(f), 2, itemNome, contexto);
+  const c = await vereditoEmCache(a.admin, chave);
+  if (c) {
+    a.funil.cache++;
+    return c;
+  }
+  const img = await baixarFoto(a.admin, f.caminho, LADO_NIVEL2, a.orc);
+  if (!img) return null;
+  const modelo = modeloPara(a.pol, "painel_foto");
+  const r = await chamarIa({
+    rota: "painel_foto", nivel: 2, modelo, modo: a.pol.modo_efetivo, system: REGRAS_FOTO, esquema: ESQUEMA_FOTO,
+    esforco: "low", pensamento: "desligado", maxTokens: modelo === HAIKU ? 300 : 1200, timeoutMs: TIMEOUT_FOTO_MS,
+    conteudo: [
+      { type: "image", source: { type: "base64", media_type: img.tipo, data: img.data } },
+      { type: "text", text: `Item: ${itemNome}.${contexto ? ` ${contexto}` : ""} Responda só JSON {status: ok|suspeito|ilegivel, confianca, motivo}.` },
+    ],
+    vistoriaId: a.vistoriaId, itemId: a.itemId, gasto: a.gasto,
+    lote: a.lote, cache: { chave, sha256: idFoto(f), tipo: "foto" },
+  });
+  if (r.pendente) return null;
+  a.funil.nivel2++;
+  const v = vereditoDe(r, 2, 0);
+  await guardarVeredito(a.admin, chave, idFoto(f), r.modelo, v);
+  return v;
+}
+
+/** Nível 3: Sonnet (Opus no completo), ~1024 px, com as fotos da entrada quando houver; fallback no servidor. */
+async function nivel3(a: Ambiente, f: FotoItem, itemNome: string, contexto: string, entrada: FotoItem[]): Promise<Veredito | null> {
+  if (!f.caminho) return null;
+  const ent = entrada.filter((e) => e.caminho).slice(0, MAX_FOTOS_ENTRADA);
+  const ctxChave = `${contexto}|${ent.map((e) => idFoto(e)).sort().join(",")}`;
+  const chave = await chaveVeredito(idFoto(f), 3, itemNome, ctxChave);
+  const c = await vereditoEmCache(a.admin, chave);
+  if (c) {
+    a.funil.cache++;
+    return c;
+  }
+  const [img, ...imgsE] = await Promise.all([f, ...ent].map((x) => baixarFoto(a.admin, x.caminho!, LADO_NIVEL3)));
+  if (!img) return null;
+  const conteudo: unknown[] = [];
+  const entradaOk = imgsE.filter((x): x is { data: string; tipo: string } => !!x);
+  entradaOk.forEach((x, i) => {
+    conteudo.push({ type: "text", text: `Foto da ENTRADA ${i + 1}` });
+    conteudo.push({ type: "image", source: { type: "base64", media_type: x.tipo, data: x.data } });
+  });
+  conteudo.push({ type: "text", text: "Foto a avaliar:" });
+  conteudo.push({ type: "image", source: { type: "base64", media_type: img.tipo, data: img.data } });
+  conteudo.push({
+    type: "text",
+    text: `Item: ${itemNome}.${contexto ? ` ${contexto}` : ""} Fotos da entrada: ${entradaOk.length}. ` +
+      "Responda só JSON {status: ok|suspeito|ilegivel, confianca, motivo, mudanca: sim|nao|sem_entrada}.",
+  });
+  const modelo = modeloPara(a.pol, "painel_critico");
+  const r = await chamarIa({
+    rota: "painel_critico", nivel: 3, modelo, modo: a.pol.modo_efetivo, system: REGRAS_CRITICO, esquema: ESQUEMA_CRITICO,
+    // Sonnet/Opus 5.5 pensam sempre (adaptativo): folga para o pensamento curto + o JSON.
+    esforco: a.pol.modo_efetivo === "completo" ? "medium" : "low", maxTokens: 1500, timeoutMs: TIMEOUT_CRITICO_MS,
+    conteudo, vistoriaId: a.vistoriaId, itemId: a.itemId, gasto: a.gasto,
+    lote: a.lote, cache: { chave, sha256: idFoto(f), tipo: "foto", entrada: entradaOk.length },
+  });
+  if (r.pendente) return null;
+  a.funil.nivel3++;
+  const v = vereditoDe(r, 3, entradaOk.length);
+  await guardarVeredito(a.admin, chave, idFoto(f), r.modelo, v);
+  return v;
+}
+
+// ---------------------------------------------------------------------------
+// Nível 1 — texto (com cache do resultado no painel)
+
+/** Nível 1 (texto). Devolve null no modo lote quando o pedido ficou aguardando. */
+async function nivelTexto(a: Ambiente, entradaTexto: Json, rota: Rota, system: string, esquema: unknown, esforco: "low" | "medium",
+                          timeoutMs: number): Promise<{ json: Json; modelo: string; fonte: "ia" | "cache" } | null> {
+  const modelo = modeloPara(a.pol, rota);
+  const corpo = typeof entradaTexto === "string" ? entradaTexto : JSON.stringify(entradaTexto);
+  const chave = await sha256Hex(`${VERSAO_TEXTO}|${rota}|${modelo}|${corpo}`);
+  const { data } = await a.admin.from("rv_ia_texto_cache").select("resposta, modelo, usos").eq("chave", chave).maybeSingle();
+  if (data?.resposta) {
+    await a.admin.from("rv_ia_texto_cache").update({ usos: (Number(data.usos) || 1) + 1 }).eq("chave", chave);
+    return { json: data.resposta, modelo: data.modelo, fonte: "cache" };
+  }
+  const r = await chamarIa({
+    rota, nivel: 1, modelo, modo: a.pol.modo_efetivo, system, esquema, esforco, maxTokens: 8000, timeoutMs,
+    conteudo: [{ type: "text", text: corpo }], vistoriaId: a.vistoriaId, itemId: a.itemId, gasto: a.gasto,
+    lote: a.lote, cache: { chave, sha256: "", tipo: "texto" },
+  });
+  if (r.pendente) return null;
+  if (r.recusada) throw new ErroHttp(502, "A IA não conseguiu revisar este item. Revise à mão.");
+  await guardarTexto(a.admin, chave, r.modelo, r.json);
+  return { json: r.json, modelo: r.modelo, fonte: "ia" };
+}
+
+async function guardarTexto(admin: SupabaseClient, chave: string, modelo: string, resposta: Json) {
+  const { error } = await admin.from("rv_ia_texto_cache").upsert({ chave, modelo, resposta }, { onConflict: "chave" });
+  if (error) console.error("painel-ia: rv_ia_texto_cache", error.message);
+}
+
+// ---------------------------------------------------------------------------
+// revisar_item
+
+// Dados carregados de uma vistoria, reaproveitados entre itens na mesma chamada (modo lote).
+interface Carga {
+  v: Vistoria;
+  vigentes: Map<string, string>;
+  fotos: Map<string, FotoItem[]>;
+  entrada: { v: Vistoria; vigentes: Map<string, string>; fotos: Map<string, FotoItem[]> } | null;
+}
+
+type Memo = Map<string, Promise<Carga>>;
+
+async function carregar(admin: SupabaseClient, vistoriaId: string, memo?: Memo): Promise<Carga> {
+  const f = async (): Promise<Carga> => {
+    const v = await carregarVistoria(admin, vistoriaId);
+    const [vigentes, fotos] = await Promise.all([textosVigentes(admin, vistoriaId), fotosPorItem(admin, v)]);
+    let entrada: Carga["entrada"] = null;
+    const eid = idEntrada(v);
+    if (eid) {
+      try {
+        const ve = await carregarVistoria(admin, eid);
+        const [vigE, fotosE] = await Promise.all([textosVigentes(admin, eid), fotosPorItem(admin, ve)]);
+        entrada = { v: ve, vigentes: vigE, fotos: fotosE };
+      } catch (e) {
+        console.error("painel-ia: entrada", e instanceof Error ? e.message : e);
+      }
+    }
+    return { v, vigentes, fotos, entrada };
+  };
+  if (!memo) return f();
+  let p = memo.get(vistoriaId);
+  if (!p) {
+    p = f();
+    memo.set(vistoriaId, p);
+  }
+  return p;
+}
+
+interface SaidaFunil {
+  modeloInicial: string;
+  resultado: Record<string, unknown>; // p_resultado de rv_ia_gravar
+  resposta: Record<string, unknown>; // o que vai na resposta HTTP além de rv_ia_gravar
+}
+
+// ---------------------------------------------------------------------------
+// Lições da NOVA (rv_ia_licoes): achados que a equipe marcou como "não é problema" e mandou ensinar.
+
+interface Licao { escopo: string; tipo: string; item_nome: string | null; achado: string; trecho: string | null; motivo: string }
+const MAX_LICOES_ITEM = 8;
+const MAX_LICOES_GERAL = 10;
+let licoesMemo: { em: number; lista: Licao[] } | null = null;
+
+/** Lições ativas mais recentes (memória de 1 min por instância). Sem a tabela ou com erro: nenhuma. */
+async function licoesAtivas(admin: SupabaseClient): Promise<Licao[]> {
+  if (licoesMemo && Date.now() - licoesMemo.em < 60_000) return licoesMemo.lista;
+  const { data, error } = await admin.from("rv_ia_licoes").select("escopo, tipo, item_nome, achado, trecho, motivo")
+    .eq("ativa", true).order("criado_em", { ascending: false }).limit(300);
+  if (error) console.error("painel-ia: rv_ia_licoes", error.message);
+  licoesMemo = { em: Date.now(), lista: (data ?? []) as Licao[] };
+  return licoesMemo.lista;
+}
+
+/** Lições do mesmo tipo de item (pela ficha do nome; "genérica" só com o mesmo nome). */
+function licoesDoItem(todas: Licao[], nomeItem: string): Licao[] {
+  const ficha = fichaDoNome(nomeItem);
+  const nome = semAcento(nomeItem.replace(/\s+\d+$/, "").trim());
+  return todas.filter((l) => {
+    if (l.escopo !== "item" || !l.item_nome) return false;
+    const n = semAcento(l.item_nome.replace(/\s+\d+$/, "").trim());
+    return n === nome || (ficha !== "generica" && fichaDoNome(l.item_nome) === ficha);
+  }).slice(0, MAX_LICOES_ITEM);
+}
+
+function textoLicoes(ls: Licao[]): string {
+  return `LIÇÕES DA EQUIPE (casos parecidos marcados como "não é problema"):\n${ls.map((l) =>
+    `- ${l.item_nome ? `${l.item_nome}: ` : ""}achado "${l.achado.slice(0, 300)}" → não é problema porque: ${l.motivo.slice(0, 300)}${
+      l.trecho ? ` (texto era: "${l.trecho.slice(0, 200)}")` : ""}`).join("\n")}`;
+}
+
+/** O funil de UM item (níveis 1–4). No modo lote lança AguardandoLote quando há pedidos esperando a IA. */
+async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFunil> {
+  const { admin, pol, vistoriaId, funil, gasto } = a;
+  const v = c.v;
+  const s = v.snapshot;
+  const item = lista(s.itens).find((i) => texto(i?.id) === itemId);
+  if (!item) throw new ErroHttp(404, "Item não encontrado nesta vistoria.");
+  const amb = lista(s.ambientes).find((x) => texto(x?.id) === texto(item.ambiente_id)) ?? {};
+  const nomeAmb = [texto(amb.nome), texto(amb.complemento)].filter(Boolean).join(" ");
+  const nomeItem = texto(item.nome) || "(não informado)";
+  const tipo = semAcento(texto(v.tipo)) in NOME_TIPO ? semAcento(texto(v.tipo)) : "entrada";
+  const comparar = tipo === "saida" || tipo === "revistoria";
+
+  const textoAtual = c.vigentes.get(itemId) ?? texto(item.descricao);
+  const fotosItem = (c.fotos.get(itemId) ?? []).slice(0, MAX_FOTOS_ITEM);
+
+  // Copiloto do app ainda válido? (mesmo texto e mesmas fotos que ele comparou). Só vale como "fotos já conferidas"
+  // quando o copiloto de fato olhou fotos (registro v2: fotos_ia/reaproveitado) — a passada só por texto não conta.
+  const achadosCopiloto: Achado[] = [];
+  let reaproveitar = false;
+  const cop = comparar ? lerCopiloto(item.copiloto) : null;
+  if (cop) {
+    const atuais = new Set((c.fotos.get(itemId) ?? []).map((f) => f.id));
+    const mesmoTexto = cop.texto_saida.trim() === textoAtual.trim();
+    const mesmasFotos = atuais.size === new Set(cop.fotos_saida).size && cop.fotos_saida.every((id) => atuais.has(id));
+    if (mesmoTexto && mesmasFotos) {
+      const ignoradas = cop.pendencias.filter((p) => p.decisao === "ignorada" && (p.certeza === "alta" || p.certeza === "media"));
+      const apontadas = (cop.revisao_final?.pendencias ?? [])
+        .filter((p) => p.decisao === "apontada" && p.certeza !== "baixa" && !textoCobre(textoAtual, p.descricao));
+      for (const p of [...ignoradas, ...apontadas]) {
+        achadosCopiloto.push({
+          origem: "ia", tipo: "mudanca_nao_descrita", gravidade: p.certeza === "alta" ? "alta" : "media",
+          descricao: `Copiloto no app apontou e o vistoriador ignorou: ${p.descricao}${p.reparo ? ` (${p.reparo})` : ""}`,
+          evidencia: { texto: p.regra || "", copiloto: p },
+        });
+      }
+      reaproveitar = ignoradas.length === 0 && copilotoOlhouFotos(cop);
+    }
+  }
+  const modeloTexto = modeloPara(pol, "painel_texto");
+
+  // Texto e fotos da ENTRADA (saída/revistoria): o texto vai no nível 1; as fotos, só no nível 3.
+  let textoEntrada = comparar ? texto(item.entrada_texto) : "";
+  let fotosEntrada: FotoItem[] = [];
+  const entradaItemId = texto(item.entrada_item_id);
+  if (comparar && c.entrada && entradaItemId) {
+    const ie = lista(c.entrada.v.snapshot?.itens).find((i) => texto(i?.id) === entradaItemId);
+    if (ie) textoEntrada = c.entrada.vigentes.get(entradaItemId) ?? (texto(ie.descricao) || textoEntrada);
+    fotosEntrada = c.entrada.fotos.get(entradaItemId) ?? [];
+  }
+
+  // ---- Nível 1: texto (100% dos itens) ----
+  const linhas = [
+    "MODO: REVISAR — NÍVEL TEXTO",
+    `Tipo de vistoria: ${NOME_TIPO[tipo]}`,
+    `Ambiente: ${nomeAmb || "(não informado)"}`,
+    `Item: ${nomeItem}`,
+    `Quantidade: ${Number(item.quantidade) || 1}`,
+  ];
+  for (const [k, rot] of [["material", "Material"], ["pintura", "Pintura"], ["cor", "Cor"], ["estado", "Estado/funcionamento"]] as const) {
+    if (texto(item[k])) linhas.push(`${rot} (campo): ${texto(item[k])}`);
+  }
+  if (comparar) {
+    if (texto(item.situacao)) linhas.push(`Situação marcada na saída: ${texto(item.situacao)}`);
+    if (texto(item.classificacao)) linhas.push(`Classificação: ${texto(item.classificacao)}`);
+    if (texto(item.reparo)) linhas.push(`Reparo (campo): ${texto(item.reparo)}`);
+    linhas.push(textoEntrada ? `Texto da ENTRADA:\n<entrada>\n${textoEntrada}\n</entrada>` : "Texto da ENTRADA: (não veio)");
+  }
+  if (texto(item.ficha)) linhas.push(`Ficha do item (JSON):\n${texto(item.ficha).slice(0, 6000)}`);
+  const marcas = fotosItem.map((f) => f.marcacao).filter(Boolean);
+  linhas.push(`Fotos do item: ${fotosItem.length} (não vêm neste pedido)${marcas.length ? `; marcações: ${marcas.join("; ")}` : ""}.`);
+  linhas.push(textoAtual ? `Texto atual do item:\n<texto>\n${textoAtual}\n</texto>` : "Texto atual do item: (vazio)");
+  const licoes = licoesDoItem(await licoesAtivas(admin), nomeItem);
+  if (licoes.length) linhas.push(textoLicoes(licoes));
+  linhas.push("Revise no padrão Renova e responda só com o JSON.");
+
+  const critico = itemCritico(item, textoAtual, comparar);
+  const lim = pol.limiares;
+  const appFalhou = fotosItem.some((f) => !fotoPassouNoApp(f, lim));
+  const minimo = pol.modo_efetivo === "minimo";
+  const completo = pol.modo_efetivo === "completo";
+  // Dá para saber já, sem o texto, que as fotos vão para a IA? Então roda em paralelo com o nível 1.
+  const fotosJa = !minimo && fotosItem.length > 0 && (completo || !reaproveitar || appFalhou || critico);
+
+  const textoP = textoAtual || textoEntrada
+    ? nivelTexto(a, linhas.join("\n"), "painel_texto", SYSTEM_TEXTO, ESQUEMA_TEXTO, "low", TIMEOUT_TEXTO_MS)
+    : Promise.resolve(null);
+  const fotosP = fotosJa ? emParalelo(fotosItem, PARALELO_FOTOS, (f) => nivel2(a, f, nomeItem, "")) : null;
+  const rt = await textoP;
+  funil.texto = rt ? rt.fonte : "vazio";
+  const r: Json = rt?.json ?? { texto: "", alteracoes: [], avisos: [], achados: [], conferir_na_foto: [] };
+  const conferir = textosDeLista(r.conferir_na_foto);
+
+  const achados: Achado[] = [...achadosCopiloto, ...achadosDeTexto(r.achados, comparar)];
+  const avisos = textosDeLista(r.avisos);
+
+  // ---- Níveis 2–4: fotos ----
+  let vereditos: (Veredito | null)[] = [];
+  const precisaFoto = fotosItem.length > 0 && (fotosJa || (!minimo && conferir.length > 0));
+  if (minimo) {
+    funil.motivo_sem_ia = pol.motivo ?? "Orçamento da IA atingido.";
+    funil.sem_ia = fotosItem.length;
+    if (critico && fotosItem.length) {
+      achados.push(revisaoHumana(`${nomeAmb} › ${nomeItem}`, "item crítico e a IA está sem orçamento para olhar as fotos agora. Confira as fotos.",
+                                 null, 4, "media", { minimo: true }));
+      funil.revisao_humana++;
+    }
+  } else if (precisaFoto) {
+    vereditos = fotosP ? await fotosP : await emParalelo(fotosItem, PARALELO_FOTOS, (f) => nivel2(a, f, nomeItem, ""));
+  } else {
+    funil.sem_ia = fotosItem.length; // validado sem IA: nada a conferir, fotos boas no app e copiloto já comparou
+  }
+  // Modo lote: o nível 1 e/ou o nível 2 entraram no lote → para aqui (o nível 3 depende do veredito do 2).
+  conferirLote(a);
+
+  // Nível 3: críticos. Na saída/revistoria, foto suspeita também vira crítica (pode ser mudança desde a entrada).
+  const rotulo = `${nomeAmb} › ${nomeItem}`;
+  for (let i = 0; i < vereditos.length; i++) {
+    let vd = vereditos[i];
+    const f = fotosItem[i];
+    if (!vd) continue;
+    const criticoAqui = critico || (comparar && vd.status === "suspeito");
+    if (criticoAqui && (completo || vd.status !== "ok" || vd.confianca < 0.8)) {
+      const v3 = await nivel3(a, f, nomeItem, "", comparar ? fotosEntrada : []);
+      if (v3) vd = vereditos[i] = v3;
+      else if (a.lote?.pedidos.size) continue; // aguardando o lote
+    }
+    // Nível 4 e achados.
+    if (criticoAqui && (vd.status === "ilegivel" || (vd.status !== "ok" && vd.confianca < 0.6))) {
+      achados.push(revisaoHumana(rotulo, vd.motivo || vd.status, i, vd.nivel));
+      funil.revisao_humana++;
+      continue;
+    }
+    if (vd.status === "suspeito" && vd.confianca >= 0.6 && !motivoCoberto(textoAtual, vd.motivo)) {
+      if (comparar) {
+        if (vd.mudanca === "nao") continue; // já estava assim na entrada
+        achados.push({
+          origem: "ia", tipo: "mudanca_nao_descrita", gravidade: "alta",
+          descricao: `Foto ${i + 1}: ${vd.motivo}${vd.mudanca === "sem_entrada" ? " (sem foto da entrada para comparar)" : ""} — não está no texto da saída.`,
+          evidencia: { texto: vd.motivo, fotos: [i], nivel: vd.nivel, confianca: vd.confianca }, foto_indice: i,
+        });
+      } else {
+        achados.push({
+          origem: "ia", tipo: "foto_sem_texto", gravidade: criticoAqui ? "alta" : "media",
+          descricao: `Foto ${i + 1}: ${vd.motivo} — o texto não cita.`,
+          evidencia: { texto: vd.motivo, fotos: [i], nivel: vd.nivel, confianca: vd.confianca }, foto_indice: i,
+        });
+      }
+    } else if (vd.status === "ilegivel" && !criticoAqui) {
+      achados.push({
+        origem: "ia", tipo: "outro", gravidade: "baixa", descricao: `Foto ${i + 1} difícil de avaliar: ${vd.motivo}`,
+        evidencia: { texto: vd.motivo, fotos: [i], nivel: vd.nivel }, foto_indice: i,
+      });
+    }
+  }
+  conferirLote(a); // nível 3 entrou no lote
+  // Crítico sem nenhuma foto avaliável (todas sem caminho/baixa falhou) → humano confere.
+  if (!minimo && critico && fotosItem.length && precisaFoto && !vereditos.some(Boolean)) {
+    achados.push(revisaoHumana(rotulo, "não foi possível avaliar as fotos deste item crítico.", null, 4));
+    funil.revisao_humana++;
+  }
+
+  const modeloResumo = reaproveitar && !funil.nivel2 && !funil.nivel3 && funil.texto !== "ia"
+    ? "reaproveitado_app"
+    : [rt?.modelo ?? modeloTexto, funil.nivel2 ? `n2×${funil.nivel2}` : "", funil.nivel3 ? `n3×${funil.nivel3}` : "", a.lote ? "lote" : ""]
+      .filter(Boolean).join(" ");
+  const textoIa = typeof r.texto === "string" ? r.texto.trim() : "";
+  return {
+    modeloInicial: modeloTexto,
+    resultado: {
+      ambiente_id: texto(item.ambiente_id), ambiente: nomeAmb, item: texto(item.nome),
+      texto_original: textoAtual, texto: textoAtual ? textoIa : "", alteracoes: alteracoesDaIa(r.alteracoes),
+      avisos, achados, modelo: modeloResumo.slice(0, 120),
+    },
+    resposta: {
+      item_id: itemId, reaproveitado_app: reaproveitar && !funil.nivel2 && !funil.nivel3,
+      funil: { ...funil, critico, conferir: conferir.length, chamadas: gasto.chamadas, custo_brl: Math.round(gasto.brl * 10000) / 10000 },
+    },
+  };
+}
+
+/** Grava o resultado do funil como uma execução concluída (síncrono ou lote). Devolve o que rv_ia_gravar devolveu. */
+async function gravarExecucao(admin: SupabaseClient, vistoriaId: string, itemId: string | null, por: string, saida: SaidaFunil): Promise<{ execId: string; dados: Json }> {
+  const exec = await admin.rpc("rv_ia_iniciar", { p_vistoria_id: vistoriaId, p_item_id: itemId, p_modelo: saida.modeloInicial, p_por: por });
+  if (exec.error || !exec.data) throw erroIniciar(exec.error);
+  const execId = exec.data as string;
+  const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
+  if (g.error) {
+    console.error("painel-ia: rv_ia_gravar", g.error);
+    await admin.rpc("rv_ia_falhar", { p_execucao_id: execId, p_erro: g.error.message ?? "rv_ia_gravar" });
+    throw new ErroHttp(500, "Não foi possível gravar o resultado da IA.");
+  }
+  if (g.data?.ignorado === true) throw foraDeRevisao();
+  return { execId, dados: g.data };
+}
+
+function novoAmbiente(admin: SupabaseClient, pol: Politica, vistoriaId: string, itemId: string | null, lote?: ColetorLote,
+                      orc: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS }): Ambiente {
+  return {
+    admin, pol, vistoriaId, itemId, gasto: { brl: 0, chamadas: 0 },
+    funil: { modo: pol.modo_efetivo, texto: "vazio", nivel2: 0, nivel3: 0, cache: 0, sem_ia: 0, revisao_humana: 0 },
+    lote, orc,
+  };
+}
+
+const JANELA_SEM_MUDANCA_MS = 10 * 60_000;
+
+/** Revisão do item terminou há < 10 min e nada mudou desde então (snapshot do app, correções/decisões do item)?
+ *  Devolve o id dessa execução — o painel não paga a IA de novo; {forcar: true} no pedido refaz assim mesmo. */
+async function revisaoRecenteSemMudanca(admin: SupabaseClient, vistoriaId: string, itemId: string): Promise<string | null> {
+  const { data: e } = await admin.from("rv_ia_execucoes").select("id, iniciado_em, concluido_em")
+    .eq("vistoria_id", vistoriaId).eq("item_id", itemId).is("erro", null).is("substituido_em", null)
+    .not("concluido_em", "is", null).order("concluido_em", { ascending: false }).limit(1).maybeSingle();
+  if (!e?.concluido_em || Date.now() - Date.parse(e.concluido_em) > JANELA_SEM_MUDANCA_MS) return null;
+  const { data: v } = await admin.from("app_vistorias").select("atualizado_em").eq("id", vistoriaId).maybeSingle();
+  if (!v?.atualizado_em || Date.parse(v.atualizado_em) > Date.parse(e.iniciado_em)) return null;
+  const { data: c } = await admin.from("rv_correcoes").select("id").eq("vistoria_id", vistoriaId).eq("item_id", itemId)
+    .or(`em.gt.${e.concluido_em},decidido_em.gt.${e.concluido_em}`).limit(1);
+  if (c === null || c.length) return null;
+  return e.id as string;
+}
+
+/** Caminho síncrono (painel: "Revisar agora" / automático): a execução é registrada antes, como sempre. */
+async function revisarItem(admin: SupabaseClient, email: string, vistoriaId: string, itemId: string, forcar = false): Promise<Response> {
+  if (!forcar) {
+    const recente = await revisaoRecenteSemMudanca(admin, vistoriaId, itemId);
+    if (recente) {
+      return json({ ok: true, ignorado: true, codigo: "sem_mudanca", execucao_id: recente, item_id: itemId,
+        aviso: "A IA revisou este item há poucos minutos e nada mudou desde então." });
+    }
+  }
+  const pol = await politicaIa(true);
+  const c = await carregar(admin, vistoriaId);
+  if (!lista(c.v.snapshot?.itens).some((i) => texto(i?.id) === itemId)) throw new ErroHttp(404, "Item não encontrado nesta vistoria.");
+  const exec = await admin.rpc("rv_ia_iniciar", { p_vistoria_id: vistoriaId, p_item_id: itemId, p_modelo: modeloPara(pol, "painel_texto"), p_por: email });
+  if (exec.error || !exec.data) throw erroIniciar(exec.error);
+  const execId = exec.data as string;
+  try {
+    const saida = await funilItem(novoAmbiente(admin, pol, vistoriaId, itemId), c, itemId);
+    const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
+    if (g.error) {
+      console.error("painel-ia: rv_ia_gravar", g.error);
+      throw new ErroHttp(500, "Não foi possível gravar o resultado da IA.");
+    }
+    if (g.data?.ignorado === true) return json({ erro: MSG_FORA_DE_REVISAO, codigo: "fora_de_revisao" }, 409);
+    return json({ ok: true, ...saida.resposta, ...g.data });
+  } catch (e) {
+    await admin.rpc("rv_ia_falhar", { p_execucao_id: execId, p_erro: e instanceof Error ? e.message : String(e) });
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// revisar_geral: regras em código + uma passada da IA no texto inteiro + medidores/chaves (críticos)
+
+function regras(v: Vistoria, entrada: Vistoria | null, fotos: Map<string, FotoItem[]>, vigentes: Map<string, string>): Achado[] {
+  const s = v.snapshot;
+  const tipo = semAcento(texto(v.tipo));
+  const saida = tipo === "saida" || tipo === "revistoria";
+  const achados: Achado[] = [];
+  const ambientes = lista(s.ambientes);
+  const itens = lista(s.itens);
+  const nomeAmb = (a: Json) => [texto(a?.nome), texto(a?.complemento)].filter(Boolean).join(" ");
+
+  if (!ambientes.length) {
+    achados.push({ origem: "regra", tipo: "ambiente_vazio", gravidade: "alta", descricao: "A vistoria não tem nenhum ambiente." });
+  }
+  for (const a of ambientes) {
+    const doAmb = itens.filter((i) => texto(i.ambiente_id) === texto(a.id));
+    if (!doAmb.length) {
+      achados.push({ origem: "regra", tipo: "ambiente_vazio", gravidade: "alta", ambiente_id: texto(a.id),
+                     descricao: `${nomeAmb(a)}: ambiente sem nenhum item.` });
+    }
+    for (const i of doAmb) {
+      const id = texto(i.id);
+      const rot = `${nomeAmb(a)} › ${texto(i.nome)}`;
+      const txt = vigentes.get(id) ?? texto(i.descricao);
+      const fs = fotos.get(id) ?? [];
+      const base = { origem: "regra" as const, item_id: id, ambiente_id: texto(a.id) };
+      const sit = texto(i.situacao);
+      // Marca obrigatória em aparelhos e elétricos: a marca tem que aparecer no texto ou nas respostas da ficha
+      // (i.ficha = JSON das respostas: material, cor, marca…). O tipo do item vem do nome, como no app.
+      const categoriaMarca = CATEGORIA_DA_FICHA[fichaDoNome(texto(i.nome))];
+      if (categoriaMarca && faltaMarca(categoriaMarca, `${txt} ${texto(i.ficha)}`)) {
+        achados.push({ ...base, tipo: "faltou_descrever", gravidade: "media", descricao: `${rot}: falta a marca do aparelho (texto e campo marca).` });
+      }
+      if (saida) {
+        const alterado = ["alterado", "novo", "reprovado"].includes(sit);
+        if (!sit && !txt) achados.push({ ...base, tipo: "nao_verificado", gravidade: "alta", descricao: `${rot}: não verificado na saída.` });
+        else if (alterado && !txt) achados.push({ ...base, tipo: "sem_texto", gravidade: "alta", descricao: `${rot}: marcado com alteração, mas sem descrição.` });
+        if (alterado && !fs.length) achados.push({ ...base, tipo: "sem_foto", gravidade: "alta", descricao: `${rot}: alteração sem foto.` });
+      } else {
+        if (!txt) achados.push({ ...base, tipo: "sem_texto", gravidade: "alta", descricao: `${rot}: sem descrição.` });
+        if (!fs.length) achados.push({ ...base, tipo: "sem_foto", gravidade: "media", descricao: `${rot}: sem foto.` });
+      }
+      if (Number(i.cantos) === 1 && fs.length) {
+        const cantos = new Set(fs.map((f) => f.marcacao).filter((m) => /^canto\s*[1-4]$/i.test(m)));
+        if (cantos.size < 4) {
+          achados.push({ ...base, tipo: "fotos_em_x", gravidade: "baixa", descricao: `${rot}: fotos em X incompletas (${cantos.size}/4).` });
+        }
+      }
+    }
+  }
+
+  // Saída: todo item da entrada precisa existir na saída.
+  if (saida && entrada) {
+    const ligados = new Set(itens.map((i) => texto(i.entrada_item_id)).filter(Boolean));
+    const ambsE = lista(entrada.snapshot?.ambientes);
+    for (const ie of lista(entrada.snapshot?.itens)) {
+      if (ligados.has(texto(ie.id))) continue;
+      const ae = ambsE.find((a) => texto(a.id) === texto(ie.ambiente_id));
+      achados.push({ origem: "regra", tipo: "item_faltando", gravidade: "alta",
+                     descricao: `${nomeAmb(ae)} › ${texto(ie.nome)}: item da entrada que não aparece na saída.`,
+                     evidencia: { entrada_item_id: texto(ie.id) } });
+    }
+  }
+
+  // Medidores.
+  const medidores = lista(s.medidores);
+  if (!medidores.length) {
+    achados.push({ origem: "regra", tipo: "medidor", gravidade: "media", ambiente_id: "medidores",
+                   descricao: "Nenhum medidor registrado (energia, água, gás)." });
+  }
+  for (const m of medidores) {
+    if (Number(m.nao_possui) === 1) continue;
+    const id = `medidor:${v.id}:${texto(m.tipo)}`;
+    if (!texto(m.leitura)) {
+      achados.push({ origem: "regra", tipo: "medidor", gravidade: "media", item_id: id, ambiente_id: "medidores",
+                     descricao: `Medidor de ${texto(m.tipo)}: sem leitura.` });
+    }
+    if (!(fotos.get(id) ?? []).length) {
+      achados.push({ origem: "regra", tipo: "medidor", gravidade: "baixa", item_id: id, ambiente_id: "medidores",
+                     descricao: `Medidor de ${texto(m.tipo)}: sem foto.` });
+    }
+  }
+
+  // Chaves (saída × entrada).
+  const sv = s.vistoria ?? {};
+  if (sv.com_chaves === null || sv.com_chaves === undefined) {
+    achados.push({ origem: "regra", tipo: "chaves", gravidade: "baixa", descricao: "Não informou se recebeu chaves." });
+  } else if (Number(sv.com_chaves) === 0) {
+    achados.push({ origem: "regra", tipo: "chaves", gravidade: saida ? "media" : "baixa",
+                   descricao: `Vistoria sem chaves${texto(sv.motivo_sem_chaves) ? `: ${texto(sv.motivo_sem_chaves)}` : " (motivo não informado)"}.` });
+  }
+  if (saida && entrada) {
+    const qe = Number(entrada.snapshot?.vistoria?.qtd_chaves) || 0;
+    const qs = Number(sv.qtd_chaves) || 0;
+    if (qe > 0 && qs < qe) {
+      achados.push({ origem: "regra", tipo: "chaves", gravidade: "alta",
+                     descricao: `A entrada registrou ${qe} chave(s); a saída, ${qs}.`, evidencia: { entrada: qe, saida: qs } });
+    }
+  }
+
+  // Fotos que ainda não chegaram ao servidor.
+  const faltam = (Number(v.total_fotos) || 0) - (Number(v.fotos_confirmadas) || 0);
+  if (faltam > 0) {
+    achados.push({ origem: "regra", tipo: "outro", gravidade: "media",
+                   descricao: `${faltam} foto(s) ainda não chegaram ao servidor (o celular precisa terminar o envio).` });
+  }
+  return achados;
+}
+
+/** Medidores (leitura) e chaves (quantidade): críticos — nível 2 com o informado, nível 3 se preciso, nível 4 se não der. */
+async function fotosCriticasGerais(a: Ambiente, v: Vistoria, fotos: Map<string, FotoItem[]>): Promise<Achado[]> {
+  const s = v.snapshot;
+  const sv = s.vistoria ?? {};
+  const alvos: { id: string; nome: string; contexto: string; tipo: "medidor" | "chaves"; rotulo: string }[] = [];
+  for (const m of lista(s.medidores)) {
+    if (Number(m.nao_possui) === 1) continue;
+    const id = `medidor:${v.id}:${texto(m.tipo)}`;
+    if (!(fotos.get(id) ?? []).length) continue;
+    const leitura = texto(m.leitura);
+    alvos.push({
+      id, tipo: "medidor", nome: `Medidor de ${texto(m.tipo)}`, rotulo: `Medidor de ${texto(m.tipo)}`,
+      contexto: `Leitura informada: ${leitura || "(não informada)"}.${texto(m.numero) ? ` Número do medidor: ${texto(m.numero)}.` : ""}`,
+    });
+  }
+  const idChaves = `chaves:${v.id}`;
+  if (Number(sv.com_chaves) === 1 && (fotos.get(idChaves) ?? []).length) {
+    alvos.push({ id: idChaves, tipo: "chaves", nome: "Chaves", rotulo: "Chaves", contexto: `Quantidade informada: ${Number(sv.qtd_chaves) || 0}.` });
+  }
+  const achados: Achado[] = [];
+  if (!alvos.length) return achados;
+  if (a.pol.modo_efetivo === "minimo") {
+    for (const x of alvos) {
+      achados.push({ ...revisaoHumana(x.rotulo, `confira na foto (${x.contexto.toLowerCase()}) — IA sem orçamento agora.`, null, 4, "media",
+                                      { minimo: true }), item_id: x.id, ambiente_id: x.tipo === "medidor" ? "medidores" : null });
+      a.funil.revisao_humana++;
+    }
+    return achados;
+  }
+  for (const x of alvos) {
+    const fs = (fotos.get(x.id) ?? []).slice(0, MAX_FOTOS_MEDIDOR);
+    const vs = await emParalelo(fs, PARALELO_FOTOS, (f) => nivel2(a, f, x.nome, x.contexto));
+    // Basta uma foto boa que confirme o informado.
+    let melhor: Veredito | null = null;
+    let idx = -1;
+    for (let i = 0; i < fs.length; i++) {
+      let vd = vs[i];
+      if (!vd) continue;
+      if (a.pol.modo_efetivo === "completo" || vd.status !== "ok" || vd.confianca < 0.8) {
+        const v3 = await nivel3(a, fs[i], x.nome, x.contexto, []);
+        if (v3) vd = v3;
+      }
+      if (!melhor || (vd.status === "ok" && melhor.status !== "ok") || (vd.status === melhor.status && vd.confianca > melhor.confianca)) {
+        melhor = vd;
+        idx = i;
+      }
+    }
+    const base = { item_id: x.id, ambiente_id: x.tipo === "medidor" ? "medidores" : null };
+    if (!melhor) {
+      achados.push({ ...revisaoHumana(x.rotulo, "não foi possível avaliar a foto.", null, 4), ...base });
+      a.funil.revisao_humana++;
+    } else if (melhor.status === "ilegivel" || (melhor.status !== "ok" && melhor.confianca < 0.6)) {
+      achados.push({ ...revisaoHumana(x.rotulo, melhor.motivo || melhor.status, idx, melhor.nivel), ...base });
+      a.funil.revisao_humana++;
+    } else if (melhor.status === "suspeito") {
+      achados.push({
+        origem: "ia", tipo: x.tipo, gravidade: "media", descricao: `${x.rotulo}: ${melhor.motivo}`,
+        evidencia: { texto: melhor.motivo, fotos: [idx], nivel: melhor.nivel, confianca: melhor.confianca }, foto_indice: idx, ...base,
+      });
+    }
+  }
+  return achados;
+}
+
+/** O funil da revisão geral: regras + uma passada da IA no texto inteiro + medidores/chaves. */
+async function funilGeral(a: Ambiente, c: Carga): Promise<SaidaFunil> {
+  const { pol, funil, gasto } = a;
+  const v = c.v;
+  const entrada = c.entrada?.v ?? null;
+  const modeloGeral = modeloPara(pol, "painel_geral");
+  const achados = regras(v, entrada, c.fotos, c.vigentes);
+
+  // Uma passada da IA no texto inteiro (Haiku no econômico).
+  const s = v.snapshot;
+  const ambientes = lista(s.ambientes).slice().sort((x, y) => (Number(x.ordem) || 0) - (Number(y.ordem) || 0));
+  const itens = lista(s.itens);
+  const ids = new Set<string>();
+  const ambDoItem = new Map<string, string>();
+  const linhas: string[] = [];
+  for (const am of ambientes) {
+    const nome = [texto(am.nome), texto(am.complemento)].filter(Boolean).join(" ");
+    linhas.push(`## ${nome}`);
+    for (const i of itens.filter((x) => texto(x.ambiente_id) === texto(am.id))
+      .sort((x, y) => (Number(x.ordem) || 0) - (Number(y.ordem) || 0))) {
+      const id = texto(i.id);
+      ids.add(id);
+      ambDoItem.set(id, texto(am.id));
+      linhas.push(`[${id}] ${texto(i.nome)}: ${(c.vigentes.get(id) ?? texto(i.descricao)) || "(sem texto)"}`);
+    }
+  }
+  const sv = s.vistoria ?? {};
+  if (texto(sv.observacoes)) linhas.push(`## Observações gerais\n${texto(sv.observacoes)}`);
+  const licoesGerais = (await licoesAtivas(a.admin)).filter((l) => l.escopo === "geral").slice(0, MAX_LICOES_GERAL);
+  let modelo = modeloGeral;
+  const [rTexto, achadosFotos] = await Promise.all([
+    ids.size
+      ? nivelTexto(a, `Tipo de vistoria: ${NOME_TIPO[semAcento(texto(v.tipo))] ?? texto(v.tipo)}\nLaudo:\n<laudo>\n${
+        linhas.join("\n").slice(0, MAX_TEXTO_GERAL)
+      }\n</laudo>\n${licoesGerais.length ? `${textoLicoes(licoesGerais)}\n` : ""}Responda só com o JSON.`, "painel_geral", SYSTEM_GERAL, ESQUEMA_GERAL, "low", TIMEOUT_GERAL_MS)
+      : Promise.resolve(null),
+    fotosCriticasGerais(a, v, c.fotos),
+  ]);
+  conferirLote(a);
+  if (rTexto) {
+    funil.texto = rTexto.fonte;
+    modelo = rTexto.modelo;
+    for (const x of lista(rTexto.json?.achados)) {
+      const tipo = texto(x?.tipo);
+      const descricao = texto(x?.descricao);
+      if (!(TIPOS_ACHADO_GERAL as readonly string[]).includes(tipo) || !descricao) continue;
+      const itemId = ids.has(texto(x?.item_id)) ? texto(x.item_id) : null;
+      achados.push({
+        origem: "ia", tipo, descricao,
+        gravidade: (GRAVIDADES as readonly string[]).includes(texto(x?.gravidade)) ? texto(x.gravidade) as Achado["gravidade"] : "media",
+        evidencia: { texto: texto(x?.evidencia) }, item_id: itemId, ambiente_id: itemId ? ambDoItem.get(itemId) ?? null : null,
+      });
+    }
+  }
+  achados.push(...achadosFotos);
+  const resumo = [modelo, funil.nivel2 ? `n2×${funil.nivel2}` : "", funil.nivel3 ? `n3×${funil.nivel3}` : "", a.lote ? "lote" : ""].filter(Boolean).join(" ");
+  return {
+    modeloInicial: modeloGeral,
+    resultado: { achados, modelo: resumo.slice(0, 120) },
+    resposta: {
+      regras: achados.filter((x) => x.origem === "regra").length,
+      funil: { ...funil, chamadas: gasto.chamadas, custo_brl: Math.round(gasto.brl * 10000) / 10000 },
+    },
+  };
+}
+
+async function revisarGeral(admin: SupabaseClient, email: string, vistoriaId: string): Promise<Response> {
+  const pol = await politicaIa(true);
+  const c = await carregar(admin, vistoriaId);
+  const exec = await admin.rpc("rv_ia_iniciar", { p_vistoria_id: vistoriaId, p_item_id: null, p_modelo: modeloPara(pol, "painel_geral"), p_por: email });
+  if (exec.error || !exec.data) throw erroIniciar(exec.error);
+  const execId = exec.data as string;
+  try {
+    const saida = await funilGeral(novoAmbiente(admin, pol, vistoriaId, null), c);
+    const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
+    if (g.error) {
+      console.error("painel-ia: rv_ia_gravar", g.error);
+      throw new ErroHttp(500, "Não foi possível gravar o resultado da IA.");
+    }
+    if (g.data?.ignorado === true) return json({ erro: MSG_FORA_DE_REVISAO, codigo: "fora_de_revisao" }, 409);
+    return json({ ok: true, ...saida.resposta, ...g.data });
+  } catch (e) {
+    await admin.rpc("rv_ia_falhar", { p_execucao_id: execId, p_erro: e instanceof Error ? e.message : String(e) });
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// LOTE (Message Batches). Ver o topo do arquivo.
+
+interface LinhaLote {
+  id: string;
+  vistoria_id: string;
+  item_id: string | null;
+  pedido: Json;
+  batch_id: string | null;
+  situacao: string;
+  criado_em: string;
+  enviado_em: string | null;
+}
+
+/** Linha da fila: roda o funil em modo lote. Concluiu do cache → grava a execução; faltou IA → devolve os pedidos. */
+async function rodarLinhaLote(admin: SupabaseClient, pol: Politica, l: LinhaLote, memo: Memo, orc: OrcamentoCpu): Promise<{ pedidos: MetaChamada[]; coletor: ColetorLote } | "concluido"> {
+  const coletor: ColetorLote = { pedidos: new Map() };
+  const c = await carregar(admin, l.vistoria_id, memo);
+  // O gestor já revisou este item ("Revisar agora") depois de a linha entrar na fila? Então não repete.
+  const { data: feita } = await admin.from("rv_ia_execucoes").select("id").eq("vistoria_id", l.vistoria_id)
+    .is("erro", null).is("substituido_em", null).not("concluido_em", "is", null).gt("concluido_em", l.criado_em)
+    .filter("item_id", l.item_id === null ? "is" : "eq", l.item_id === null ? null : l.item_id).limit(1);
+  if (feita?.length) {
+    await admin.from("rv_ia_lote").update({ situacao: "cancelado", erro: "revisado pelo gestor antes do lote", concluido_em: new Date().toISOString() }).eq("id", l.id);
+    return "concluido";
+  }
+  const a = novoAmbiente(admin, pol, l.vistoria_id, l.item_id, coletor, orc);
+  try {
+    const saida = l.item_id === null ? await funilGeral(a, c) : await funilItem(a, c, l.item_id);
+    const { execId } = await gravarExecucao(admin, l.vistoria_id, l.item_id, "lote", saida);
+    await admin.from("rv_ia_lote").update({ situacao: "concluido", concluido_em: new Date().toISOString(), execucao_id: execId }).eq("id", l.id);
+    return "concluido";
+  } catch (e) {
+    if (e instanceof AguardandoLote) return { pedidos: [...coletor.pedidos.values()].map((p) => p.meta), coletor };
+    if (e instanceof ErroHttp && e.codigo) {
+      // Revisão fechada (ou outra execução do mesmo item em andamento): o lote não grava nada e sai da fila.
+      await admin.from("rv_ia_lote").update({ situacao: "cancelado", erro: e.codigo, concluido_em: new Date().toISOString() }).eq("id", l.id);
+      return "concluido";
+    }
+    throw e;
+  }
+}
+
+/** lote_enviar: enfileira o que falta nas vistorias recém-concluídas, roda os itens da fila e manda UM lote à Anthropic. */
+async function loteEnviar(admin: SupabaseClient): Promise<Record<string, unknown>> {
+  const inicio = Date.now();
+  const pol = await politicaIa(true);
+  const { data: n, error: ee } = await admin.rpc("rv_ia_lote_enfileirar");
+  if (ee) console.error("painel-ia: rv_ia_lote_enfileirar", ee.message);
+  const { data: fila, error } = await admin.from("rv_ia_lote").select("id, vistoria_id, item_id, pedido, batch_id, situacao, criado_em, enviado_em")
+    .eq("situacao", "fila").order("criado_em", { ascending: true }).limit(LOTE_MAX_LINHAS);
+  if (error) throw new ErroHttp(500, "Não foi possível ler a fila do lote.");
+  const linhas = (fila ?? []) as LinhaLote[];
+  const memo: Memo = new Map();
+  const orc: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS }; // um teto só para a chamada inteira (todas as linhas)
+  const pedidos = new Map<string, { pedido: PedidoLote; meta: MetaChamada }>();
+  const aguardando: { linha: LinhaLote; chamadas: MetaChamada[] }[] = [];
+  let concluidos = 0;
+  let erros = 0;
+  let semTempo = 0;
+  for (const l of linhas) {
+    if (Date.now() - inicio > LOTE_TEMPO_MS || pedidos.size >= LOTE_MAX_PEDIDOS) {
+      semTempo++;
+      continue; // fica na fila para a próxima rodada (10 min)
+    }
+    try {
+      const r = await rodarLinhaLote(admin, pol, l, memo, orc);
+      if (r === "concluido") {
+        concluidos++;
+        continue;
+      }
+      for (const [id, p] of r.coletor.pedidos) if (!pedidos.has(id)) pedidos.set(id, p);
+      aguardando.push({ linha: l, chamadas: r.pedidos });
+    } catch (e) {
+      erros++;
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error("painel-ia: lote item", l.vistoria_id, l.item_id, msg);
+      await admin.from("rv_ia_lote").update({ situacao: "erro", erro: msg.slice(0, 500), concluido_em: new Date().toISOString() }).eq("id", l.id);
+    }
+  }
+  let batchId: string | null = null;
+  if (pedidos.size) {
+    const chave = await chaveIa();
+    if (!chave) throw new ErroHttp(500, "Servidor sem a chave da IA.");
+    const lote = await criarLote(chave, [...pedidos.values()].map((p) => p.pedido));
+    if (ehFalha(lote)) throw new ErroHttp(lote.status, lote.mensagem);
+    batchId = lote.id;
+    const agora = new Date().toISOString();
+    for (const { linha, chamadas } of aguardando) {
+      const rodada = (Number(linha.pedido?.rodada) || 0) + 1;
+      await admin.from("rv_ia_lote").update({
+        situacao: "enviado", batch_id: batchId, enviado_em: agora,
+        pedido: { rodada, chamadas: chamadas.map((m) => ({ ...m })) },
+      }).eq("id", linha.id);
+    }
+    console.log("painel-ia: lote enviado", batchId, pedidos.size, "pedidos", aguardando.length, "itens");
+  }
+  return { enfileirados: Number(n) || 0, linhas: linhas.length, concluidos, erros, aguardando: aguardando.length, pedidos: pedidos.size, batch_id: batchId, adiados: semTempo, ms: Date.now() - inicio };
+}
+
+/** lote_colher: para cada lote enviado e já encerrado, grava as respostas nos caches e o custo (preço de lote) e devolve
+ * as linhas à fila (a próxima rodada completa do cache ou manda o que falta). */
+async function loteColher(admin: SupabaseClient): Promise<Record<string, unknown>> {
+  const inicio = Date.now();
+  const pol = await politicaIa(true);
+  const { data, error } = await admin.from("rv_ia_lote").select("id, vistoria_id, item_id, pedido, batch_id, situacao, criado_em, enviado_em")
+    .eq("situacao", "enviado").not("batch_id", "is", null);
+  if (error) throw new ErroHttp(500, "Não foi possível ler os lotes enviados.");
+  const linhas = (data ?? []) as LinhaLote[];
+  const porLote = new Map<string, LinhaLote[]>();
+  for (const l of linhas) porLote.set(l.batch_id!, [...(porLote.get(l.batch_id!) ?? []), l]);
+  const chave = porLote.size ? await chaveIa() : null;
+  const resumo: Record<string, unknown>[] = [];
+  for (const [batchId, ls] of porLote) {
+    if (Date.now() - inicio > LOTE_TEMPO_MS) break;
+    const estado = await lerLote(chave!, batchId);
+    if (ehFalha(estado)) {
+      console.error("painel-ia: lote", batchId, estado.mensagem);
+      const velho = ls.every((l) => l.enviado_em && Date.now() - new Date(l.enviado_em).getTime() > LOTE_EXPIRA_H * 3600_000);
+      if (estado.status === 404 || velho) {
+        await admin.from("rv_ia_lote").update({ situacao: "erro", erro: `lote ${estado.status === 404 ? "não encontrado" : "expirado"}`, concluido_em: new Date().toISOString() }).in("id", ls.map((l) => l.id));
+      }
+      resumo.push({ batch_id: batchId, erro: estado.mensagem });
+      continue;
+    }
+    if (estado.processing_status !== "ended") {
+      resumo.push({ batch_id: batchId, situacao: estado.processing_status, pedidos: estado.request_counts ?? null });
+      continue;
+    }
+    const resultados = await resultadosLote(chave!, estado);
+    if (ehFalha(resultados)) {
+      resumo.push({ batch_id: batchId, erro: resultados.mensagem });
+      continue;
+    }
+    // Metadados de cada pedido (podem repetir entre linhas: o mesmo custom_id serve a vários itens).
+    const meta = new Map<string, MetaChamada & { vistoria_id: string; item_id: string | null }>();
+    for (const l of ls) {
+      for (const m of lista(l.pedido?.chamadas)) {
+        const id = texto(m?.id);
+        if (id && !meta.has(id)) meta.set(id, { ...(m as MetaChamada), vistoria_id: l.vistoria_id, item_id: l.item_id });
+      }
+    }
+    const comErro = new Map<string, string>();
+    let gravadas = 0;
+    let brl = 0;
+    for (const r of resultados) {
+      const m = meta.get(r.custom_id);
+      if (!m) continue;
+      if (r.result.type !== "succeeded" || !r.result.message) {
+        comErro.set(r.custom_id, r.result.type === "errored" ? `IA: ${texto(r.result.error?.error?.message) || r.result.error?.type || "erro"}` : `lote: ${r.result.type}`);
+        continue;
+      }
+      const dados = r.result.message;
+      brl += (await registrarCusto({
+        origem: "painel", rota: m.rota, modelo: m.modelo, modo: pol.modo_efetivo, nivel: m.nivel, dados,
+        vistoriaId: m.vistoria_id, itemId: m.item_id, lote: true,
+      })) ?? 0;
+      const modelo = typeof dados.model === "string" ? dados.model : m.modelo;
+      const recusada = dados.stop_reason === "refusal";
+      if (dados.stop_reason === "max_tokens") {
+        comErro.set(r.custom_id, "A resposta da IA veio incompleta.");
+        continue;
+      }
+      const j = recusada ? null : extrairJson(textoBruto(dados));
+      if (m.tipo === "foto") {
+        const v = vereditoDe({ json: j, recusada }, m.nivel, m.entrada ?? 0);
+        if (!recusada && !j) {
+          comErro.set(r.custom_id, "A IA respondeu fora do formato esperado.");
+          continue;
+        }
+        await guardarVeredito(admin, m.chave, m.sha256, modelo, v);
+      } else {
+        if (recusada || !j) {
+          comErro.set(r.custom_id, recusada ? "A IA não conseguiu revisar este item. Revise à mão." : "A IA respondeu fora do formato esperado.");
+          continue;
+        }
+        await guardarTexto(admin, m.chave, modelo, j);
+      }
+      gravadas++;
+    }
+    // Pedido sem resultado (não deveria acontecer) conta como erro para a linha não ficar presa.
+    for (const id of meta.keys()) if (!resultados.some((r) => r.custom_id === id) && !comErro.has(id)) comErro.set(id, "lote sem resposta para o pedido");
+    const agora = new Date().toISOString();
+    let voltaram = 0;
+    let falharam = 0;
+    for (const l of ls) {
+      const ids = lista(l.pedido?.chamadas).map((m) => texto(m?.id));
+      const erro = ids.map((id) => comErro.get(id)).find(Boolean);
+      if (erro) {
+        falharam++;
+        await admin.from("rv_ia_lote").update({ situacao: "erro", erro: erro.slice(0, 500), concluido_em: agora }).eq("id", l.id);
+      } else {
+        voltaram++;
+        await admin.from("rv_ia_lote").update({ situacao: "fila", batch_id: null }).eq("id", l.id);
+      }
+    }
+    console.log("painel-ia: lote colhido", batchId, gravadas, "respostas", voltaram, "itens de volta à fila", falharam, "com erro");
+    resumo.push({ batch_id: batchId, respostas: gravadas, custo_brl: Math.round(brl * 10000) / 10000, fila: voltaram, erros: falharam });
+  }
+  return { lotes: resumo, ms: Date.now() - inicio };
+}
+
+/** lote_rodar (pg_cron): colhe o que terminou e envia a próxima rodada. */
+async function loteRodar(admin: SupabaseClient): Promise<Record<string, unknown>> {
+  const colhido = await loteColher(admin);
+  const enviado = await loteEnviar(admin);
+  return { colher: colhido, enviar: enviado };
+}
+
+// ---------------------------------------------------------------------------
+
+const LIMITE_GESTOR_DIA = 3000;
+
+/** Teto diário por gestor (rv_ia_contar_uso_rota, rota painel_ia; muda em rv_ajustes.ia_limite_dia_painel_ia).
+ *  Servidor (lote/pg_cron) não conta; falha do banco deixa passar. */
+async function conferirLimiteGestor(admin: SupabaseClient, email: string): Promise<void> {
+  if (!email || email === "servidor-ia") return;
+  const { data, error } = await admin.rpc("rv_ia_contar_uso_rota", { p_email: email, p_rota: "painel_ia", p_padrao: LIMITE_GESTOR_DIA });
+  if (error) {
+    console.error("painel-ia: rv_ia_contar_uso_rota", error.message);
+    return;
+  }
+  if (data?.ok === false) {
+    throw new ErroHttp(429, `Limite diário de revisões da IA atingido para este usuário (${data?.limite ?? LIMITE_GESTOR_DIA}). ` +
+      "Tente amanhã ou aumente o limite em Ajustes (ia_limite_dia_painel_ia).");
+  }
+}
+
+async function sha256hexTexto(t: string): Promise<string> {
+  return await sha256Hex(t);
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json({ erro: "Use POST." }, 405);
+  const url = Deno.env.get("SUPABASE_URL");
+  const servico = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const anon = Deno.env.get("SUPABASE_ANON_KEY");
+  if (!url || !servico || !anon) return json({ erro: "Servidor sem configuração." }, 500);
+
+  try {
+    const admin = createClient(url, servico, { auth: { persistSession: false, autoRefreshToken: false } });
+    let email = "";
+    // Servidor → servidor (pg_net/pg_cron, testes): header x-ia-segredo, conferido pelo SHA-256 em
+    // privado.rv_segredos_servico (nome 'ia'); o segredo fica no Vault ('rv_ia_segredo'). Mesmo padrão da geocodificar.
+    const segredo = req.headers.get("x-ia-segredo");
+    if (segredo) {
+      const { data: ok } = await admin.rpc("rv_segredo_servico_confere", { p_nome: "ia", p_hash_sha256: await sha256hexTexto(segredo) });
+      if (ok !== true) throw new ErroHttp(403, "Segredo inválido.");
+      email = "servidor-ia";
+    } else {
+      // Só gestor: confere no banco com o JWT de quem chamou (o gateway já validou a assinatura).
+      const auth = req.headers.get("Authorization") ?? "";
+      if (!/^Bearer\s+\S+/i.test(auth)) throw new ErroHttp(401, "Entre no painel para usar a IA.");
+      const usuario = createClient(url, anon, {
+        auth: { persistSession: false, autoRefreshToken: false },
+        global: { headers: { Authorization: auth } },
+      });
+      const [{ data: gestor, error: eg }, { data: u }] = await Promise.all([
+        usuario.rpc("app_eh_gestor"),
+        usuario.auth.getUser(auth.replace(/^Bearer\s+/i, "")),
+      ]);
+      if (eg) console.error("painel-ia: app_eh_gestor", eg);
+      if (gestor !== true) throw new ErroHttp(403, "Só a equipe Renova (gestor) pode usar a revisão da IA.");
+      email = (u?.user?.email ?? "").toLowerCase();
+    }
+
+    let b: Json;
+    try {
+      b = await req.json();
+    } catch {
+      throw new ErroHttp(400, "Corpo da requisição não é um JSON válido.");
+    }
+    const acao = texto(b?.acao);
+    // Lote: sem vistoria_id (trabalha a fila inteira).
+    if (acao === "lote_enviar") return json({ ok: true, ...(await loteEnviar(admin)) });
+    if (acao === "lote_colher") return json({ ok: true, ...(await loteColher(admin)) });
+    if (acao === "lote_rodar") return json({ ok: true, ...(await loteRodar(admin)) });
+
+    const vistoriaId = texto(b?.vistoria_id);
+    if (!UUID.test(vistoriaId)) throw new ErroHttp(400, "Informe a vistoria (vistoria_id).");
+
+    switch (acao) {
+      case "revisar_item": {
+        const itemId = texto(b.item_id);
+        if (!itemId || itemId.length > 200) throw new ErroHttp(400, "Informe o item (item_id).");
+        await conferirLimiteGestor(admin, email);
+        return await revisarItem(admin, email, vistoriaId, itemId, b.forcar === true);
+      }
+      case "revisar_geral":
+        await conferirLimiteGestor(admin, email);
+        return await revisarGeral(admin, email, vistoriaId);
+      case "pendentes": {
+        const { data, error } = await admin.rpc("rv_ia_situacao", { p_vistoria_id: vistoriaId });
+        if (error) throw new ErroHttp(500, "Não foi possível ler a situação da IA.");
+        return json(data);
+      }
+      default:
+        throw new ErroHttp(400, 'Ação desconhecida (use "revisar_item", "revisar_geral", "pendentes", "lote_enviar", "lote_colher" ou "lote_rodar").');
+    }
+  } catch (e) {
+    if (e instanceof ErroHttp && e.codigo === "em_andamento") return json({ ok: true, em_andamento: true, codigo: e.codigo, aviso: e.message });
+    if (e instanceof ErroHttp) return json(e.codigo ? { erro: e.message, codigo: e.codigo } : { erro: e.message }, e.status);
+    console.error("painel-ia: erro inesperado", e);
+    return json({ erro: "Erro inesperado no servidor. Tente de novo." }, 500);
+  }
+});

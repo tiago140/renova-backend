@@ -1,0 +1,424 @@
+// Agenda do vistoriador para o app (tela 3 — Agenda).
+//
+// Publicar com verificação de JWT LIGADA (padrão):
+//   supabase functions deploy agenda-app --project-ref xzpgufkdhtsyfiljvosi
+// (não use --no-verify-jwt). O app manda o access_token do usuário logado.
+//
+// Fluxo: lê o e-mail do usuário a partir do JWT, e com a service role busca em
+// portal_agenda as vistorias onde lower(vist_email) = lower(email), de ontem
+// até hoje+14 (horário de Brasília), ordenadas por dia/início.
+// Gestor (cadastrado em public.gestores ou master ativo em public.rv_masters — a
+// mesma regra de app_eh_gestor; e-mail @renovavistoria.com.br sozinho não basta) que
+// não tem nenhuma vistoria própria no período recebe TODAS do período, para
+// testar o app.
+//
+// Saída e revistoria levam a vistoria de origem já guardada pelo app
+// (public.app_vistorias, com snapshot), para o celular baixar e montar:
+//   - portal_agenda.origem_id preenchido pelo painel → essa vistoria;
+//   - senão, a mais recente com o mesmo endereço (sem acento/caixa/pontuação;
+//     igual primeiro, depois começo igual de ~20 caracteres): entrada ou
+//     constatação para a SAÍDA, saída para a REVISTORIA.
+// Uma consulta só para todas as candidatas; a comparação é feita aqui.
+//
+// Resposta 200: [{id, dia, inicio, tipo, imobiliaria, endereco, bairro, cidade,
+//                 obs, m2, mobiliado, vistoriador, lat, lng, codigo,
+//                 origem?: {id, tipo, data, vistoriador, endereco}}]
+// Erro: {"erro": "<mensagem em pt-BR>"} com status 4xx/5xx.
+//
+// Novidades (?novidades=1 ou POST {"modo": "novidades"}): versão leve para o app
+// conferir a cada poucos minutos e na tarefa de segundo plano — só as vistorias
+// do próprio vistoriador (sem a agenda geral do gestor e sem a origem):
+// [{id, dia, inicio, tipo, endereco, bairro, cidade, codigo}].
+//
+// Em toda leitura as vistorias do próprio vistoriador ficam marcadas como
+// "no app" (rv_app_marcar_recebidas → rv_agenda_atribuicoes.app_visto_em), o que
+// o painel mostra para a equipe e para a imobiliária.
+//
+// Aceite (aceite_vistoria.sql): cada item leva `aceite: 'pendente' | 'aceita'`. Pendente = o
+// vistoriador atribuído ainda precisa aceitar ou recusar no app (rv_app_aceitar / rv_app_recusar);
+// só vale para o próprio vist_email — membro de equipe e agenda geral do gestor vêm como 'aceita'.
+// Atribuições anteriores ao aceite (sem linha em rv_agenda_atribuicoes) também contam como aceitas.
+//
+// Vistoria em equipe (painel/EQUIPE_VISTORIA.md): as vistorias de uma equipe
+// (public.rv_equipe_vistoria, ativa) em que o vistoriador é membro também vêm,
+// e todo item de equipe leva `equipe: {vistoria_id, lider, membros: [{email, nome}]}`
+// — o celular cria a vistoria com esse id (o mesmo nos 3 aparelhos).
+
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+};
+
+const FUSO = "America/Sao_Paulo";
+const DIAS_ANTES = 1;
+const DIAS_DEPOIS = 14;
+const LIMITE = 1000;
+const LIMITE_ORIGENS = 3000;
+const PREFIXO_ENDERECO = 20;
+
+const COLUNAS =
+  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv";
+
+interface EquipeLinha {
+  agenda_id: string;
+  vistoria_id: string;
+  lider_email: string;
+  membros: string[];
+}
+
+interface Equipe {
+  vistoria_id: string;
+  lider: string;
+  membros: { email: string; nome: string }[];
+}
+
+interface Linha {
+  id: string;
+  dia: string;
+  inicio: string | null;
+  tipo: string | null;
+  empresa: string | null;
+  imovel: string | null;
+  bairro: string | null;
+  cidade: string | null;
+  obs: string | null;
+  m2: number | string | null;
+  mobiliado: boolean | null;
+  vist_nome: string | null;
+  vist_email: string | null;
+  geo_lat: number | null;
+  geo_lng: number | null;
+  origem_id: string | null;
+  codigo_rv: string | null;
+}
+
+/** Vistoria guardada pelo app que pode servir de origem (sem o snapshot inteiro). */
+interface Candidata {
+  id: string;
+  tipo: string;
+  endereco: string | null;
+  vistoriador_email: string | null;
+  criado_em: string;
+  inicio: string | null;
+  agendada_para: string | null;
+  vistoriador: string | null;
+}
+
+interface Origem {
+  id: string;
+  tipo: string;
+  data: string;
+  vistoriador: string;
+  endereco: string;
+}
+
+const COLUNAS_ORIGEM =
+  "id, tipo, endereco, vistoriador_email, criado_em, inicio:snapshot->vistoria->>inicio, " +
+  "agendada_para:snapshot->vistoria->>agendada_para, vistoriador:snapshot->vistoria->>vistoriador";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** "Rua das Acácias, 214 - Ap. 3" → "ruadasacacias214ap3". */
+function chaveEndereco(s: string | null): string {
+  return (s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function paraOrigem(c: Candidata): Origem {
+  return {
+    id: c.id,
+    tipo: c.tipo,
+    data: texto(c.inicio) || texto(c.agendada_para) || c.criado_em,
+    vistoriador: texto(c.vistoriador) || texto(c.vistoriador_email),
+    endereco: texto(c.endereco),
+  };
+}
+
+/** Tipos que servem de origem: saída ← entrada/constatação; revistoria ← saída. */
+function tiposOrigem(tipo: string): string[] | null {
+  const t = chaveEndereco(tipo);
+  if (t.startsWith("said")) return ["entrada", "constatacao"];
+  if (t.startsWith("revist")) return ["saida"];
+  return null;
+}
+
+/**
+ * A mais recente com o mesmo endereço; sem nenhuma igual, a mais recente com o
+ * mesmo começo. [candidatas] já vêm da mais nova para a mais antiga.
+ */
+function acharOrigem(l: Linha, tipos: string[], candidatas: Candidata[]): Candidata | null {
+  const imovel = chaveEndereco(l.imovel);
+  if (imovel.length < 6) return null;
+  // O app guarda "imóvel, bairro, cidade"; o painel tem o imóvel separado.
+  const completo = chaveEndereco([l.imovel, l.bairro, l.cidade].map(texto).filter(Boolean).join(", "));
+  const prefixo = imovel.slice(0, PREFIXO_ENDERECO);
+  let parecida: Candidata | null = null;
+  for (const c of candidatas) {
+    if (!tipos.includes(c.tipo)) continue;
+    const e = chaveEndereco(c.endereco);
+    if (!e) continue;
+    if (e === imovel || e === completo) return c;
+    if (!parecida && prefixo.length >= 8 && e.startsWith(prefixo)) parecida = c;
+  }
+  return parecida;
+}
+
+function json(corpo: unknown, status = 200): Response {
+  return new Response(JSON.stringify(corpo), {
+    status,
+    headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+const erro = (mensagem: string, status: number) => json({ erro: mensagem }, status);
+
+/** Data (YYYY-MM-DD) no fuso de Brasília, deslocada em [dias]. */
+function diaBrasilia(dias: number): string {
+  const agora = new Date(Date.now() + dias * 86_400_000);
+  // en-CA formata como YYYY-MM-DD.
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: FUSO,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(agora);
+}
+
+/** Escapa % e _ para usar o e-mail num ILIKE como comparação exata sem caixa. */
+const escaparLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+function texto(v: unknown): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function numero(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v.replace(",", "."));
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/** Equipes ativas dos agendamentos [ids], com o nome de cada membro. */
+// deno-lint-ignore no-explicit-any
+async function equipesDe(admin: any, ids: string[]): Promise<Map<string, Equipe>> {
+  const mapa = new Map<string, Equipe>();
+  const linhas: EquipeLinha[] = [];
+  // Em blocos (a agenda geral do gestor pode ter muitos ids na URL).
+  for (let i = 0; i < ids.length; i += 150) {
+    const r = await admin.from("rv_equipe_vistoria").select("agenda_id, vistoria_id, lider_email, membros")
+      .eq("situacao", "ativa").in("agenda_id", ids.slice(i, i + 150));
+    if (r.error) {
+      console.error("agenda-app: erro lendo equipes dos agendamentos", r.error);
+      return mapa;
+    }
+    linhas.push(...((r.data ?? []) as EquipeLinha[]));
+  }
+  if (linhas.length === 0) return mapa;
+  const emails = [...new Set(linhas.flatMap((e) => e.membros))];
+  const nomes = new Map<string, string>();
+  if (emails.length > 0) {
+    const m = await admin.from("portal_membros").select("email, nome").in("email", emails);
+    for (const x of m.data ?? []) nomes.set(texto(x.email).toLowerCase(), texto(x.nome));
+  }
+  for (const e of linhas) {
+    mapa.set(e.agenda_id, {
+      vistoria_id: e.vistoria_id,
+      lider: e.lider_email,
+      membros: e.membros.map((m) => ({ email: m, nome: nomes.get(m) || m })),
+    });
+  }
+  return mapa;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "GET" && req.method !== "POST") return erro("Método não permitido.", 405);
+
+  const url = Deno.env.get("SUPABASE_URL");
+  const servico = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !servico) return erro("Servidor da agenda sem configuração.", 500);
+
+  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (!token) return erro("Entre com seu e-mail no app para ver a agenda.", 401);
+
+  const admin = createClient(url, servico, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  // Quem é o usuário (o gateway já validou a assinatura do JWT; aqui pegamos o e-mail).
+  const { data: dadosUsuario, error: erroUsuario } = await admin.auth.getUser(token);
+  const email = texto(dadosUsuario?.user?.email).toLowerCase();
+  if (erroUsuario || !email) return erro("Sessão expirada. Entre de novo com seu e-mail.", 401);
+
+  let novidades = new URL(req.url).searchParams.get("novidades") === "1";
+  if (!novidades && req.method === "POST") {
+    try {
+      novidades = (await req.json())?.modo === "novidades";
+    } catch {
+      // sem corpo
+    }
+  }
+
+  const de = diaBrasilia(-DIAS_ANTES);
+  const ate = diaBrasilia(DIAS_DEPOIS);
+
+  const consulta = () =>
+    admin
+      .from("portal_agenda")
+      .select(COLUNAS)
+      .gte("dia", de)
+      .lte("dia", ate)
+      .order("dia", { ascending: true })
+      .order("inicio", { ascending: true, nullsFirst: false })
+      .limit(LIMITE);
+
+  const proprias = await consulta().ilike("vist_email", escaparLike(email));
+  if (proprias.error) {
+    console.error("agenda-app: erro lendo portal_agenda", proprias.error);
+    return erro("Não foi possível ler a agenda agora. Tente de novo em instantes.", 500);
+  }
+  let linhas = (proprias.data ?? []) as Linha[];
+
+  // Equipes em que o vistoriador está: o agendamento chega a todos os membros.
+  const equipesMinhas = await admin
+    .from("rv_equipe_vistoria")
+    .select("agenda_id, vistoria_id, lider_email, membros")
+    .eq("situacao", "ativa")
+    .contains("membros", [email]);
+  if (equipesMinhas.error) console.error("agenda-app: erro lendo equipes", equipesMinhas.error);
+  const faltamDaEquipe = ((equipesMinhas.data ?? []) as EquipeLinha[])
+    .map((e) => e.agenda_id)
+    .filter((id) => !linhas.some((l) => l.id === id));
+  if (faltamDaEquipe.length > 0) {
+    const daEquipe = await consulta().in("id", faltamDaEquipe);
+    if (daEquipe.error) console.error("agenda-app: erro lendo agenda da equipe", daEquipe.error);
+    linhas = [...linhas, ...((daEquipe.data ?? []) as Linha[])].sort((a, b) =>
+      a.dia === b.dia ? texto(a.inicio).localeCompare(texto(b.inicio)) : a.dia.localeCompare(b.dia)
+    );
+  }
+
+  // "Já está no app": marca as próprias (só as do painel Renova; ver atribuicao_auto.sql).
+  const minhas = linhas.filter((l) => texto(l.vist_email).toLowerCase() === email);
+  if (minhas.length > 0) {
+    const marcar = await admin.rpc("rv_app_marcar_recebidas", { p_email: email, p_ids: minhas.map((l) => l.id) });
+    if (marcar.error) console.error("agenda-app: erro marcando recebidas", marcar.error);
+  }
+
+  // Aceite pendente das próprias (rv_agenda_atribuicoes.aceite).
+  const aceites = new Map<string, "pendente" | "aceita">();
+  if (minhas.length > 0) {
+    const ac = await admin.from("rv_agenda_atribuicoes").select("agenda_id, aceite").in("agenda_id", minhas.map((l) => l.id));
+    if (ac.error) console.error("agenda-app: erro lendo aceite", ac.error);
+    for (const r of ac.data ?? []) {
+      aceites.set(texto(r.agenda_id), r.aceite === "pendente" || r.aceite === "vencida" ? "pendente" : "aceita");
+    }
+  }
+  const aceiteDe = (l: Linha) => (texto(l.vist_email).toLowerCase() === email ? aceites.get(l.id) ?? "aceita" : "aceita");
+
+  if (novidades) {
+    const equipesN = await equipesDe(admin, linhas.map((l) => l.id));
+    return json(linhas.map((l) => ({
+      id: l.id,
+      dia: l.dia,
+      inicio: texto(l.inicio),
+      tipo: texto(l.tipo).toUpperCase(),
+      endereco: texto(l.imovel),
+      bairro: texto(l.bairro),
+      cidade: texto(l.cidade),
+      codigo: texto(l.codigo_rv) || null,
+      aceite: aceiteDe(l),
+      ...(equipesN.has(l.id) ? { equipe: equipesN.get(l.id) } : {}),
+    })));
+  }
+
+  if (linhas.length === 0) {
+    const g = await admin.from("gestores").select("email").ilike("email", escaparLike(email)).limit(1);
+    let gestor = !g.error && (g.data ?? []).length > 0;
+    if (!gestor) {
+      const m = await admin.from("rv_masters").select("email").eq("ativo", true).ilike("email", escaparLike(email)).limit(1);
+      gestor = !m.error && (m.data ?? []).length > 0;
+    }
+    if (gestor) {
+      const todas = await consulta();
+      if (todas.error) {
+        console.error("agenda-app: erro lendo portal_agenda (gestor)", todas.error);
+        return erro("Não foi possível ler a agenda agora. Tente de novo em instantes.", 500);
+      }
+      linhas = (todas.data ?? []) as Linha[];
+    }
+  }
+
+  // Nome do vistoriador: vist_nome da agenda ou o nome cadastrado em portal_membros.
+  const emails = [...new Set(linhas.map((l) => texto(l.vist_email).toLowerCase()).filter(Boolean))];
+  const nomes = new Map<string, string>();
+  if (emails.length > 0) {
+    const m = await admin.from("portal_membros").select("email, nome").in("email", emails);
+    if (!m.error) {
+      for (const r of m.data ?? []) {
+        const e = texto(r.email).toLowerCase();
+        const n = texto(r.nome);
+        if (e && n) nomes.set(e, n);
+      }
+    }
+  }
+
+  // Origem das saídas/revistorias: uma consulta para as candidatas por endereço
+  // e outra (só se preciso) para as indicadas pelo painel.
+  const comOrigem = linhas.filter((l) => tiposOrigem(texto(l.tipo)) !== null);
+  const origens = new Map<string, Origem>();
+  if (comOrigem.length > 0) {
+    const cand = await admin
+      .from("app_vistorias")
+      .select(COLUNAS_ORIGEM)
+      .in("tipo", ["entrada", "constatacao", "saida"])
+      .not("snapshot", "is", null)
+      .order("atualizado_em", { ascending: false })
+      .limit(LIMITE_ORIGENS);
+    if (cand.error) console.error("agenda-app: erro lendo app_vistorias", cand.error);
+    // Mais recente primeiro pela data da vistoria (não pela última sincronização).
+    const quando = (c: Candidata) => Date.parse(paraOrigem(c).data) || 0;
+    const candidatas = ((cand.data ?? []) as unknown as Candidata[]).sort((a, b) => quando(b) - quando(a));
+    const porId = new Map(candidatas.map((c) => [c.id, c]));
+    const faltam = [...new Set(comOrigem.map((l) => texto(l.origem_id).toLowerCase()))]
+      .filter((id) => UUID.test(id) && !porId.has(id));
+    if (faltam.length > 0) {
+      const ind = await admin.from("app_vistorias").select(COLUNAS_ORIGEM).in("id", faltam);
+      if (ind.error) console.error("agenda-app: erro lendo origem indicada", ind.error);
+      for (const c of (ind.data ?? []) as unknown as Candidata[]) porId.set(c.id, c);
+    }
+    for (const l of comOrigem) {
+      const indicada = porId.get(texto(l.origem_id).toLowerCase());
+      const achada = indicada ?? acharOrigem(l, tiposOrigem(texto(l.tipo))!, candidatas);
+      if (achada) origens.set(l.id, paraOrigem(achada));
+    }
+  }
+
+  const equipes = await equipesDe(admin, linhas.map((l) => l.id));
+
+  const saida = linhas.map((l) => ({
+    id: l.id,
+    dia: l.dia,
+    inicio: texto(l.inicio),
+    tipo: texto(l.tipo).toUpperCase(),
+    imobiliaria: texto(l.empresa),
+    endereco: texto(l.imovel),
+    bairro: texto(l.bairro),
+    cidade: texto(l.cidade),
+    obs: texto(l.obs),
+    m2: numero(l.m2),
+    mobiliado: l.mobiliado === true,
+    vistoriador: texto(l.vist_nome) || nomes.get(texto(l.vist_email).toLowerCase()) || "",
+    lat: numero(l.geo_lat),
+    lng: numero(l.geo_lng),
+    codigo: texto(l.codigo_rv) || null, // código de acompanhamento do painel novo (RV-AAAA-NNNNN)
+    aceite: aceiteDe(l),
+    ...(origens.has(l.id) ? { origem: origens.get(l.id) } : {}),
+    ...(equipes.has(l.id) ? { equipe: equipes.get(l.id) } : {}),
+  }));
+
+  return json(saida);
+});
