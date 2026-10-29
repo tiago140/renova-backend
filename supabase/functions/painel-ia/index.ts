@@ -30,7 +30,8 @@
 // FUNIL (painel/CUSTO_IA.md). Modo em rv_ajustes.ia_modo: "economico" (padrão) | "completo"; "minimo" quando o orçamento
 // do mês/dia estoura (rv_ajustes.ia_orcamento) e nenhum gestor liberou.
 //   Nível 1 — TEXTO, 100% dos itens: modelo painel_texto (Haiku no econômico), system do padrão Renova em cache.
-//             Devolve texto corrigido (escrita × fato, igual ao rv_correcoes), achados de texto e "conferir_na_foto".
+//             MODO INTERVIR (t4): devolve o texto já corrigido no padrão (escrita E fato, completando com campos/ficha),
+//             gravado como correção aplicada; fato espera o Aceitar do revisor (bloqueio correcoes_ia). Achados e "conferir_na_foto".
 //   Níveis 0/1 do app — nitidez/brilho medidos no celular (snapshot/app_fotos): foto ruim obriga a olhar com IA.
 //   Nível 2 — FOTO, por foto (Haiku ~512 px, sem pensamento, 300 tokens): {status ok|suspeito|ilegivel, confianca, motivo}.
 //             Cache por SHA-256 da foto (rv_ia_foto_veredito): a mesma foto nunca é paga duas vezes.
@@ -72,7 +73,7 @@ const BUCKET = "vistorias";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Versões dos prompts: mudou o prompt, muda a chave de cache (veredito/texto antigo não é reaproveitado).
 const VERSAO_FOTO = "f1";
-const VERSAO_TEXTO = "t3"; // t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe
+const VERSAO_TEXTO = "t4"; // t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
 // Lote: orçamento de tempo por chamada da função (a Edge Function tem limite de parede) e tamanho do lote.
 const LOTE_TEMPO_MS = 45_000;
 const LOTE_MAX_PEDIDOS = 200;
@@ -145,14 +146,22 @@ const SYSTEM_TEXTO = `${SYSTEM}
 === 15. MODO REVISAR — NÍVEL TEXTO (painel Renova, antes de liberar o laudo) ===
 Você agora é o REVISOR do laudo e olha SÓ o texto: as fotos são conferidas depois, por outra etapa, e NÃO vêm neste pedido (vêm só as marcações delas). Recebe UM item já escrito pelo vistoriador (texto atual, com as correções do painel), os campos, a ficha e, na SAÍDA e na REVISTORIA, o texto do MESMO item na vistoria de ENTRADA (ou de origem).
 Faça três coisas:
-1) "texto": aplique o MODO CORRIGIR (seção 10) ao texto atual, com as mesmas regras: escrita corrigida no texto; fatos NUNCA mudam no texto — proponha em "alteracoes" com tipo "fato" (exceção de reconhecimento de voz) e explique o resto em "achados". Se o texto já estiver no padrão, devolva-o igual e "alteracoes" vazia. Texto vazio: devolva "" (não invente).
+1) "texto": MODO INTERVIR (só no painel; vale mais que as proibições de fato da seção 10). Reescreva o item de uma vez no padrão Renova — o revisor confere depois e pode desfazer. Aplique TUDO no "texto":
+- a escrita do MODO CORRIGIR (seção 10): ortografia, termos oficiais, concordância, pontuação, ordem do padrão, vícios de fala;
+- erro de reconhecimento de voz que muda um fato: aplique a troca (não deixe só proposta);
+- expressão vaga ou sem sentido técnico (ex.: "com todas as suas funções em aberto"): troque pelo termo oficial que ela quer dizer ou retire;
+- estado escrito fora dos termos oficiais: troque pelo termo oficial equivalente (sem melhorar nem piorar o estado);
+- o que FALTA do MOLDE do item e está nos CAMPOS ou na FICHA (material; se tem pintura, cor e estado da pintura; estado de conservação/funcionamento; quantidade; marca de aparelho): acrescente no texto, no lugar certo da ordem do padrão.
+Cada mudança de informação (todas as acima, menos a escrita) vai em "alteracoes" com tipo "fato": "de" = trecho do texto atual que saiu ("" quando só acrescentou), "para" = como ficou no "texto" final, motivo ("reconhecimento de voz", "termo oficial" ou "padrão Renova" — este quando completou com campo/ficha). A escrita vai com tipo "escrita".
+LIMITES (inegociáveis): as fotos NÃO vêm neste pedido — nunca acrescente o que não está no texto, nos campos ou na ficha; nunca remova defeito, dano, reparo, quantidade ou veredito; texto × campo divergentes (estado, quantidade, cor): NÃO escolha — mantenha o texto e aponte o achado. CONFERÊNCIA DUPLA antes de responder: todo fato do texto atual continua no "texto" final, salvo as trocas listadas como "fato".
+Se o texto já estiver no padrão e completo, devolva-o igual e "alteracoes" vazia. Texto vazio: devolva "" (não invente) — o que faltar vira achado.
 2) "achados": só o que o TEXTO, os campos, a ficha e o texto da entrada mostram (nunca suponha nada das fotos), um por problema, sem repetir:
 - divergencia: o texto contradiz um campo, a ficha ou (saída/revistoria) o texto da entrada sem explicar a mudança.
-- faltou_descrever: falta informação essencial do MOLDE do item — só na ENTRADA e na CONSTATAÇÃO. MOLDE: material; estado (conservação ou funcionamento); se o item tem pintura, estado da pintura e cor; defeitos só se houver (ausência de defeito NÃO é falta). ANTES de apontar falta, leia o texto inteiro: o que o texto já diz ou permite deduzir NÃO falta (ex.: "funcionando" já é o estado; "pintura nova na cor branca" e "plafons de plástico" já descrevem o teto; componentes e quantidades citados contam). Não cobre campo que não se aplica ao item. A falta de MARCA (chuveiro, aquecedor, eletrodomésticos, ar-condicionado) é apontada por regra do sistema: não repita.
+- faltou_descrever: falta informação essencial do MOLDE do item que NÃO está nem nos campos nem na ficha (o que estava neles você já acrescentou no "texto") — só na ENTRADA e na CONSTATAÇÃO. MOLDE: material; estado (conservação ou funcionamento); se o item tem pintura, estado da pintura e cor; defeitos só se houver (ausência de defeito NÃO é falta). ANTES de apontar falta, leia o texto final inteiro: o que ele já diz ou permite deduzir NÃO falta (ex.: "funcionando" já é o estado; "pintura nova na cor branca" e "plafons de plástico" já descrevem o teto; componentes e quantidades citados contam). Não cobre campo que não se aplica ao item. A falta de MARCA (chuveiro, aquecedor, eletrodomésticos, ar-condicionado) é apontada por regra do sistema: não repita.
 - estado: estado de conservação/pintura/funcionamento ausente ou fora dos termos oficiais. O estado é fato: o campo marcado diferente do texto vira achado "estado" (gravidade "media", "O estado escolhido não bate com o texto. Confirme."), sem trocar o texto; na SAÍDA/REVISTORIA, estado pior que o da entrada sem a divergência explicada vira "divergencia".
 - quantidade: a quantidade do texto diverge da dos campos ou da ficha.
-- Expressão vaga ou sem sentido técnico (ex.: "com todas as suas funções em aberto"): NÃO crie achado; proponha em "alteracoes" (tipo "fato") a troca pelo termo oficial ou a retirada, para o revisor aceitar.
-- padrao: fora do padrão Renova e que você não pôde corrigir sem mudar fato (formato da saída "[motivo], [reparo]."; revistoria APROVADO/REPROVADO; subitem descrito dentro de Paredes; texto começando pelo nome do item).
+- Expressão vaga ou sem sentido técnico: NÃO crie achado — você já trocou no "texto" (alteração tipo "fato").
+- padrao: fora do padrão Renova e que você não conseguiu corrigir no "texto" sem inventar (formato da saída "[motivo], [reparo]." sem o reparo dito; revistoria sem veredito; subitem descrito dentro de Paredes).
 - reparo_ausente (só SAÍDA/REVISTORIA): divergência apontada no texto sem o reparo no imperativo; na revistoria, apontamento REPROVADO sem o reparo, ou apontamento da saída sem veredito.
 Gravidade: "alta" = muda a cobrança ou a prova; "media" = falta informação essencial ou estado; "baixa" = forma/estilo. "evidencia": o trecho do texto que mostra o problema.
 3) "conferir_na_foto": lista curta (até 6 frases de poucas palavras) do que as fotos do item precisam provar para o texto valer: defeitos, danos, manchas, umidade, trincas, quantidades, cores, materiais e estados afirmados no texto (ex.: "três tomadas", "mancha na parede da esquerda", "pintura velha", "porta sem maçaneta"). Na SAÍDA/REVISTORIA, inclua toda diferença entre o texto da entrada e o da saída. Lista vazia quando o texto não afirma nada que dependa de foto.
