@@ -56,7 +56,8 @@ import {
 import { MOTIVOS, REPAROS_PERMITIDOS, SYSTEM, TERMOS_OFICIAIS } from "../_compartilhado/padrao.ts";
 // Marcas: dicionário da vistoria (aparelhos e elétricos exigem marca no texto ou no campo marca).
 import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/marcas.ts";
-import { manterMesmoPadrao, mensagensPendencias, pendenciasEstado } from "../_compartilhado/estado_item.ts";
+// "No mesmo padrão" e validação de estado/funcionamento: no BANCO (rv_ia_gravar, backend/supabase/sql/ia_validar_estado.sql),
+// por onde passa todo resultado — mesmas regras de _compartilhado/estado_item.ts (que tem os testes). Não repetir aqui.
 
 const TIMEOUT_TEXTO_MS = 60_000;
 const TIMEOUT_FOTO_MS = 30_000;
@@ -1213,16 +1214,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     ? "reaproveitado_app"
     : [rt?.modelo ?? modeloTexto, funil.nivel2 ? `n2×${funil.nivel2}` : "", funil.nivel3 ? `n3×${funil.nivel3}` : "", a.lote ? "lote" : ""]
       .filter(Boolean).join(" ");
-  // "no mesmo padrão" do vistoriador nunca sai: volta com o item principal ("batente no mesmo padrão da porta")
-  const textoIa = textoAtual ? manterMesmoPadrao(textoAtual, typeof r.texto === "string" ? r.texto.trim() : "", nomeItem) : "";
-  // Validação do texto FINAL (entrada e constatação): tudo com estado; o que se testa, com funcionamento. A IA não
-  // inventa: o que falta vira ponto para o revisor completar (regra, não IA).
-  if (!comparar && textoAtual) {
-    const p = pendenciasEstado(textoIa || textoAtual, `${nomeAmb} › ${nomeItem}`);
-    const m = mensagensPendencias(p);
-    if (m.funcionamento) achados.push({ origem: "regra", tipo: "faltou_descrever", gravidade: "media", descricao: m.funcionamento, evidencia: { componentes: p.semFuncionamento } });
-    if (m.estado) achados.push({ origem: "regra", tipo: "estado", gravidade: "media", descricao: m.estado, evidencia: { componentes: p.semEstado } });
-  }
+  const textoIa = typeof r.texto === "string" ? r.texto.trim() : "";
   return {
     modeloInicial: modeloTexto,
     resultado: {

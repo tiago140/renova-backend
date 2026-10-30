@@ -112,3 +112,9 @@ test("sumiu de vez → acrescenta no fim; sem 'mesmo padrão' no original não m
 test("'no mesmo padrão' conta como estado na validação", () => {
   assert.deepEqual(pendenciasEstado("Porcelanato em bom estado na cor cinza; rodapé no mesmo padrão do piso.").semEstado, []);
 });
+
+test("pontuação solta do trecho apagado sai", () => {
+  assert.equal(manterMesmoPadrao("Madeira em bom estado, maçaneta e fechadura completa com chave, batente no mesmo padrão.",
+    "Madeira em bom estado, maçaneta e fechadura completa com chave, .", "Portas"),
+    "Madeira em bom estado, maçaneta e fechadura completa com chave; batente no mesmo padrão da porta.");
+});

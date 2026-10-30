@@ -167,7 +167,8 @@ const MESMO = /(?<![a-zà-ú])([a-zà-ú]+)\s+(?:no|do)\s+mesmo\s+padr[aã]o(\s+
 export function manterMesmoPadrao(original: string, corrigido: string, nomeItem: string): string {
   if (!original || !corrigido || !/mesmo padr[aã]o/i.test(original)) return corrigido;
   const compl = complemento(nomeItem);
-  let t = corrigido;
+  // pontuação que sobrou de um trecho apagado ("com chave, ." / "chave, ;")
+  let t = corrigido.replace(/\s*[,;]\s*\.\s*$/, ".").replace(/[,;]\s*(?=[,;])/g, "");
   for (const m of original.matchAll(MESMO)) {
     const sujeito = m[1];
     const frase = `${sujeito} no mesmo padrão${m[2] ? m[2] : compl ? ` ${compl}` : ""}`;
