@@ -73,15 +73,29 @@ const TESTAVEIS: [RegExp, string, boolean?][] = [
   [/\bgeladeiras?\b|\brefrigerador(es)?\b|\bfreezers?\b/, "geladeira"],
   [/\bmaquinas? de lavar\b|\blava[- ]?loucas\b|\bmicro[- ]?ondas\b/, "eletrodoméstico"],
   [/\bbombas?\b/, "bomba"],
-  [/\bsifao\b|\bsifoes\b/, "sifão"],
   [/\bsensor(es)?\b/, "sensor"],
 ];
+
+// Sifão e encanamento (pedido do Tiago, 30/10/2026): o texto precisa dizer se vaza ("sem vazamento", "com vazamento
+// em…", ou "sem teste" + motivo). Vale para o item inteiro (o vistoriador costuma escrever "sem vazamentos" no fim).
+const HIDRAULICA: [RegExp, string][] = [
+  [/\bsifao\b|\bsifoes\b/, "sifão"],
+  [/\bflexive(l|is)\b/, "flexível"],
+  [/\bengates?\b/, "engate"],
+  [/\bcanos?\b|\bencanamentos?\b|\btubulac(ao|oes)\b|\btubos? de (pvc|cobre|agua|esgoto)\b/, "encanamento"],
+];
+const VAZA = new RegExp(
+  "\\b(" + [
+    "sem vazamentos?", "com vazamentos?", "vazamentos?", "vazando", "vaza", "vazam", "gotejando", "goteja", "gotejamento",
+    "pingando", "sem teste", "nao testad[oa]s?",
+  ].join("|") + ")\\b",
+);
 
 const SEM_LAMPADA = /\bsem (a |as )?lampadas?\b/;
 /** Bloco que não descreve componente (nota, medida, observação geral): não cobra estado. */
 const NAO_COMPONENTE = /^(obs|observacao|nota|conforme|ver |vide |sem |nao possui|nao ha|nao tem|ambiente|area de \d|medindo|medida)/;
 
-export type Pendencias = { semEstado: string[]; semFuncionamento: string[] };
+export type Pendencias = { semEstado: string[]; semFuncionamento: string[]; semVazamento: string[] };
 
 /** Nome curto do que o bloco descreve (para a mensagem): tira número/artigo do começo e corta no primeiro qualificador. */
 function nomeDoBloco(bloco: string): string {
@@ -101,7 +115,7 @@ function nomeDoBloco(bloco: string): string {
  *  do item (ex.: "Chaves › Quantidade"): no item de chaves, o texto ("duas tetras e sete simples") precisa dizer se
  *  as chaves funcionam. */
 export function pendenciasEstado(texto: string, contexto = ""): Pendencias {
-  const r: Pendencias = { semEstado: [], semFuncionamento: [] };
+  const r: Pendencias = { semEstado: [], semFuncionamento: [], semVazamento: [] };
   const limpo = (texto ?? "").replace(/\s+/g, " ").trim();
   if (!limpo) return r;
   if (/\bchaves?\b/.test(sem(contexto))) {
@@ -128,19 +142,24 @@ export function pendenciasEstado(texto: string, contexto = ""): Pendencias {
     }
   }
   r.semEstado = [...new Set(r.semEstado)];
+  const todo = sem(limpo);
+  if (!VAZA.test(todo)) r.semVazamento = HIDRAULICA.filter(([re]) => re.test(todo)).map(([, nome]) => nome);
   return r;
 }
 
 const lista = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} e ${xs[xs.length - 1]}`);
 
-/** Frases dos achados (uma para estado, uma para funcionamento). */
-export function mensagensPendencias(p: Pendencias): { estado: string | null; funcionamento: string | null } {
+/** Frases dos achados (estado, funcionamento e vazamento). */
+export function mensagensPendencias(p: Pendencias): { estado: string | null; funcionamento: string | null; vazamento: string | null } {
   return {
     estado: p.semEstado.length
       ? `Falta o estado de: ${lista(p.semEstado.map((x) => `"${x}"`))} (em bom estado, novo, com desgastes, danificado…).`
       : null,
     funcionamento: p.semFuncionamento.length
       ? `Falta dizer se funciona: ${lista(p.semFuncionamento)} (funcionando, não funciona ou sem teste, com o motivo).`
+      : null,
+    vazamento: p.semVazamento?.length
+      ? `Falta dizer se vaza: ${lista(p.semVazamento)} (sem vazamento, com vazamento ou sem teste, com o motivo).`
       : null,
   };
 }

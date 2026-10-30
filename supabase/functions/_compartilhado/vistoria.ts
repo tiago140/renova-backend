@@ -28,6 +28,7 @@ export const MAX_LEGENDA = 200;
 
 export { CERTEZAS, MOTIVOS, REPAROS_PERMITIDOS, SYSTEM, TERMOS_OFICIAIS, TIPOS_ALTERACAO, TIPOS_VISTORIA, type TipoVistoria } from "./padrao.ts";
 import { CERTEZAS, MOTIVOS, REPAROS_PERMITIDOS, SYSTEM, TERMOS_OFICIAIS, TIPOS_ALTERACAO, TIPOS_VISTORIA, type TipoVistoria } from "./padrao.ts";
+import { pendenciasEstado } from "./estado_item.ts";
 
 // Um esquema só para os dois modos: também fica estável entre pedidos.
 export const ESQUEMA = {
@@ -796,6 +797,20 @@ export async function executarComparar(chave: string, pedido: PedidoComparar, ct
   };
 }
 
+/**
+ * Sifão e encanamento (pedido do Tiago, 30/10/2026): o texto precisa dizer se vaza. A dica volta nos avisos na hora,
+ * no app (não depende do modelo lembrar); no painel a mesma regra vira ponto de revisão (rv_pendencias_estado).
+ * Só entrada e constatação (na saída o texto registra divergências).
+ */
+export function dicaVazamento(texto: string, tipo: TipoVistoria): string | null {
+  if (tipo !== "entrada" && tipo !== "constatacao") return null;
+  const v = pendenciasEstado(texto).semVazamento;
+  if (!v.length) return null;
+  const nomes = v.map((n) => `o ${n}`);
+  const quem = nomes.length === 1 ? nomes[0] : `${nomes.slice(0, -1).join(", ")} e ${nomes[nomes.length - 1]}`;
+  return `Diga se ${quem} ${v.length === 1 ? "vaza" : "vazam"}: abra a torneira por 1 minuto e olhe embaixo com a lanterna (sem vazamento, com vazamento ou sem teste e o motivo).`;
+}
+
 /** Modos descrever e corrigir. */
 export async function executarItem(chave: string, original: Pedido, ctx: Contexto = {}): Promise<Resultado | FalhaIa> {
   const pol = await politicaIa();
@@ -872,6 +887,8 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
       avisos.push(`Confira: o número ${n} do seu texto não aparece no texto corrigido.`);
     }
   }
+  const dica = dicaVazamento(resultado, pedido.tipoVistoria);
+  if (dica && !avisos.some((a) => /\bvaza/i.test(a))) avisos.push(dica);
 
   const corpo = {
     modo: pedido.modo,
