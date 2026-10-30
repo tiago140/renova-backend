@@ -29,12 +29,10 @@ returns trigger language plpgsql set search_path = '' as $$
 begin
   raise exception 'O registro de alteração da data do laudo não pode ser alterado nem apagado.' using errcode = 'P0001';
 end $$;
-drop trigger if exists rv_laudo_datas_imutavel on public.rv_laudo_datas;
 create trigger rv_laudo_datas_imutavel before update or delete on public.rv_laudo_datas
   for each row execute function public.rv_laudo_datas_imutavel();
 
 alter table public.rv_laudo_datas enable row level security;
-drop policy if exists rv_laudo_datas_master on public.rv_laudo_datas;
 create policy rv_laudo_datas_master on public.rv_laudo_datas for select to authenticated
   using ((select public.rv_eh_master()));
 revoke all on public.rv_laudo_datas from anon;
