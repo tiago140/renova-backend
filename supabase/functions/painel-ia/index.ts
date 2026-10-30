@@ -56,6 +56,7 @@ import {
 import { MOTIVOS, REPAROS_PERMITIDOS, SYSTEM, TERMOS_OFICIAIS } from "../_compartilhado/padrao.ts";
 // Marcas: dicionário da vistoria (aparelhos e elétricos exigem marca no texto ou no campo marca).
 import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/marcas.ts";
+import { manterMesmoPadrao, mensagensPendencias, pendenciasEstado } from "../_compartilhado/estado_item.ts";
 
 const TIMEOUT_TEXTO_MS = 60_000;
 const TIMEOUT_FOTO_MS = 30_000;
@@ -73,7 +74,7 @@ const BUCKET = "vistorias";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Versões dos prompts: mudou o prompt, muda a chave de cache (veredito/texto antigo não é reaproveitado).
 const VERSAO_FOTO = "f1";
-const VERSAO_TEXTO = "t4"; // t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
+const VERSAO_TEXTO = "t5"; // t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
 // Lote: orçamento de tempo por chamada da função (a Edge Function tem limite de parede) e tamanho do lote.
 const LOTE_TEMPO_MS = 45_000;
 const LOTE_MAX_PEDIDOS = 200;
@@ -152,12 +153,14 @@ Faça três coisas:
 - expressão vaga ou sem sentido técnico (ex.: "com todas as suas funções em aberto"): troque pelo termo oficial que ela quer dizer ou retire;
 - estado escrito fora dos termos oficiais: troque pelo termo oficial equivalente (sem melhorar nem piorar o estado);
 - o que FALTA do MOLDE do item e está nos CAMPOS ou na FICHA (material; se tem pintura, cor e estado da pintura; estado de conservação/funcionamento; quantidade; marca de aparelho): acrescente no texto, no lugar certo da ordem do padrão.
+- TODO elemento citado (o item e cada componente: plafon, arandela, rodapé, batente, fechadura, ralo, vidro…) precisa de estado oficial, e tudo o que se testa (lâmpada, tomada, interruptor, fechadura, chave, portão, motor, controle, torneira, registro, descarga, chuveiro, aquecedor, ar-condicionado, campainha, interfone, eletrodomésticos) precisa do funcionamento. Se o estado ou o funcionamento estiver nos campos, na ficha ou nas marcações, escreva no texto; se não estiver, NÃO invente — o sistema aponta a falta para o revisor.
+- "X no mesmo padrão" (batente, rodapé, guarnição, soleira…) quer dizer IGUAL AO ITEM PRINCIPAL e está certo: mantenha a frase e só acrescente o item principal ("batente no mesmo padrão da porta", "rodapé no mesmo padrão do piso"). Nunca tire a frase nem troque por material, cor ou estado que ninguém disse.
 Cada mudança de informação (todas as acima, menos a escrita) vai em "alteracoes" com tipo "fato": "de" = trecho do texto atual que saiu ("" quando só acrescentou), "para" = como ficou no "texto" final, motivo ("reconhecimento de voz", "termo oficial" ou "padrão Renova" — este quando completou com campo/ficha). A escrita vai com tipo "escrita".
 LIMITES (inegociáveis): as fotos NÃO vêm neste pedido — nunca acrescente o que não está no texto, nos campos ou na ficha; nunca remova defeito, dano, reparo, quantidade ou veredito; texto × campo divergentes (estado, quantidade, cor): NÃO escolha — mantenha o texto e aponte o achado. CONFERÊNCIA DUPLA antes de responder: todo fato do texto atual continua no "texto" final, salvo as trocas listadas como "fato".
 Se o texto já estiver no padrão e completo, devolva-o igual e "alteracoes" vazia. Texto vazio: devolva "" (não invente) — o que faltar vira achado.
 2) "achados": só o que o TEXTO, os campos, a ficha e o texto da entrada mostram (nunca suponha nada das fotos), um por problema, sem repetir:
 - divergencia: o texto contradiz um campo, a ficha ou (saída/revistoria) o texto da entrada sem explicar a mudança.
-- faltou_descrever: falta informação essencial do MOLDE do item que NÃO está nem nos campos nem na ficha (o que estava neles você já acrescentou no "texto") — só na ENTRADA e na CONSTATAÇÃO. MOLDE: material; estado (conservação ou funcionamento); se o item tem pintura, estado da pintura e cor; defeitos só se houver (ausência de defeito NÃO é falta). ANTES de apontar falta, leia o texto final inteiro: o que ele já diz ou permite deduzir NÃO falta (ex.: "funcionando" já é o estado; "pintura nova na cor branca" e "plafons de plástico" já descrevem o teto; componentes e quantidades citados contam). Não cobre campo que não se aplica ao item. A falta de MARCA (chuveiro, aquecedor, eletrodomésticos, ar-condicionado) é apontada por regra do sistema: não repita.
+- faltou_descrever: falta informação essencial do MOLDE do item que NÃO está nem nos campos nem na ficha (o que estava neles você já acrescentou no "texto") — só na ENTRADA e na CONSTATAÇÃO. MOLDE: material; estado (conservação ou funcionamento); se o item tem pintura, estado da pintura e cor; defeitos só se houver (ausência de defeito NÃO é falta). ANTES de apontar falta, leia o texto final inteiro: o que ele já diz ou permite deduzir NÃO falta (ex.: "funcionando" já é o estado; "pintura nova na cor branca" e "plafons de plástico" já descrevem o teto; componentes e quantidades citados contam). Não cobre campo que não se aplica ao item. A falta de MARCA (chuveiro, aquecedor, eletrodomésticos, ar-condicionado), a falta de estado de um componente e a falta de funcionamento do que se testa são apontadas por regra do sistema: não repita.
 - estado: estado de conservação/pintura/funcionamento ausente ou fora dos termos oficiais. O estado é fato: o campo marcado diferente do texto vira achado "estado" (gravidade "media", "O estado escolhido não bate com o texto. Confirme."), sem trocar o texto; na SAÍDA/REVISTORIA, estado pior que o da entrada sem a divergência explicada vira "divergencia".
 - quantidade: a quantidade do texto diverge da dos campos ou da ficha.
 - Expressão vaga ou sem sentido técnico: NÃO crie achado — você já trocou no "texto" (alteração tipo "fato").
@@ -1210,7 +1213,16 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     ? "reaproveitado_app"
     : [rt?.modelo ?? modeloTexto, funil.nivel2 ? `n2×${funil.nivel2}` : "", funil.nivel3 ? `n3×${funil.nivel3}` : "", a.lote ? "lote" : ""]
       .filter(Boolean).join(" ");
-  const textoIa = typeof r.texto === "string" ? r.texto.trim() : "";
+  // "no mesmo padrão" do vistoriador nunca sai: volta com o item principal ("batente no mesmo padrão da porta")
+  const textoIa = textoAtual ? manterMesmoPadrao(textoAtual, typeof r.texto === "string" ? r.texto.trim() : "", nomeItem) : "";
+  // Validação do texto FINAL (entrada e constatação): tudo com estado; o que se testa, com funcionamento. A IA não
+  // inventa: o que falta vira ponto para o revisor completar (regra, não IA).
+  if (!comparar && textoAtual) {
+    const p = pendenciasEstado(textoIa || textoAtual, `${nomeAmb} › ${nomeItem}`);
+    const m = mensagensPendencias(p);
+    if (m.funcionamento) achados.push({ origem: "regra", tipo: "faltou_descrever", gravidade: "media", descricao: m.funcionamento, evidencia: { componentes: p.semFuncionamento } });
+    if (m.estado) achados.push({ origem: "regra", tipo: "estado", gravidade: "media", descricao: m.estado, evidencia: { componentes: p.semEstado } });
+  }
   return {
     modeloInicial: modeloTexto,
     resultado: {
