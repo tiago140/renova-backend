@@ -9,7 +9,7 @@
 // dividem o estado (ex.: "um interruptor e três tomadas em bom estado, funcionando"). Prefere deixar passar a apontar à
 // toa (a lista do revisor tem de ser curta).
 
-const sem = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const sem = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 /** Termos que dão o estado (conservação, pintura, defeito descrito ou funcionamento). Texto sem acento, minúsculo. */
 const ESTADO = new RegExp(
