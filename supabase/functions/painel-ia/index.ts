@@ -80,7 +80,7 @@ const BUCKET = "vistorias";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Versões dos prompts: mudou o prompt, muda a chave de cache (veredito/texto antigo não é reaproveitado).
 const VERSAO_FOTO = "f1";
-const VERSAO_TEXTO = "t7"; // t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
+const VERSAO_TEXTO = "t8"; // t8: cores só as do app ("cromado" → "cinza crômio"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
 // Lote: orçamento de tempo por chamada da função (a Edge Function tem limite de parede) e tamanho do lote.
 const LOTE_TEMPO_MS = 45_000;
 const LOTE_MAX_PEDIDOS = 200;
@@ -190,7 +190,9 @@ Agora você VÊ o item. Vale mais que os LIMITES da seção 15 sobre fotos (os o
 - Defeito visível na foto que o texto não cita — risco, trinca, fissura, mancha, umidade, mofo, descascado, quebrado, solto, faltando, amassado, oxidado, sujeira impregnada: escreva no texto no formato do padrão (o quê, onde, tamanho aproximado quando der) e ajuste o estado de conservação ao que a foto mostra. Cada um vai em "alteracoes" com tipo "fato" e motivo "defeito na foto" — o revisor confere estes.
 - Na SAÍDA e na REVISTORIA, defeito visto na foto que não está no texto da ENTRADA é mudança: escreva com o reparo no imperativo (motivo "defeito na foto").
 - Nunca melhore o estado nem tire defeito, quantidade, reparo ou veredito que o vistoriador escreveu porque a foto não mostra: a foto pode não pegar tudo.
-- Funcionamento (acende, liga, vaza, abre e fecha) não se vê em foto parada: não escreva funcionamento pela foto.
+- TODO item e componente precisa de estado de conservação. Se a foto mostra o item/componente sem defeito aparente e o texto não diz o estado, escreva "em bom estado" (motivo "foto"). Com defeito aparente, o estado que a foto mostra ("com desgastes", "danificado"…) e o defeito (motivo "defeito na foto").
+- Cor pela foto: só as cores oficiais (seção 3); metal com aparência de cromo é "cinza crômio".
+- Funcionamento (acende, liga, vaza, abre e fecha) não se vê em foto parada: não escreva funcionamento pela foto. Vazamento também não (sifão, flexível, engate): se o texto não diz, deixe — o sistema cobra do vistoriador.
 - Só escreva o que se vê com certeza. Foto escura, desfocada, longe, com reflexo ou ângulo que não deixa ter certeza: não escreva — ponha em "avisos" (ex.: "Foto 2: parece haver mancha no canto inferior, conferir").
 - Marcações das fotos (setas, círculos, legendas do vistoriador) mostram o que ele quis apontar: o texto precisa citar cada uma.
 - "conferir_na_foto": só o que você NÃO conseguiu confirmar nas fotos deste pedido.`;
