@@ -344,7 +344,8 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     dadosAgendamento(ag),
     imobId ? sel(admin.from("portal_imobiliarias").select("nome,cidade").eq("id", imobId).maybeSingle()) : Promise.resolve(null),
     imobId ? admin.rpc("rv_personalizacao", { p_imob_id: imobId }) : Promise.resolve({ data: null, error: null }),
-    assinarVarios(BUCKET_FOTOS, web ? caminhos.flatMap((c) => [c, mini(c)]) : caminhos, validade),
+    // PDF: também o poster frame dos vídeos (`<vídeo>.mini.jpg`, se existir — createSignedUrls ignora o que não existe)
+    assinarVarios(BUCKET_FOTOS, caminhos.flatMap((c) => (web || /\.mp4$/i.test(c) ? [c, mini(c)] : [c])), validade),
     ult?.caminho ? assinar(BUCKET_LAUDOS, ult.caminho, VALIDADE_WEB_S) : Promise.resolve(null),
   ]);
   if (ult?.caminho) ult.url = ultUrl;
