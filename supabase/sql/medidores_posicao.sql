@@ -33,9 +33,9 @@ begin
   d := pg_get_functiondef('public.rv_salvar_personalizacao(text, jsonb)'::regprocedure);
   d := pg_temp.trocar_unico(d, E'  if v_logo is not null and (v_logo not like',
        E'  if p_dados ? ''medidores_posicao'' and jsonb_typeof(p_dados -> ''medidores_posicao'') <> ''null''\n'
-       E'     and (p_dados ->> ''medidores_posicao'') not in (''inicio'', ''fim'') then\n'
-       E'    v_err := v_err || ''Medidores: escolha no início ou no fim do laudo.''::text;\n  end if;\n'
-       E'  if v_logo is not null and (v_logo not like');
+       || E'     and (p_dados ->> ''medidores_posicao'') not in (''inicio'', ''fim'') then\n'
+       || E'    v_err := v_err || ''Medidores: escolha no início ou no fim do laudo.''::text;\n  end if;\n'
+       || E'  if v_logo is not null and (v_logo not like');
   d := pg_temp.trocar_unico(d, 'rodape, atualizado_em, atualizado_por)', 'medidores_posicao, rodape, atualizado_em, atualizado_por)');
   d := pg_temp.trocar_unico(d, E'nullif(btrim(coalesce(p_dados ->> ''rodape'', '''')), ''''), now(), v_por)',
        E'coalesce(nullif(p_dados ->> ''medidores_posicao'', ''''), ''fim''),\n          nullif(btrim(coalesce(p_dados ->> ''rodape'', '''')), ''''), now(), v_por)');
