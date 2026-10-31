@@ -152,10 +152,10 @@ async function autorizarLink(token: string): Promise<Acesso> {
 
 async function exigirLiberada(vistoriaId: string, master = false): Promise<Json> {
   const { data: rev, error } = await admin.from("rv_revisoes")
-    .select("situacao,codigo_rv,revisor_email,liberada_em,imob_id,data_laudo").eq("vistoria_id", vistoriaId).maybeSingle();
+    .select("situacao,codigo_rv,revisor_email,liberada_em,imob_id,data_laudo,medidores_posicao").eq("vistoria_id", vistoriaId).maybeSingle();
   if (error) throw new ErroHttp(500, error.message);
   // ADM master: imprime qualquer vistoria, em qualquer situação (sem trava).
-  if (master) return rev ?? { situacao: "em_revisao", codigo_rv: null, revisor_email: null, liberada_em: null, imob_id: null, data_laudo: null };
+  if (master) return rev ?? { situacao: "em_revisao", codigo_rv: null, revisor_email: null, liberada_em: null, imob_id: null, data_laudo: null, medidores_posicao: null };
   if (!rev || !LIBERADAS.includes(rev.situacao)) {
     throw new ErroHttp(403, "O laudo só fica disponível depois que a vistoria for liberada.");
   }
