@@ -73,8 +73,11 @@ const MAX_BYTES_FOTO = 3_500_000;
 const MAX_TEXTO_GERAL = 60_000;
 const LADO_NIVEL2 = 512;
 const LADO_NIVEL3 = 1024;
-const LADO_TEXTO_FOTO = 768; // fotos que vão junto com o texto (a IA escreve o que vê; 30/10/2026)
-const MAX_FOTOS_TEXTO = 4;
+// Fotos que vão junto com o texto (a IA escreve o que vê; 30/10/2026). Custo (medido no 1º dia): com 4 fotos de 768 px
+// e o Sonnet em todo item saía ~R$ 0,12–0,21 por item; agora 3 fotos de 512 px, Haiku no item comum e o Sonnet (modelo
+// do nível crítico) só no item crítico — infiltração/trinca/estrutura e, na saída, item com alteração.
+const LADO_TEXTO_FOTO = 512;
+const MAX_FOTOS_TEXTO = 3;
 const PARALELO_FOTOS = 4;
 const BUCKET = "vistorias";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -628,7 +631,8 @@ async function reduzirNoServidor(b: Uint8Array, lado: number, orc: OrcamentoCpu)
 }
 
 /** Baixa a foto reduzida a ~lado px no lado maior (ou a original / miniatura). */
-async function baixarFoto(admin: SupabaseClient, caminho: string, lado: number, orc?: OrcamentoCpu): Promise<{ data: string; tipo: string } | null> {
+async function baixarFoto(admin: SupabaseClient, caminho: string, lado: number, orc?: OrcamentoCpu,
+                          semOriginal = false): Promise<{ data: string; tipo: string } | null> {
   const tentar = async (p: string, reduzir: boolean) => {
     const { data, error } = await admin.storage.from(BUCKET).download(
       p,
@@ -648,6 +652,9 @@ async function baixarFoto(admin: SupabaseClient, caminho: string, lado: number, 
     r = await tentar(caminho, false);
     const menor = r && orc ? await reduzirNoServidor(r.b, lado, orc) : null;
     if (menor) r = { b: menor, t: "image/jpeg" };
+    // sem transformação e sem tempo para reduzir: a original custa caro (até ~2,4 mil tokens) e pesa na memória —
+    // quem pede semOriginal fica com a miniatura do app (~240 px)
+    else if (r && semOriginal) r = await tentar(caminho.replace(/\.[^./]+$/, "") + ".mini.jpg", false);
   }
   if (r && r.b.length > MAX_BYTES_FOTO) r = await tentar(caminho.replace(/\.[^./]+$/, "") + ".mini.jpg", false);
   if (!r || r.b.length > MAX_BYTES_FOTO) return null;
@@ -968,8 +975,9 @@ async function nivel3(a: Ambiente, f: FotoItem, itemNome: string, contexto: stri
 
 /** Nível 1 (texto). Devolve null no modo lote quando o pedido ficou aguardando. */
 async function nivelTexto(a: Ambiente, entradaTexto: Json, rota: Rota, system: string, esquema: unknown, esforco: "low" | "medium",
-                          timeoutMs: number, imagens: { id: string; data: string; tipo: string }[] = []): Promise<{ json: Json; modelo: string; fonte: "ia" | "cache" } | null> {
-  const modelo = modeloPara(a.pol, rota);
+                          timeoutMs: number, imagens: { id: string; data: string; tipo: string }[] = [],
+                          modeloForcado?: string): Promise<{ json: Json; modelo: string; fonte: "ia" | "cache" } | null> {
+  const modelo = modeloForcado ?? modeloPara(a.pol, rota);
   const corpo = typeof entradaTexto === "string" ? entradaTexto : JSON.stringify(entradaTexto);
   // as fotos entram na chave pelo id (SHA-256 da foto): outra foto = outra resposta
   const chave = await sha256Hex(`${VERSAO_TEXTO}|${rota}|${modelo}|${imagens.map((i) => i.id).join(",")}|${corpo}`);
@@ -1154,7 +1162,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   // Fotos junto com o texto (todo modo, menos o mínimo): a IA escreve o que vê. Sem foto baixável, segue só o texto.
   const imagensTexto = pol.modo_efetivo === "minimo" ? [] : (await Promise.all(
     fotosItem.filter((f) => f.caminho).slice(0, MAX_FOTOS_TEXTO).map(async (f) => {
-      const img = await baixarFoto(admin, f.caminho!, LADO_TEXTO_FOTO, a.orc);
+      const img = await baixarFoto(admin, f.caminho!, LADO_TEXTO_FOTO, a.orc, true);
       return img ? { id: idFoto(f), ...img } : null;
     }),
   )).filter((x): x is { id: string; data: string; tipo: string } => !!x);
@@ -1180,7 +1188,9 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   const nivel2Se = (f: FotoItem) => vistasNoTexto.has(idFoto(f)) ? Promise.resolve(null) : nivel2(a, f, nomeItem, "");
   const textoP = textoAtual || textoEntrada
     ? nivelTexto(a, linhas.join("\n"), "painel_texto", imagensTexto.length ? SYSTEM_TEXTO_FOTOS : SYSTEM_TEXTO, ESQUEMA_TEXTO,
-                 imagensTexto.length && pol.modo_efetivo === "completo" ? "medium" : "low", TIMEOUT_TEXTO_MS, imagensTexto)
+                 imagensTexto.length && pol.modo_efetivo === "completo" ? "medium" : "low", TIMEOUT_TEXTO_MS, imagensTexto,
+                 // item crítico (e, na saída, item com alteração): o modelo do nível crítico; o resto no da rota (Haiku)
+                 critico && !minimo ? modeloPara(pol, "painel_critico") : undefined)
     : Promise.resolve(null);
   const fotosP = fotosJa ? emParalelo(fotosItem, PARALELO_FOTOS, nivel2Se) : null;
   const rt = await textoP;
@@ -1829,7 +1839,7 @@ async function loteRodar(admin: SupabaseClient): Promise<Record<string, unknown>
 // revisão geral. Cada item começa por rv_ia_iniciar (marca "rodando"): duas rodadas, ou o painel aberto, não pagam o
 // mesmo item duas vezes. Item que falhou 2 vezes nas últimas 6 h fica para o revisor (não fica pagando de novo).
 const AGORA_TEMPO_MS = 95_000;
-const AGORA_PARALELO = 4;
+const AGORA_PARALELO = 3; // 4 itens com fotos ao mesmo tempo estourou a memória da função (546) na 1ª rodada
 const AGORA_MAX_FALHAS = 2;
 
 type ResultadoAgora = "ok" | "pulado" | "erro" | "adiado";
