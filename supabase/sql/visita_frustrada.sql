@@ -97,12 +97,29 @@ declare
   ag public.portal_agenda;
   v_mes text;
   v_nome text;
+  v_d date;
+  i int := 0;
 begin
   select x.* into f from public.rv_visitas_frustradas x where x.id = p_id;
   if not found then return; end if;
   select a.* into ag from public.portal_agenda a where a.id = f.agenda_id;
   if not found or f.imob_id is null then return; end if;     -- sem imobiliária: o gestor escolhe e lança depois
-  v_mes := to_char(ag.dia, 'YYYY-MM');
+  -- Regra do portal (mesDestino): a visita entra no fechamento do MÊS SEGUINTE ao dela (nunca antes do próximo mês de hoje);
+  -- se o fechamento daquele mês já foi liberado/recebido/aprovado, vai para o próximo aberto. Já lançada: não muda de mês.
+  if f.fechamento_mes is not null then
+    v_mes := f.fechamento_mes;
+  else
+    v_d := (greatest(date_trunc('month', ag.dia::timestamp)::date, date_trunc('month', (now() at time zone 'America/Sao_Paulo'))::date) + interval '1 month')::date;
+    v_mes := to_char(v_d, 'YYYY-MM');
+    while i < 24 and exists (select 1 from public.portal_lotes l where l.mes = v_mes and l.imob_id = f.imob_id
+                              and (l.liberado or l.recebido or l.aprovado)) loop
+      v_d := (v_d + interval '1 month')::date; v_mes := to_char(v_d, 'YYYY-MM'); i := i + 1;
+    end loop;
+  end if;
+  -- o fechamento do mês precisa existir (o portal só mostra linhas de um lote); linha nova reabre a conferência
+  insert into public.portal_lotes (mes, imob_id, origem) values (v_mes, f.imob_id, 'portal') on conflict (mes, imob_id) do nothing;
+  update public.portal_lotes set conferido = false, atualizado = now()
+   where mes = v_mes and imob_id = f.imob_id and conferido and not (liberado or recebido or aprovado);
   select m.nome into v_nome from public.portal_membros m where lower(m.email) = lower(f.registrada_por) limit 1;
   insert into public.portal_vistorias (uid, mes, imob_id, empresa, imovel, inicio, tipo, frustrada, cobrar, vist, origem,
                                        atualizado, ativo, obs)
