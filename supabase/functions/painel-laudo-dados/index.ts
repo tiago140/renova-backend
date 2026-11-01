@@ -246,7 +246,7 @@ function mascararDocumento(v: unknown): string {
 
 /** Partes do contrato do laudo (rv_vistoria_partes_interno: as da vistoria, senão do agendamento, senão da vistoria de
  *  origem, senão as antigas de rv_locacoes) + "assinado_em" de quem já assinou pelo link (rv_assinaturas, casado pelo
- *  CPF/CNPJ). Quem não é gestor recebe o CPF mascarado; o link público também não recebe e-mail nem WhatsApp. */
+ *  CPF/CNPJ). Quem não é gestor recebe o CPF mascarado (salvo se a parte marcou cpf_completo); o link público também não recebe e-mail nem WhatsApp. */
 async function partesDoLaudo(vid: string, papel: Acesso["papel"]): Promise<Json[]> {
   const { data, error } = await admin.rpc("rv_vistoria_partes_interno", { p_vistoria_id: vid, p_nivel: 0 });
   if (error) {
@@ -266,7 +266,7 @@ async function partesDoLaudo(vid: string, papel: Acesso["papel"]): Promise<Json[
   const ajustar = (p: Json) => {
     const d = digitos(p.documento);
     if (d.length >= 11 && quando.has(d)) p.assinado_em = quando.get(d);
-    if (papel !== "gestor" && p.documento) p.documento = mascararDocumento(p.documento);
+    if (papel !== "gestor" && p.documento && p.cpf_completo !== true) p.documento = mascararDocumento(p.documento);
     if (papel === "link") {
       delete p.email;
       delete p.whats;
