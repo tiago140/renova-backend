@@ -60,7 +60,7 @@ const LIMITE_ORIGENS = 3000;
 const PREFIXO_ENDERECO = 20;
 
 const COLUNAS =
-  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv";
+  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia";
 
 interface EquipeLinha {
   agenda_id: string;
@@ -93,6 +93,7 @@ interface Linha {
   geo_lng: number | null;
   origem_id: string | null;
   codigo_rv: string | null;
+  garantia: string | null;
 }
 
 /** Vistoria guardada pelo app que pode servir de origem (sem o snapshot inteiro). */
@@ -415,6 +416,8 @@ Deno.serve(async (req) => {
     lat: numero(l.geo_lat),
     lng: numero(l.geo_lng),
     codigo: texto(l.codigo_rv) || null, // código de acompanhamento do painel novo (RV-AAAA-NNNNN)
+    // Garantia da locação (fianca, titulo, credaluga, garantidora…): o app exige pintura nova quando pede.
+    garantia: texto(l.garantia) || null,
     aceite: aceiteDe(l),
     ...(origens.has(l.id) ? { origem: origens.get(l.id) } : {}),
     ...(equipes.has(l.id) ? { equipe: equipes.get(l.id) } : {}),
