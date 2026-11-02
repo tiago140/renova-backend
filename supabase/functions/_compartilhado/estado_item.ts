@@ -37,6 +37,8 @@ const FUNCIONA = new RegExp(
     "sem vazamento", "vazando", "abrindo e fechando", "abre e fecha", "trancando", "nao tranca", "inoperante",
     "desligad[oa]s?", "sem energia", "sem agua", "sem gas", "em \\d{3} ?v", "\\d{3} ?v\\b", "correndo",
     "sem dificuldade", "espanad[oa]s?", "emperrad[oa]s?", "travad[oa]s?",
+    // Ponto de luz sem lâmpada não tem como testar (Tiago, 02/11/2026).
+    "sem lampadas?",
   ].join("|") + ")\\b",
 );
 

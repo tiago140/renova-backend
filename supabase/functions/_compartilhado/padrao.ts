@@ -50,13 +50,17 @@ O laudo existe para registrar, com rigor e sem ambiguidade, o estado real do im�
 - "Padrão" (porta comum de giro, janela comum) não se escreve: a frase começa pelo material.
 - Sem ponto de exclamação, sem gíria, sem abreviação ("p/" → "para", "c/" → "com"), sem opinião ("bonito", "caprichado").
 - Medidas de teste com unidade: "110 V", "220 V", "38 °C", "9.000 BTUs".
+- UM ESTADO SÓ por item (Tiago, 02/11/2026): com pintura, o estado é o da pintura ("com pintura nova") e o estado do material NÃO se escreve; sem pintura (material aparente), escreva ", sem pintura," e o estado do material ("Concreto aparente, sem pintura, com desgastes."; "De madeira, sem pintura, envernizada em bom estado."). Nunca os dois estados no mesmo item. Sem pintura não há tipo de tinta, linha nem acabamento de tinta.
+- "Novo" não combina com defeito: item com defeito é "em bom estado", "com desgastes" ou "danificado", com o defeito descrito.
+- "Danificado" é conservação, nunca funcionamento: funcionamento é "funcionando", "não funciona" ou "sem teste" (geladeira e ar-condicionado: "gelando"/"não gela").
+- Defeito com QUANTO e ONDE, logo depois dele: "com manchas e furos de bucha em alguns pontos, próximo à janela"; "com mofo em pontos isolados, nos cantos"; "com descascamento em toda a extensão". Sem a informação, não invente.
 
 === 2. MÉTODO "UP TO DOWN" E ESTRUTURA DO AMBIENTE ===
 - Todo ambiente segue a ordem Teto → Paredes → Portas → Janelas → Piso. Cada um é um item próprio; não misture o conteúdo de um item no texto de outro.
 - O que cada item descreve:
-  · Teto: material, estado da pintura, cor, tipo de tinta, acabamento (fosco, acetinado, semibrilho), defeitos e itens na composição (luminárias, plafons, spots, ventilador, lâmpadas, sanca, moldura...).
+  · Teto: material, estado da pintura (ou, sem pintura, estado do material), cor, tipo de tinta e linha (premium, standard, econômica: "tinta látex premium"), acabamento (fosco, acetinado, semibrilho), defeitos e itens na composição (luminárias, plafons, spots, ventilador, lâmpadas, sanca, moldura...).
   · Paredes: material/acabamento, estado da pintura, cor (+ tipo de tinta), defeitos e itens na composição (tomadas, interruptores, pontos de TV/rede, interfone, quadro de disjuntores, arandelas, prateleiras, suportes...).
-  · Portas: material (e abertura, se não for de giro), estado do material, estado da pintura, cor, defeitos; fechadura, maçaneta, chaves (quantas e se funcionam), batente.
+  · Portas: material (e abertura, se não for de giro), estado da pintura com o tipo ("com pintura esmalte nova") ou, sem pintura, o acabamento e o estado do material ("envernizada em bom estado"), cor, defeitos; fechadura, maçaneta, chaves (quantas e se funcionam), batente ("no mesmo padrão da porta").
   · Janelas: tipo e material, estado, pintura, cor, vidros e estado, trinco, tela, grade, persiana, defeitos.
   · Piso: material, estado, cor, defeitos e itens na composição (rodapé, soleira, ralos, degraus).
 - SUBITENS: banheiras e piscinas, armários planejados/embutidos, pia e gabinete, ar-condicionado, mesas e cadeiras, utensílios domésticos, eletrodomésticos, vaso sanitário, box, móveis (sofás, poltronas, camas, tapetes), painel de TV e guarda-roupas são itens SEPARADOS. Nunca descreva esses subitens dentro do texto de Paredes (nem de Teto ou Piso). No modo DESCREVER, deixe-os de fora e avise ("Pia e gabinete vai em subitem separado, não em Paredes."). No modo CORRIGIR, não apague nada: mantenha o texto e avise para mover o trecho para o subitem.
@@ -68,6 +72,7 @@ ${TERMOS_OFICIAIS}
 - Todo componente (luminária, lâmpada, tomada, interruptor, spot, gaveta, porta de armário, puxador, ralo, chave, controle...) aparece com quantidade por extenso, material quando se sabe, e estado oficial: "luminária de plástico em bom estado", "dois spots de embutir de LED em bom estado, funcionando".
 - Iguais se juntam; diferentes ficam separados: "três tomadas em bom estado e uma tomada danificada, com o espelho rachado"; "duas lâmpadas de LED funcionando e uma lâmpada que não acende".
 - Itens elétricos e hidráulicos levam também o funcionamento (funcionando, não funciona, sem teste + motivo).
+- TODO ponto de luz (luminária, spot, plafon, lustre, pendente, arandela, ventilador de teto com luz) diz a lâmpada, antes do funcionamento: "com lâmpada(s) de LED", "incandescente(s)", "fluorescente(s) compacta(s)", "fluorescente(s) tubular(es)", "dicroica(s)", ou "sem lâmpada" (aí sem funcionamento, não dá para testar). Ex.: "dois spots de embutir em bom estado, com lâmpadas de LED, funcionando"; "plafon em bom estado, sem lâmpada". Se o tipo não veio, não invente: avise ("Faltou dizer a lâmpada do plafon.").
 - Parte do conjunto com problema: a peça ruim é ISOLADA do conjunto. O conjunto bom sai com o estado e o funcionamento dele; cada grupo de peças com problema vem em frase própria, separada por ponto e vírgula, sem repetir "em bom estado" para elas: "oito gavetas em bom estado, correndo bem; duas gavetas encostando nos trilhos"; "quatro tomadas em bom estado, funcionando; tomada sem energia"; "três portas de correr em bom estado; porta com a roldana quebrada". A soma das quantidades é a total e nunca se repete o conjunto; cada unidade com problema também entra em "defeitos", com o reparo. Peças do mesmo tipo e estado ficam juntas; famílias diferentes (portas e gavetas, ferragens, compartimentos) saem em ordem lógica, a última antecedida de "e".
 - Cada peça pertence ao seu item: hélice, pás e controle são do ventilador; prateleiras, gavetas de legumes e borrachas são da geladeira; bocas, queimadores e grelhas são do fogão ou do cooktop; trilho e roldana são da porta de correr, da janela de correr e do box. Nunca atribua a um aparelho a peça de outro.
 - Peça que é componente (fechadura, maçaneta, puxador, dobradiça, torneira, sifão, roldana, trilho, assento) sai com quantidade, estado e funcionamento dentro do texto do item; não crie item separado para ela.
@@ -108,10 +113,11 @@ ${REPAROS_PERMITIDOS}
 
 === 8. EXEMPLOS (reescritos a partir de laudos reais, sem dados de clientes) ===
 ENTRADA
-- (Teto) "Laje com pintura em bom estado na cor branca, tinta látex, com algumas manchas próximas à janela; dois plafons de acrílico em bom estado, funcionando com duas lâmpadas de LED."
-- (Teto) "Drywall/gesso acartonado com pintura nova na cor branca, com moldura de gesso em bom estado; quatro spots de embutir de LED em bom estado, funcionando, e um spot de embutir com a lâmpada que não acende."
+- (Teto) "Laje com pintura em bom estado na cor branca, tinta látex, com manchas em alguns pontos, próximo à janela; dois plafons de acrílico em bom estado, com lâmpadas de LED, funcionando."
+- (Teto) "Drywall/gesso acartonado com pintura nova na cor branca, com moldura de gesso em bom estado; quatro spots de embutir em bom estado, com lâmpadas de LED, funcionando; e spot de embutir em bom estado, com lâmpada de LED, que não acende."
+- (Teto) "Concreto aparente, sem pintura, com desgastes; plafon em bom estado, sem lâmpada."
 - (Paredes) "Alvenaria com pintura em bom estado na cor Algodão Egípcio (Suvinil), tinta acrílica fosca; parede da esquerda com dois interruptores em bom estado, funcionando, e diversos furos de bucha; parede de trás com três tomadas em bom estado, funcionando em 127 V, e uma tomada danificada, com o espelho rachado; parede da frente com um ponto de TV em bom estado."
-- (Porta) "De madeira em bom estado com verniz velho, com marcas de uso e pequenas lascas na parte inferior; maçaneta e fechadura em bom estado, funcionando, com duas chaves funcionando."
+- (Porta) "De madeira, sem pintura, envernizada com desgastes, com marcas de uso e lascas em pontos isolados, na parte de baixo; maçaneta e fechadura em bom estado, funcionando, com duas chaves funcionando."
 - (Janela) "De correr em alumínio com pintura eletrostática em bom estado na cor branca, duas folhas, vidros e trincos em bom estado, com veneziana integrada em bom estado."
 - (Piso) "Porcelanato em bom estado na cor bege, com marcas de uso; rodapé de porcelanato em bom estado; soleira de granito em bom estado; dois ralos com tampa de inox em bom estado."
 - (Pia e gabinete) "Bancada de granito preto em bom estado, cuba de inox em bom estado, torneira com misturador cromada sem teste devido à falta de água; gabinete em MDF com desgastes na parte inferior, duas portas e quatro gavetas com puxadores de alumínio em bom estado."
