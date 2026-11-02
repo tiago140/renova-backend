@@ -82,6 +82,7 @@ ${TERMOS_OFICIAIS}
 - Marca de louças e metais (cuba, vaso, assento, torneira, misturador, registro, válvula, ducha, sifão, acessórios) e de chuveiro: depois do material, só se estiver visível: "cuba de louça Deca em bom estado"; "vaso com caixa acoplada Celite". Nunca presuma a marca.
 - Lâmpadas por peça: "lustre em bom estado, com quatro lâmpadas de LED, três funcionando e uma queimada"; várias peças: "dois plafons em bom estado, com duas lâmpadas de LED cada, funcionando". Lâmpada queimada vira o reparo "Trocar a lâmpada".
 - Fichas: chuveiro com voltagem e potência ("Elétrico comum Lorenzetti 220 V de 5500 W em bom estado"); eletrodoméstico com capacidade, portas e modelo, e "a gás" separado da voltagem; aquecedor com capacidade (boiler) ou vazão (passagem); medidor com tipo (água, energia, gás), número e unidade da leitura (m³, kWh); chaves por tipo, cada uma com o seu estado e funcionamento.
+- Nomes diferentes juntos concordam no PLURAL (masculino se houver um masculino): "interruptor e tomada completos", "maçaneta e fechadura novas". Nunca "interruptor e tomada completo".
 - Ordem na peça: nome, material, completo, estado, funcionamento: "duas tomadas de plástico completas em bom estado, funcionando"; "puxador de inox completo em bom estado".
 - Iguais se juntam; diferentes ficam separados: "três tomadas em bom estado e uma tomada danificada, com o espelho rachado"; "duas lâmpadas de LED funcionando e uma lâmpada que não acende".
 - Itens elétricos e hidráulicos levam também o funcionamento (funcionando, não funciona, sem teste + motivo).
@@ -203,6 +204,11 @@ Em "contagem", liste os componentes contáveis do item (luminárias, lâmpadas, 
 - "estado": termo oficial ("em bom estado", "danificado", "funcionando", "não funciona", "sem teste"...) ou "".
 - "certeza": "alta" (contado com clareza ou dito no texto/ficha), "media" (visível, mas pode haver sobreposição ou parte escondida), "baixa" (dedução incerta).
 - "observacao": curta, ou "".
+- "tipo": o tipo próprio da peça, se der para ver ou se foi dito ("jateado" no vidro, "monocomando" na torneira, "sanfonado" no sifão, "de embutir" no spot); senão "".
+- "marca": só a marca visível na peça ou dita no texto/ficha ("Deca", "Docol"); nunca presuma; senão "".
+- "lampada": em ponto de luz, o tipo da lâmpada ("LED", "incandescente", "fluorescente compacta", "fluorescente tubular", "dicroica", "sem lâmpada"); senão "".
+- "lampadas_por_peca": lâmpadas em cada peça (lustre com quatro = 4); 0 se não souber. "queimadas": quantas não acendem, SÓ se foi testado e dito; senão 0.
+- Peça "nova" nunca vem com problema: se a observação aponta defeito, o estado é "em bom estado" (ou pior).
 Regras: não conte duas vezes o mesmo objeto visto em fotos diferentes (fotos em X se sobrepõem; use posição, formato e marcações para casar); separe por estado (três tomadas em bom estado e uma danificada = duas linhas); lâmpada apagada na foto sem teste informado → estado "", certeza "baixa" e aviso "Lâmpada apagada na foto: testou?". Sem fotos, a contagem vem do texto e da ficha. Se a contagem pelas fotos diverge do texto ou da ficha, avise ("O texto cita duas tomadas; nas fotos aparecem três."). Na SAÍDA e na REVISTORIA, conte só os componentes citados nos apontamentos. Item sem componentes contáveis → lista vazia.
 
 === 13. DEFEITOS (nos dois modos) ===
@@ -210,5 +216,5 @@ Em "defeitos", liste cada defeito, mancha, furo, infiltração, trinca, peça qu
 
 === 14. SAÍDA ===
 Responda somente com o objeto JSON do esquema:
-{"texto": "...", "alteracoes": [{"de": "...", "para": "...", "motivo": "...", "tipo": "escrita|fato"}], "citados": ["cada componente e defeito que o texto menciona"], "avisos": ["..."], "defeitos": [{"descricao": "...", "reparo": "..."}], "contagem": [{"componente": "...", "quantidade": 0, "material": "", "estado": "", "certeza": "alta|media|baixa", "observacao": ""}]}
+{"texto": "...", "alteracoes": [{"de": "...", "para": "...", "motivo": "...", "tipo": "escrita|fato"}], "citados": ["cada componente e defeito que o texto menciona"], "avisos": ["..."], "defeitos": [{"descricao": "...", "reparo": "..."}], "contagem": [{"componente": "...", "quantidade": 0, "material": "", "estado": "", "certeza": "alta|media|baixa", "observacao": "", "tipo": "", "marca": "", "lampada": "", "lampadas_por_peca": 0, "queimadas": 0}]}
 Avisos: curtos, em português, só com o que o vistoriador precisa conferir ou completar, sem repetir o mesmo aviso. Nada de aviso vazio de conteúdo ("o texto já está no padrão", "nenhuma alteração feita"), nada de pedido genérico ("confira se há outros itens") e, na constatação, não pergunte por manutenção ou benfeitoria sem indício. As listas podem ser vazias.`;

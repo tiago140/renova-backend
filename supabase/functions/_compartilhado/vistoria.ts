@@ -74,8 +74,16 @@ export const ESQUEMA = {
           estado: { type: "string" },
           certeza: { type: "string", enum: [...CERTEZAS] },
           observacao: { type: "string" },
+          tipo: { type: "string" },
+          marca: { type: "string" },
+          lampada: { type: "string" },
+          lampadas_por_peca: { type: "integer" },
+          queimadas: { type: "integer" },
         },
-        required: ["componente", "quantidade", "material", "estado", "certeza", "observacao"],
+        required: [
+          "componente", "quantidade", "material", "estado", "certeza", "observacao",
+          "tipo", "marca", "lampada", "lampadas_por_peca", "queimadas",
+        ],
         additionalProperties: false,
       },
     },
@@ -254,6 +262,12 @@ export interface Contagem {
   estado: string;
   certeza: "alta" | "media" | "baixa";
   observacao: string;
+  /** Tipo próprio da peça ("jateado", "monocomando"), marca visível, lâmpada e contagens (opcionais). */
+  tipo?: string;
+  marca?: string;
+  lampada?: string;
+  lampadas_por_peca?: number;
+  queimadas?: number;
 }
 
 /** "Constatação" → "constatacao", "SAÍDA" → "saida", "re-vistoria" → "revistoria". */
@@ -633,6 +647,11 @@ export function listaDeDefeitos(v: unknown): Defeito[] {
   return saida;
 }
 
+function inteiroOuZero(v: unknown): number {
+  const n = typeof v === "number" ? Math.round(v) : Number.parseInt(texto(v), 10);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 999) : 0;
+}
+
 export function listaDeContagem(v: unknown): Contagem[] {
   if (!Array.isArray(v)) return [];
   const saida: Contagem[] = [];
@@ -650,6 +669,11 @@ export function listaDeContagem(v: unknown): Contagem[] {
       estado: texto(r.estado),
       certeza,
       observacao: texto(r.observacao),
+      tipo: texto(r.tipo),
+      marca: texto(r.marca),
+      lampada: texto(r.lampada),
+      lampadas_por_peca: inteiroOuZero(r.lampadas_por_peca),
+      queimadas: inteiroOuZero(r.queimadas),
     });
   }
   return saida;
