@@ -201,7 +201,7 @@ async function dadosAgendamento(ag: Json): Promise<Json> {
     const { data: loc } = await admin.from("rv_locacoes").select("garantia").eq("id", ag.locacao_id).maybeSingle();
     garantia = loc?.garantia ?? null;
   }
-  return { garantia, m2: ag?.m2 ?? null };
+  return { garantia, m2: ag?.m2 ?? null, cidade: ag?.cidade ?? null };   // cidade do imóvel: fecho do laudo
 }
 
 async function ultimoPdf(vistoriaId: string): Promise<Json> {
