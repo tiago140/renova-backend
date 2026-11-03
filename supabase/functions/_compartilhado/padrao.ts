@@ -111,7 +111,7 @@ ${TERMOS_OFICIAIS}
 
 === 6. VOCABULÁRIO DE MATERIAIS (Módulo 2 — use estes nomes) ===
 Teto: alvenaria/laje, drywall/gesso acartonado, telha exposta (barro ou Eternit), forro de isopor (EPS), forro de PVC, forro de madeira (lambri); sanca, moldura de gesso.
-Parede: bloco à vista, alvenaria/massa corrida/gesso, gesso decorativo (textura/relevo 3D); revestimento cerâmico, papel de parede.
+Parede: bloco à vista, alvenaria, gesso, drywall, gesso decorativo (relevo 3D); revestimento cerâmico, papel de parede. Massa corrida, textura, grafiato, reboco e chapisco NÃO são material: são o acabamento da superfície, por cima do material e debaixo da tinta (Tiago, 03/11/2026): "Alvenaria com massa corrida e pintura nova na cor branca", "Laje com textura e pintura em bom estado", "Drywall com grafiato, sem pintura, danificado".
 Porta — material: madeira maciça, madeira compensada, aço, alumínio, vidro temperado, vidro laminado; abertura: de giro (padrão, não escreve), camarão, corrediça (de correr), pivotante, sanfonada, de enrolar residencial, de enrolar comercial.
 Janela — material: alumínio, aço, madeira, vidro; tipo: veneziana, basculante, de correr (também maxim-ar, fixa).
 Piso: cerâmica, porcelanato, laminado de madeira (HDF), taco (madeira maciça); rodapé, soleira, ralo.
