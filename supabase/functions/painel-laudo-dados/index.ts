@@ -189,7 +189,7 @@ function idOrigem(linha: Json): string | null {
 
 async function agenda(agendaId: string | null): Promise<Json> {
   if (!agendaId) return null;
-  return await sel(admin.from("portal_agenda").select("codigo_rv,empresa,imob_id,garantia,m2,locacao_id").eq("id", agendaId)
+  return await sel(admin.from("portal_agenda").select("codigo_rv,empresa,imob_id,garantia,m2,locacao_id,cidade").eq("id", agendaId)
     .maybeSingle());
 }
 
