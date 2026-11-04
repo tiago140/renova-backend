@@ -7,10 +7,10 @@
 // Fluxo: lê o e-mail do usuário a partir do JWT, e com a service role busca em
 // portal_agenda as vistorias onde lower(vist_email) = lower(email), de ontem
 // até hoje+14 (horário de Brasília), ordenadas por dia/início.
-// Gestor (cadastrado em public.gestores ou master ativo em public.rv_masters — a
-// mesma regra de app_eh_gestor; e-mail @renovavistoria.com.br sozinho não basta) que
-// não tem nenhuma vistoria própria no período recebe TODAS do período, para
-// testar o app.
+// Cada um recebe só as próprias (Tiago, 03/11/2026). Gestor (cadastrado em public.gestores
+// ou master ativo em public.rv_masters — a mesma regra de app_eh_gestor) pode pedir a agenda
+// geral com ?geral=1 (ou POST {"geral": true}): vêm TODAS do período, e cada item leva
+// `minha: true|false` — o app mostra as dos outros só para consulta.
 //
 // Saída e revistoria levam a vistoria de origem já guardada pelo app
 // (public.app_vistorias, com snapshot), para o celular baixar e montar:
@@ -166,10 +166,10 @@ function acharOrigem(l: Linha, tipos: string[], candidatas: Candidata[]): Candid
   return parecida;
 }
 
-function json(corpo: unknown, status = 200): Response {
+function json(corpo: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(corpo), {
     status,
-    headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+    headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...extra },
   });
 }
 
@@ -255,10 +255,14 @@ Deno.serve(async (req) => {
   const email = texto(dadosUsuario?.user?.email).toLowerCase();
   if (erroUsuario || !email) return erro("Sessão expirada. Entre de novo com seu e-mail.", 401);
 
-  let novidades = new URL(req.url).searchParams.get("novidades") === "1";
-  if (!novidades && req.method === "POST") {
+  const params = new URL(req.url).searchParams;
+  let novidades = params.get("novidades") === "1";
+  let geral = params.get("geral") === "1";
+  if (req.method === "POST") {
     try {
-      novidades = (await req.json())?.modo === "novidades";
+      const corpo = await req.json();
+      novidades = novidades || corpo?.modo === "novidades";
+      geral = geral || corpo?.geral === true;
     } catch {
       // sem corpo
     }
@@ -336,13 +340,15 @@ Deno.serve(async (req) => {
     })));
   }
 
-  if (linhas.length === 0) {
-    const g = await admin.from("gestores").select("email").ilike("email", escaparLike(email)).limit(1);
-    let gestor = !g.error && (g.data ?? []).length > 0;
-    if (!gestor) {
-      const m = await admin.from("rv_masters").select("email").eq("ativo", true).ilike("email", escaparLike(email)).limit(1);
-      gestor = !m.error && (m.data ?? []).length > 0;
-    }
+  // Próprias e da equipe: as que o vistoriador faz. As outras (agenda geral) são só para consulta.
+  const minhasIds = new Set(linhas.map((l) => l.id));
+  const g = await admin.from("gestores").select("email").ilike("email", escaparLike(email)).limit(1);
+  let gestor = !g.error && (g.data ?? []).length > 0;
+  if (!gestor) {
+    const m = await admin.from("rv_masters").select("email").eq("ativo", true).ilike("email", escaparLike(email)).limit(1);
+    gestor = !m.error && (m.data ?? []).length > 0;
+  }
+  if (geral) {
     if (gestor) {
       const todas = await consulta();
       if (todas.error) {
@@ -350,6 +356,8 @@ Deno.serve(async (req) => {
         return erro("Não foi possível ler a agenda agora. Tente de novo em instantes.", 500);
       }
       linhas = (todas.data ?? []) as Linha[];
+    } else {
+      return erro("A agenda geral é só para gestor.", 403);
     }
   }
 
@@ -419,9 +427,11 @@ Deno.serve(async (req) => {
     // Garantia da locação (fianca, titulo, credaluga, garantidora…): o app exige pintura nova quando pede.
     garantia: texto(l.garantia) || null,
     aceite: aceiteDe(l),
+    minha: minhasIds.has(l.id),
     ...(origens.has(l.id) ? { origem: origens.get(l.id) } : {}),
     ...(equipes.has(l.id) ? { equipe: equipes.get(l.id) } : {}),
   }));
 
-  return json(saida);
+  // O app mostra o botão "Ver agenda geral" só para gestor.
+  return json(saida, 200, { "X-Agenda-Gestor": gestor ? "1" : "0", "Access-Control-Expose-Headers": "X-Agenda-Gestor" });
 });
