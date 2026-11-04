@@ -326,7 +326,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   // rodada 2
   const [ag, lsr, partes, ult, msr, origem] = await Promise.all([
     agenda(linha.agenda_id),
-    admin.from("rv_links").select("token,tipo,papel,expira_em,do_laudo,criado_em")
+    admin.from("rv_links").select("token,tipo,papel,expira_em,do_laudo,criado_em,prazo_dias")
       .eq("vistoria_id", vid).is("cancelado_em", null).order("criado_em", { ascending: false }),
     partesDoLaudo(vid, acesso.papel),
     ultimoPdf(vid),
@@ -342,7 +342,8 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   // rodada 3
   const [agendamento, pi, pr, urlsFotos, ultUrl] = await Promise.all([
     dadosAgendamento(ag),
-    imobId ? sel(admin.from("portal_imobiliarias").select("nome,cidade").eq("id", imobId).maybeSingle()) : Promise.resolve(null),
+    imobId ? sel(admin.from("portal_imobiliarias").select("nome,cidade,prazos_contestacao").eq("id", imobId).maybeSingle())
+      .catch(() => sel(admin.from("portal_imobiliarias").select("nome,cidade").eq("id", imobId).maybeSingle())) : Promise.resolve(null),
     imobId ? admin.rpc("rv_personalizacao", { p_imob_id: imobId }) : Promise.resolve({ data: null, error: null }),
     // PDF: também o poster frame dos vídeos (`<vídeo>.mini.jpg`, se existir — createSignedUrls ignora o que não existe)
     assinarVarios(BUCKET_FOTOS, caminhos.flatMap((c) => (web || /\.mp4$/i.test(c) ? [c, mini(c)] : [c])), validade),
@@ -362,12 +363,26 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   // QR do PDF: "externo" = link de fotos; "contestacao" = inquilino primeiro. Ativo vem antes; sem ativo, o do laudo
   // (mesmo vencido: o QR continua no laudo e a página avisa que o prazo acabou). Cancelado nunca.
   const agora = Date.now();
-  const ls: Json[] = (lsr as Json)?.data ?? [];
+  let ls: Json[] = (lsr as Json)?.data ?? [];
+  if ((lsr as Json)?.error) { // banco ainda sem rv_links.prazo_dias (SQL do prazo não rodado): lê como antes
+    const r2 = await admin.from("rv_links").select("token,tipo,papel,expira_em,do_laudo,criado_em")
+      .eq("vistoria_id", vid).is("cancelado_em", null).order("criado_em", { ascending: false });
+    ls = (r2 as Json)?.data ?? [];
+  }
   const peso = (x: Json) => (new Date(x.expira_em).getTime() > agora ? 4 : 0) + (x.do_laudo ? 2 : 0);
   const melhor = (lista: Json[], extra: (x: Json) => number = () => 0) =>
     [...lista].sort((a, b) => (peso(b) + extra(b)) - (peso(a) + extra(a)))[0];
   const lk = melhor(ls.filter((x: Json) => TIPOS_LINK_LAUDO.includes(x.tipo)));
   const ct = melhor(ls.filter((x: Json) => x.tipo === "contestacao"), (x) => (x.papel === "inquilino" ? 1 : 0));
+  // Prazo de contestação (Tiago, 04/11/2026): o do link do laudo, gravado na liberação; antes de liberar, o que a
+  // imobiliária escolheu para o tipo (5, 10 ou 15 dias); sem escolha, o padrão Renova (snapshot_para_laudo).
+  {
+    const tipoV = String(linha.tipo ?? "").toLowerCase();
+    const doLaudo = ls.find((x: Json) => x.tipo === "contestacao" && x.do_laudo && Number(x.prazo_dias) > 0);
+    const escolhido = Number((pi as Json)?.prazos_contestacao?.[tipoV]);
+    const prazo = doLaudo ? Number(doLaudo.prazo_dias) : [5, 10, 15].includes(escolhido) ? escolhido : null;
+    if (prazo) imobiliaria.prazo_contestacao = prazo;
+  }
   const v = ajuste?.data?.valor;
   const painelUrl = typeof v === "string" && v.startsWith("http") ? v.replace(/\/+$/, "") : null;
   const todosTokens: Json = {};
