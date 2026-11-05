@@ -106,6 +106,8 @@ interface Candidata {
   inicio: string | null;
   agendada_para: string | null;
   vistoriador: string | null;
+  agenda_id?: string | null;
+  empresa?: string; // imobiliária do agendamento da candidata (para casar pelo código do imóvel)
 }
 
 interface Origem {
@@ -118,7 +120,7 @@ interface Origem {
 
 const COLUNAS_ORIGEM =
   "id, tipo, endereco, vistoriador_email, criado_em, inicio:snapshot->vistoria->>inicio, " +
-  "agendada_para:snapshot->vistoria->>agendada_para, vistoriador:snapshot->vistoria->>vistoriador";
+  "agendada_para:snapshot->vistoria->>agendada_para, vistoriador:snapshot->vistoria->>vistoriador, agenda_id";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -149,9 +151,29 @@ function tiposOrigem(tipo: string): string[] | null {
  * A mais recente com o mesmo endereço; sem nenhuma igual, a mais recente com o
  * mesmo começo. [candidatas] já vêm da mais nova para a mais antiga.
  */
+/** Código do imóvel na imobiliária: "00862 - AVENIDA …" → "862" (sem zeros à esquerda). */
+function codigoImovel(s: string | null): string {
+  const m = (s ?? "").match(/^\s*(\d{3,7})\s*-/);
+  return m ? m[1].replace(/^0+/, "") : "";
+}
+
+/** Endereço sem os códigos do começo: "01832 - 38726 - RUA LUIZ DELFINI, 50" → "rualuizdelfini50". */
+function enderecoSemCodigo(s: string | null): string {
+  return chaveEndereco((s ?? "").replace(/^(\s*\d{3,7}\s*-\s*)+/, ""));
+}
+
 function acharOrigem(l: Linha, tipos: string[], candidatas: Candidata[]): Candidata | null {
   const imovel = chaveEndereco(l.imovel);
   if (imovel.length < 6) return null;
+  // 1) Mesmo código do imóvel na mesma imobiliária (o código é sempre o mesmo para o imóvel; Tiago 05/11/2026).
+  const cod = codigoImovel(l.imovel), emp = chaveEndereco(l.empresa);
+  if (cod) {
+    for (const c of candidatas) {
+      if (!tipos.includes(c.tipo) || codigoImovel(c.endereco) !== cod) continue;
+      const ce = chaveEndereco(c.empresa ?? "");
+      if (!emp || !ce || ce === emp) return c;
+    }
+  }
   // O app guarda "imóvel, bairro, cidade"; o painel tem o imóvel separado.
   const completo = chaveEndereco([l.imovel, l.bairro, l.cidade].map(texto).filter(Boolean).join(", "));
   const prefixo = imovel.slice(0, PREFIXO_ENDERECO);
@@ -163,7 +185,17 @@ function acharOrigem(l: Linha, tipos: string[], candidatas: Candidata[]): Candid
     if (e === imovel || e === completo) return c;
     if (!parecida && prefixo.length >= 8 && e.startsWith(prefixo)) parecida = c;
   }
-  return parecida;
+  if (parecida) return parecida;
+  // 3) Mesma rua e número, ignorando os códigos do começo (a imobiliária às vezes troca o código).
+  const sem = enderecoSemCodigo(l.imovel);
+  if (sem.length >= 10) {
+    for (const c of candidatas) {
+      if (!tipos.includes(c.tipo)) continue;
+      const e = enderecoSemCodigo(c.endereco);
+      if (e && (e.startsWith(sem) || sem.startsWith(e)) && Math.min(e.length, sem.length) >= 10) return c;
+    }
+  }
+  return null;
 }
 
 function json(corpo: unknown, status = 200, extra: Record<string, string> = {}): Response {
@@ -391,6 +423,15 @@ Deno.serve(async (req) => {
     // Mais recente primeiro pela data da vistoria (não pela última sincronização).
     const quando = (c: Candidata) => Date.parse(paraOrigem(c).data) || 0;
     const candidatas = ((cand.data ?? []) as unknown as Candidata[]).sort((a, b) => quando(b) - quando(a));
+    // Imobiliária de cada candidata (pelo agendamento dela), para casar pelo código do imóvel.
+    const ags = [...new Set(candidatas.map((c) => texto(c.agenda_id ?? null)).filter(Boolean))];
+    const empresaDe = new Map<string, string>();
+    for (let i = 0; i < ags.length; i += 300) {
+      const r = await admin.from("portal_agenda").select("id, empresa").in("id", ags.slice(i, i + 300));
+      if (r.error) { console.error("agenda-app: erro lendo empresas das origens", r.error); break; }
+      for (const a of (r.data ?? []) as { id: string; empresa: string | null }[]) empresaDe.set(a.id, texto(a.empresa));
+    }
+    for (const c of candidatas) c.empresa = empresaDe.get(texto(c.agenda_id ?? null)) ?? "";
     const porId = new Map(candidatas.map((c) => [c.id, c]));
     const faltam = [...new Set(comOrigem.map((l) => texto(l.origem_id).toLowerCase()))]
       .filter((id) => UUID.test(id) && !porId.has(id));
