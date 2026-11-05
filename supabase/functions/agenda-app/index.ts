@@ -288,16 +288,54 @@ Deno.serve(async (req) => {
   if (erroUsuario || !email) return erro("Sessão expirada. Entre de novo com seu e-mail.", 401);
 
   const params = new URL(req.url).searchParams;
-  let novidades = params.get("novidades") === "1";
-  let geral = params.get("geral") === "1";
+  let corpoPost: Record<string, unknown> | null = null;
   if (req.method === "POST") {
     try {
-      const corpo = await req.json();
-      novidades = novidades || corpo?.modo === "novidades";
-      geral = geral || corpo?.geral === true;
+      corpoPost = await req.clone().json();
     } catch {
-      // sem corpo
+      corpoPost = null;
     }
+  }
+
+  // Laudo da Renova em PDF (Tiago 05/11/2026): o app lê no PDF o link do laudo (/painel/l/<token>) e o código
+  // REVIST-AAAA-NNNNN; aqui achamos a vistoria original no banco para o celular baixar com TODAS as fotos em
+  // resolução cheia (em vez de ler o texto do PDF). O download em si continua checando permissão (app_baixar_vistoria).
+  if (corpoPost?.modo === "origem_laudo") {
+    const tokens = (Array.isArray(corpoPost.tokens) ? corpoPost.tokens : [])
+      .map((t) => texto(String(t ?? ""))).filter((t) => /^[A-Za-z0-9_-]{16,64}$/.test(t)).slice(0, 10);
+    const codigo = texto(String(corpoPost.codigo ?? "")).toUpperCase();
+    let vid: string | null = null;
+    if (tokens.length) {
+      const r = await admin.from("rv_links").select("vistoria_id").in("token", tokens).not("vistoria_id", "is", null).limit(1);
+      if (r.error) console.error("agenda-app: origem_laudo tokens", r.error);
+      vid = texto((r.data?.[0] as { vistoria_id?: string } | undefined)?.vistoria_id ?? null) || null;
+    }
+    if (!vid && /^REVIST-\d{4}-\d{3,6}$/.test(codigo)) {
+      const r = await admin.from("app_vistorias").select("id").eq("snapshot->vistoria->>codigo_rv", codigo)
+        .not("snapshot", "is", null).order("atualizado_em", { ascending: false }).limit(1);
+      if (r.error) console.error("agenda-app: origem_laudo codigo", r.error);
+      vid = texto((r.data?.[0] as { id?: string } | undefined)?.id ?? null) || null;
+      if (!vid) {
+        const a = await admin.from("portal_agenda").select("id").eq("codigo_rv", codigo).limit(1);
+        const ag = texto((a.data?.[0] as { id?: string } | undefined)?.id ?? null);
+        if (ag) {
+          const r2 = await admin.from("app_vistorias").select("id").eq("agenda_id", ag).not("snapshot", "is", null)
+            .order("atualizado_em", { ascending: false }).limit(1);
+          vid = texto((r2.data?.[0] as { id?: string } | undefined)?.id ?? null) || null;
+        }
+      }
+    }
+    if (!vid) return json({ id: null });
+    const v = await admin.from("app_vistorias").select(COLUNAS_ORIGEM).eq("id", vid).not("snapshot", "is", null).maybeSingle();
+    if (v.error || !v.data) return json({ id: null });
+    return json(paraOrigem(v.data as unknown as Candidata));
+  }
+
+  let novidades = params.get("novidades") === "1";
+  let geral = params.get("geral") === "1";
+  if (corpoPost) {
+    novidades = novidades || corpoPost.modo === "novidades";
+    geral = geral || corpoPost.geral === true;
   }
 
   const de = diaBrasilia(-DIAS_ANTES);
