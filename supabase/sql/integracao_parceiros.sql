@@ -295,7 +295,7 @@ create or replace function public.rv_criar_webhook(p_parceiro text, p_url text, 
  returns jsonb language plpgsql security definer set search_path to '' as $function$
 declare v_seg text := 'whsec_' || translate(encode(extensions.gen_random_bytes(30), 'base64'), '+/', '-_'); v_sid uuid; v_id uuid;
 begin
-  if coalesce(public.app_meu_email(), '') <> '' then perform public.rv_exigir_gestor(); end if;
+  if auth.jwt() is not null and coalesce(auth.jwt() ->> 'role', '') <> 'service_role' then perform public.rv_exigir_gestor(); end if;
   if not exists (select 1 from public.rv_parceiros where id = p_parceiro) then raise exception 'Parceiro % não cadastrado.', p_parceiro; end if;
   if p_url !~ '^https://' then raise exception 'A URL precisa ser https://'; end if;
   if cardinality(p_eventos) = 0 or not (p_eventos <@ public.rv_eventos_validos()) then
@@ -354,15 +354,28 @@ $function$;
 create or replace function public.rv_criar_chave_parceiro(p_nome text, p_parceiro text, p_escopos text[],
                                                           p_imob_ids text[] default null, p_limite_dia integer default 5000)
  returns jsonb language plpgsql security definer set search_path to '' as $function$
-declare r jsonb;
+declare v_chave text; v_linha public.rv_api_chaves; v_escopos text[];
 begin
+  -- Pelo painel/portal: só gestor. Pelo SQL Editor do Supabase (sem login) ou pelo servidor: liberado.
+  if auth.jwt() is not null and coalesce(auth.jwt() ->> 'role', '') <> 'service_role' then perform public.rv_exigir_gestor(); end if;
   if not exists (select 1 from public.rv_parceiros where id = p_parceiro) then raise exception 'Parceiro % não cadastrado.', p_parceiro; end if;
+  if char_length(btrim(coalesce(p_nome, ''))) not between 1 and 80 then raise exception 'Dê um nome à chave (até 80 caracteres).'; end if;
+  if coalesce(p_limite_dia, 0) not between 1 and 100000 then raise exception 'Limite por dia entre 1 e 100.000.'; end if;
+  select coalesce(array_agg(distinct e order by e), '{}') into v_escopos from unnest(p_escopos) e where nullif(btrim(e), '') is not null;
+  if cardinality(v_escopos) = 0 or not (v_escopos <@ public.rv_api_escopos()) then
+    raise exception 'Escopos válidos: %', array_to_string(public.rv_api_escopos(), ', ');
+  end if;
   if p_imob_ids is not null and exists (select 1 from unnest(p_imob_ids) i where not exists (select 1 from public.portal_imobiliarias m where m.id = i)) then
     raise exception 'Imobiliária inexistente na lista.';
   end if;
-  r := public.rv_criar_chave_api(p_nome, p_limite_dia, p_escopos);
-  update public.rv_api_chaves set parceiro = p_parceiro, imob_ids = p_imob_ids where id = (r ->> 'id')::uuid;
-  return r || jsonb_build_object('parceiro', p_parceiro, 'imob_ids', to_jsonb(p_imob_ids));
+  v_chave := 'nova_' || translate(encode(extensions.gen_random_bytes(30), 'base64'), '+/', '-_');
+  insert into public.rv_api_chaves (nome, prefixo, hash, criada_por, limite_dia, escopos, parceiro, imob_ids)
+  values (btrim(p_nome), left(v_chave, 8), encode(extensions.digest(v_chave, 'sha256'), 'hex'),
+          coalesce(nullif(public.app_meu_email(), ''), 'sql-editor'), p_limite_dia, v_escopos, p_parceiro, p_imob_ids)
+  returning * into v_linha;
+  return jsonb_build_object('id', v_linha.id, 'nome', v_linha.nome, 'prefixo', v_linha.prefixo, 'chave', v_chave,
+    'parceiro', p_parceiro, 'imob_ids', to_jsonb(p_imob_ids), 'escopos', to_jsonb(v_escopos), 'limite_dia', v_linha.limite_dia,
+    'aviso', 'Guarde a chave: ela não é mostrada de novo.');
 end $function$;
 
 -- Confere a chave e devolve o alcance (parceiro + imobiliárias). Usado só pela função api-integracao.
@@ -398,7 +411,7 @@ alter table public.rv_api_idempotencia enable row level security;
 -- ============================================================================ acompanhamento (gestor)
 create or replace function public.rv_parceiros_situacao()
  returns jsonb language sql stable security definer set search_path to '' as $function$
-  select case when not public.app_eh_gestor() then null else jsonb_build_object(
+  select case when not (auth.jwt() is null or coalesce(public.app_eh_gestor(), false)) then null else jsonb_build_object(
     'parceiros', (select coalesce(jsonb_agg(to_jsonb(p) order by p.id), '[]'::jsonb) from public.rv_parceiros p),
     'entrada', (select coalesce(jsonb_object_agg(s.situacao, s.n), '{}'::jsonb)
                   from (select situacao, count(*) n from public.rv_ext_vistorias group by situacao) s),
