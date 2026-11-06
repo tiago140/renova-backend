@@ -108,6 +108,8 @@ interface Candidata {
   vistoriador: string | null;
   agenda_id?: string | null;
   empresa?: string; // imobiliária do agendamento da candidata (para casar pelo código do imóvel)
+  solicitante?: string | null; // imobiliária gravada no laudo (vistorias de parceiros não têm agendamento)
+  origem_externa?: string | null; // 'guess' etc. quando a vistoria veio de um parceiro (integracao-parceiros)
 }
 
 interface Origem {
@@ -120,7 +122,8 @@ interface Origem {
 
 const COLUNAS_ORIGEM =
   "id, tipo, endereco, vistoriador_email, criado_em, inicio:snapshot->vistoria->>inicio, " +
-  "agendada_para:snapshot->vistoria->>agendada_para, vistoriador:snapshot->vistoria->>vistoriador, agenda_id";
+  "agendada_para:snapshot->vistoria->>agendada_para, vistoriador:snapshot->vistoria->>vistoriador, agenda_id, " +
+  "solicitante:snapshot->vistoria->>solicitante, origem_externa:snapshot->vistoria->>origem_externa";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -325,6 +328,29 @@ Deno.serve(async (req) => {
         }
       }
     }
+    // PDF de outra empresa (ex.: Guess): a Nova leu o código do imóvel e a imobiliária; se essa vistoria já foi
+    // importada pela integração (integracao-parceiros), o app baixa a do servidor, com as fotos originais.
+    const codImovel = texto(String(corpoPost.codigo_imovel ?? "")).replace(/^0+/, "");
+    if (!vid && /^\d{1,7}$/.test(codImovel)) {
+      const emp = chaveEndereco(texto(String(corpoPost.empresa ?? "")));
+      const tipos = texto(String(corpoPost.tipo ?? "")).toLowerCase() === "saida" ? ["saida"] : ["entrada", "constatacao"];
+      const r = await admin.from("app_vistorias").select(COLUNAS_ORIGEM).in("tipo", tipos).not("snapshot", "is", null)
+        .like("endereco", `%${codImovel} -%`).order("atualizado_em", { ascending: false }).limit(50);
+      if (r.error) console.error("agenda-app: origem_laudo codigo_imovel", r.error);
+      const cands = (r.data ?? []) as unknown as Candidata[];
+      const ags = [...new Set(cands.map((c) => texto(c.agenda_id ?? null)).filter(Boolean))];
+      const empDe = new Map<string, string>();
+      if (ags.length) {
+        const a = await admin.from("portal_agenda").select("id, empresa").in("id", ags);
+        for (const x of (a.data ?? []) as { id: string; empresa: string | null }[]) empDe.set(x.id, texto(x.empresa));
+      }
+      const achada = cands.find((c) => {
+        if (codigoImovel(c.endereco) !== codImovel) return false;
+        const ce = chaveEndereco(empDe.get(texto(c.agenda_id ?? null)) || texto(c.solicitante ?? null));
+        return !!emp && !!ce && ce === emp; // sem imobiliária igual não arrisca (código se repete entre imobiliárias)
+      });
+      vid = achada?.id ?? null;
+    }
     if (!vid) return json({ id: null });
     const v = await admin.from("app_vistorias").select(COLUNAS_ORIGEM).eq("id", vid).not("snapshot", "is", null).maybeSingle();
     if (v.error || !v.data) return json({ id: null });
@@ -469,7 +495,8 @@ Deno.serve(async (req) => {
       if (r.error) { console.error("agenda-app: erro lendo empresas das origens", r.error); break; }
       for (const a of (r.data ?? []) as { id: string; empresa: string | null }[]) empresaDe.set(a.id, texto(a.empresa));
     }
-    for (const c of candidatas) c.empresa = empresaDe.get(texto(c.agenda_id ?? null)) ?? "";
+    // Sem agendamento (vistoria de parceiro, ex.: Guess): a imobiliária vem do próprio laudo.
+    for (const c of candidatas) c.empresa = empresaDe.get(texto(c.agenda_id ?? null)) || texto(c.solicitante ?? null);
     const porId = new Map(candidatas.map((c) => [c.id, c]));
     const faltam = [...new Set(comOrigem.map((l) => texto(l.origem_id).toLowerCase()))]
       .filter((id) => UUID.test(id) && !porId.has(id));
