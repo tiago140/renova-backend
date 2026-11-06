@@ -1,0 +1,92 @@
+// entrada-agenda — lê no servidor o PDF da vistoria de ENTRADA ligado a um agendamento de saída (anexado na rescisão)
+// e deixa a leitura pronta para o app do vistoriador ("Montar pelo PDF") — Tiago 06/11/2026.
+//
+// Publicar com verificação de JWT LIGADA (padrão), junto com a pasta _compartilhado:
+//   supabase functions deploy entrada-agenda --project-ref xzpgufkdhtsyfiljvosi
+//
+// POST {agenda_id, forcar?} com o JWT de quem agendou (gestor da Renova ou a imobiliária do agendamento).
+//   200 {ok: true, laudo_lido_id, ambientes, itens, confianca, endereco_lido, aviso_endereco?}
+//   200 {ok: true, sem_pdf: true}          — a rescisão ainda não tem o PDF da entrada (o painel mostra o lembrete)
+//   200 {ok: true, ja_lido: true}          — o mesmo PDF já foi lido (forcar: true lê de novo)
+// Quem pode e qual PDF: rv_entrada_agenda_pdf (no banco). O PDF fica onde está (bucket rescisoes); a leitura vai para
+// app_laudos_lidos e o id para portal_agenda.entrada_laudo_lido. Custo da IA em rv_ia_custos (origem "painel").
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { chaveIa, ehFalha } from "../_compartilhado/anthropic.ts";
+import { executarLeitura, validarEntradaLaudo } from "../_compartilhado/laudo.ts";
+import { enderecoConfere } from "./endereco.ts";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (status: number, corpo: unknown) =>
+  new Response(JSON.stringify(corpo), { status, headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" } });
+
+const URL_SB = Deno.env.get("SUPABASE_URL")!;
+const admin = createClient(URL_SB, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false, autoRefreshToken: false } });
+
+const b64 = (u: Uint8Array) => {
+  let s = "";
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json(405, { erro: "Use POST." });
+  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  const { data: u } = await admin.auth.getUser(token);
+  const email = (u?.user?.email ?? "").toLowerCase();
+  if (!email) return json(401, { erro: "Entre de novo no painel." });
+
+  let corpo: { agenda_id?: string; forcar?: boolean };
+  try {
+    corpo = await req.json();
+  } catch {
+    return json(400, { erro: "Corpo inválido." });
+  }
+  const agendaId = String(corpo.agenda_id ?? "").trim();
+  if (!agendaId) return json(400, { erro: "Falta agenda_id." });
+
+  // Quem pode e qual PDF: o banco decide com o JWT de quem chamou.
+  const doUsuario = createClient(URL_SB, Deno.env.get("SUPABASE_ANON_KEY")!, {
+    global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: info, error: e1 } = await doUsuario.rpc("rv_entrada_agenda_pdf", { p_agenda: agendaId });
+  if (e1) return json(e1.code === "42501" ? 403 : 400, { erro: e1.message });
+  const i = info as { path: string | null; nome: string | null; imovel: string | null; ja_lido: boolean };
+  if (!i?.path) return json(200, { ok: true, sem_pdf: true });
+  if (i.ja_lido && !corpo.forcar) return json(200, { ok: true, ja_lido: true });
+  // O link do PDF já vale para o app ("Abrir o PDF"), mesmo que a leitura abaixo falhe.
+  await admin.from("portal_agenda").update({ entrada_pdf_path: i.path }).eq("id", agendaId);
+
+  const { data: arq, error: e2 } = await admin.storage.from("rescisoes").download(i.path);
+  if (e2 || !arq) return json(404, { erro: "Não achei o PDF da entrada no armazenamento." });
+  const bytes = new Uint8Array(await arq.arrayBuffer());
+  if (bytes.byteLength > 30 * 1024 * 1024) return json(413, { erro: "PDF maior que 30 MB." });
+
+  const entrada = validarEntradaLaudo({ pdfBase64: b64(bytes), nomeArquivo: i.nome ?? "entrada.pdf" });
+  if (ehFalha(entrada)) return json(entrada.status, { erro: entrada.mensagem });
+  const ia = await chaveIa();
+  if (!ia) return json(500, { erro: "Servidor sem a chave da IA." });
+  const r = await executarLeitura(ia, entrada, { origem: "painel" });
+  if (ehFalha(r)) return json(r.status, { erro: r.mensagem });
+  const l = r.laudo;
+
+  const { data: lido, error: e3 } = await admin.from("app_laudos_lidos").insert({
+    criado_por: email, nome_arquivo: i.nome ?? "entrada.pdf", tipo: l.tipo, endereco: l.endereco,
+    codigo_imovel: l.codigoImovel, data_laudo: l.data, dados: l, confianca: l.confianca,
+  }).select("id").single();
+  if (e3 || !lido) return json(500, { erro: "Leu, mas não conseguiu guardar a leitura." });
+  await admin.from("portal_agenda").update({ entrada_laudo_lido: lido.id, entrada_pdf_path: i.path }).eq("id", agendaId);
+
+  const itens = l.ambientes.reduce((t, a) => t + a.itens.length, 0);
+  const confere = enderecoConfere(l.endereco, i.imovel ?? "");
+  return json(200, {
+    ok: true, laudo_lido_id: lido.id, ambientes: l.ambientes.length, itens, confianca: l.confianca, tipo: l.tipo,
+    endereco_lido: l.endereco,
+    ...(confere ? {} : { aviso_endereco: `O endereço do PDF ("${l.endereco}") parece diferente do agendamento ("${i.imovel}"). Confira se é a entrada certa.` }),
+    ...(l.tipo !== "entrada" && l.tipo !== "constatacao" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de entrada.` } : {}),
+  });
+});

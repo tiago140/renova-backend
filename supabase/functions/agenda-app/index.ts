@@ -357,6 +357,35 @@ Deno.serve(async (req) => {
     return json(paraOrigem(v.data as unknown as Candidata));
   }
 
+  // Entrada em PDF anexada na rescisão (Tiago 06/11/2026): a leitura feita no servidor (função entrada-agenda) e o link
+  // do PDF, para o app oferecer "Montar pelo PDF" ou "Abrir o PDF". Só o vistoriador do agendamento ou gestor.
+  if (corpoPost?.modo === "entrada_pdf") {
+    const agId = texto(String(corpoPost.agenda_id ?? ""));
+    if (!agId) return json({ tem: false });
+    const a = await admin.from("portal_agenda").select("id, vist_email, entrada_laudo_lido, entrada_pdf_path").eq("id", agId).maybeSingle();
+    if (a.error || !a.data) return json({ tem: false }); // coluna ainda não criada ou agendamento sumiu
+    const ag = a.data as { vist_email: string | null; entrada_laudo_lido: string | null; entrada_pdf_path: string | null };
+    let pode = texto(ag.vist_email).toLowerCase() === email;
+    if (!pode) {
+      const g1 = await admin.from("gestores").select("email").ilike("email", escaparLike(email)).limit(1);
+      const g2 = await admin.from("rv_masters").select("email").eq("ativo", true).ilike("email", escaparLike(email)).limit(1);
+      pode = (g1.data ?? []).length > 0 || (g2.data ?? []).length > 0;
+    }
+    if (!pode) return erro("Esta vistoria não é sua.", 403);
+    if (!ag.entrada_laudo_lido && !ag.entrada_pdf_path) return json({ tem: false });
+    let laudo: unknown = null;
+    if (ag.entrada_laudo_lido) {
+      const l = await admin.from("app_laudos_lidos").select("dados").eq("id", ag.entrada_laudo_lido).maybeSingle();
+      laudo = (l.data as { dados?: unknown } | null)?.dados ?? null;
+    }
+    let url: string | null = null;
+    if (ag.entrada_pdf_path) {
+      const u = await admin.storage.from("rescisoes").createSignedUrl(ag.entrada_pdf_path, 60 * 60 * 24);
+      url = u.data?.signedUrl ?? null;
+    }
+    return json({ tem: !!(laudo || url), laudo_lido_id: ag.entrada_laudo_lido, laudo, url });
+  }
+
   let novidades = params.get("novidades") === "1";
   let geral = params.get("geral") === "1";
   if (corpoPost) {
