@@ -4,7 +4,7 @@
 // Publicar com verificação de JWT LIGADA (padrão), junto com a pasta _compartilhado:
 //   supabase functions deploy entrada-agenda --project-ref xzpgufkdhtsyfiljvosi
 //
-// POST {agenda_id, forcar?} com o JWT de quem agendou (gestor da Renova ou a imobiliária do agendamento).
+// POST {agenda_id | rescisao_id, forcar?} com o JWT de quem agendou (gestor da Renova ou a imobiliária do agendamento).
 //   200 {ok: true, laudo_lido_id, ambientes, itens, confianca, endereco_lido, aviso_endereco?}
 //   200 {ok: true, sem_pdf: true}          — a rescisão ainda não tem o PDF da entrada (o painel mostra o lembrete)
 //   200 {ok: true, ja_lido: true}          — o mesmo PDF já foi lido (forcar: true lê de novo)
@@ -40,26 +40,31 @@ Deno.serve(async (req) => {
   const email = (u?.user?.email ?? "").toLowerCase();
   if (!email) return json(401, { erro: "Entre de novo no painel." });
 
-  let corpo: { agenda_id?: string; forcar?: boolean };
+  let corpo: { agenda_id?: string; rescisao_id?: string; forcar?: boolean };
   try {
     corpo = await req.json();
   } catch {
     return json(400, { erro: "Corpo inválido." });
   }
-  const agendaId = String(corpo.agenda_id ?? "").trim();
-  if (!agendaId) return json(400, { erro: "Falta agenda_id." });
+  let agendaId = String(corpo.agenda_id ?? "").trim();
+  const rescisaoId = String(corpo.rescisao_id ?? "").trim();
+  if (!agendaId && !rescisaoId) return json(400, { erro: "Falta agenda_id ou rescisao_id." });
 
   // Quem pode e qual PDF: o banco decide com o JWT de quem chamou.
   const doUsuario = createClient(URL_SB, Deno.env.get("SUPABASE_ANON_KEY")!, {
     global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false, autoRefreshToken: false },
   });
-  const { data: info, error: e1 } = await doUsuario.rpc("rv_entrada_agenda_pdf", { p_agenda: agendaId });
+  // Rescisão (PDF anexado antes de agendar: serve o checklist de devolução do inquilino) ou agendamento da saída.
+  const { data: info, error: e1 } = rescisaoId
+    ? await doUsuario.rpc("rv_entrada_rescisao_pdf", { p_rescisao: rescisaoId })
+    : await doUsuario.rpc("rv_entrada_agenda_pdf", { p_agenda: agendaId });
   if (e1) return json(e1.code === "42501" ? 403 : 400, { erro: e1.message });
-  const i = info as { path: string | null; nome: string | null; imovel: string | null; ja_lido: boolean };
+  const i = info as { path: string | null; nome: string | null; imovel: string | null; ja_lido: boolean; agenda_id?: string | null };
+  if (rescisaoId && i?.agenda_id) agendaId = i.agenda_id;
   if (!i?.path) return json(200, { ok: true, sem_pdf: true });
   if (i.ja_lido && !corpo.forcar) return json(200, { ok: true, ja_lido: true });
   // O link do PDF já vale para o app ("Abrir o PDF"), mesmo que a leitura abaixo falhe.
-  await admin.from("portal_agenda").update({ entrada_pdf_path: i.path }).eq("id", agendaId);
+  if (agendaId) await admin.from("portal_agenda").update({ entrada_pdf_path: i.path }).eq("id", agendaId);
 
   const { data: arq, error: e2 } = await admin.storage.from("rescisoes").download(i.path);
   if (e2 || !arq) return json(404, { erro: "Não achei o PDF da entrada no armazenamento." });
@@ -79,7 +84,10 @@ Deno.serve(async (req) => {
     codigo_imovel: l.codigoImovel, data_laudo: l.data, dados: l, confianca: l.confianca,
   }).select("id").single();
   if (e3 || !lido) return json(500, { erro: "Leu, mas não conseguiu guardar a leitura." });
-  await admin.from("portal_agenda").update({ entrada_laudo_lido: lido.id, entrada_pdf_path: i.path }).eq("id", agendaId);
+  if (agendaId) await admin.from("portal_agenda").update({ entrada_laudo_lido: lido.id, entrada_pdf_path: i.path }).eq("id", agendaId);
+  // A mesma leitura serve o checklist de devolução do inquilino (link da rescisão).
+  if (rescisaoId) await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("id", rescisaoId);
+  else await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("agenda_id", agendaId);
 
   const itens = l.ambientes.reduce((t, a) => t + a.itens.length, 0);
   const confere = enderecoConfere(l.endereco, i.imovel ?? "");
