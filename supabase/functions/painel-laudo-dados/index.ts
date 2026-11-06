@@ -282,6 +282,15 @@ async function partesDoLaudo(vid: string, papel: Acesso["papel"]): Promise<Json[
 /** Mesma regra do app (miniaturaNoServidor): `{vistoria}/{foto}.mini.jpg`. */
 const mini = (c: string) => c.replace(/\.[^./]*$/, "") + ".mini.jpg";
 
+/** Código do cliente (ex.: CA0028) do agendamento — vai no laudo no lugar do REVIST (Tiago 06/11/2026).
+ *  rv_codigo_cliente_agenda: o do agendamento → o do cadastro do imóvel → o escrito no endereço. null = usa o REVIST. */
+async function codigoCliente(agendaId: string | null | undefined): Promise<string | null> {
+  if (!agendaId) return null;
+  const r = await admin.rpc("rv_codigo_cliente_agenda", { p_agenda: agendaId });
+  if (r.error) return null; // função ainda não criada no banco: segue com o REVIST
+  return typeof r.data === "string" && r.data.trim() ? r.data.trim() : null;
+}
+
 /** Vistoria de origem (entrada da saída / saída da revistoria): snapshot, fotos, correções e código. */
 async function carregarOrigem(oid: string): Promise<Json> {
   const [ol, orv] = await Promise.all([
@@ -289,14 +298,15 @@ async function carregarOrigem(oid: string): Promise<Json> {
     sel(admin.from("rv_revisoes").select("codigo_rv").eq("vistoria_id", oid).maybeSingle()),
   ]);
   if (!ol?.snapshot) return null;
-  const [ofotos, ocorr, oag] = await Promise.all([
+  const [ofotos, ocorr, oag, ocli] = await Promise.all([
     sel(admin.from("app_fotos").select(SEL_FOTOS).eq("vistoria_id", oid).eq("confirmada", true)),
     sel(admin.from("rv_correcoes").select("*").eq("vistoria_id", oid).in("situacao", CORRECOES_VIGENTES).order("em")),
     agenda(ol.agenda_id),
+    codigoCliente(ol.agenda_id),
   ]);
   return {
     agenda_id: ol.agenda_id, agenda: oag,
-    entrada: { snapshot: ol.snapshot, codigo_rv: orv?.codigo_rv ?? oag?.codigo_rv ?? null, fotos_servidor: ofotos,
+    entrada: { snapshot: ol.snapshot, codigo_rv: ocli ?? orv?.codigo_rv ?? oag?.codigo_rv ?? null, fotos_servidor: ofotos,
                correcoes: ocorr },
   };
 }
@@ -324,7 +334,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     .filter((e) => typeof e === "string" && e.includes("@")).map((e: string) => e.toLowerCase()))];
   const oid = idOrigem(linha);
   // rodada 2
-  const [ag, lsr, partes, ult, msr, origem] = await Promise.all([
+  const [ag, lsr, partes, ult, msr, origem, cli] = await Promise.all([
     agenda(linha.agenda_id),
     admin.from("rv_links").select("token,tipo,papel,expira_em,do_laudo,criado_em,prazo_dias")
       .eq("vistoria_id", vid).is("cancelado_em", null).order("criado_em", { ascending: false }),
@@ -332,8 +342,10 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     ultimoPdf(vid),
     emails.length ? admin.from("portal_membros").select("email,nome").in("email", emails) : Promise.resolve({ data: [] }),
     oid ? carregarOrigem(oid) : Promise.resolve(null),
+    codigoCliente(linha.agenda_id),
   ]);
-  const codigo = rev.codigo_rv ?? ag?.codigo_rv ?? null;
+  // No laudo vai o código do cliente (ex.: CA0028); sem ele, o REVIST de antes.
+  const codigo = cli ?? rev.codigo_rv ?? ag?.codigo_rv ?? null;
   const imobId = rev.imob_id ?? ag?.imob_id ?? null;
   const nomes: Record<string, string> = {};
   for (const m of (msr as Json)?.data ?? []) if (m.nome && m.email) nomes[String(m.email).toLowerCase()] = m.nome;
