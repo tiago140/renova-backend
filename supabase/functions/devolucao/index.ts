@@ -13,6 +13,10 @@
 //   apagar {pedido_id}               apaga as fotos do pedido na hora
 // Master (Authorization: Bearer <JWT de gestor>):
 //   fotos {pedido_id}                links (1 h) das fotos do pedido
+//   fixin_pedir {pedido_id}          manda (de novo) o pedido para o App Fixin
+//   fixin_sincronizar                traz da Fixin os orçamentos prontos (também pelo cron, com {cron: segredo do Vault})
+// Fixin (Tiago 07/11/2026): o pedido do inquilino vai direto para o App Fixin (função renova-garantia, tipo "rescisao").
+// Quando o orçamento fica pronto lá, volta como pré-orçamento ENVIADO ao inquilino (aparece no link e sai o WhatsApp).
 // Expurgo: em toda chamada, apaga as fotos de pedidos com mais de 90 dias (prometido no termo).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { montarChecklist, type LaudoEntrada } from "./checklist.ts";
@@ -25,7 +29,9 @@ const CORS = {
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" } });
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false, autoRefreshToken: false } });
 const BUCKET = "rescisoes";
-export const TERMO_VERSAO = "orcamento-2026-11-06";
+export const TERMO_VERSAO = "orcamento-2026-11-07";
+const FIXIN = "https://nizpjlxgxrrmakoxdlkb.supabase.co/functions/v1/renova-garantia";
+const FIXIN_PRONTO = ["enviado", "aprovado", "em_execucao", "finalizado"];
 
 class Falha extends Error { constructor(public st: number, msg: string, public extra: Record<string, unknown> = {}) { super(msg); } }
 
@@ -33,7 +39,7 @@ class Falha extends Error { constructor(public st: number, msg: string, public e
 async function entrarInquilino(b: Record<string, unknown>) {
   const t = String(b.t ?? "").trim();
   if (!/^[0-9a-f]{20,64}$/.test(t)) throw new Falha(404, "Link inválido.");
-  const { data: rs } = await db.from("portal_rescisoes").select("id, imob_id, imovel, inq_nome, status, tentativas, bloqueado_ate, entrada_laudo_lido, agenda_id").eq("tok_inq", t).limit(1);
+  const { data: rs } = await db.from("portal_rescisoes").select("id, numero, imob_id, imovel, cidade, data_limite, inq_nome, status, tentativas, bloqueado_ate, entrada_laudo_lido, agenda_id").eq("tok_inq", t).limit(1);
   const r = rs?.[0];
   if (!r) throw new Falha(404, "Link inválido ou rescisão encerrada.");
   if (r.bloqueado_ate && new Date(r.bloqueado_ate).getTime() > Date.now()) throw new Falha(429, "Muitas tentativas. Tente de novo em alguns minutos.");
@@ -43,7 +49,83 @@ async function entrarInquilino(b: Record<string, unknown>) {
     await db.from("portal_rescisoes").update({ tentativas: n >= 5 ? 0 : n, bloqueado_ate: n >= 5 ? new Date(Date.now() + 15 * 60e3).toISOString() : null }).eq("id", r.id);
     throw new Falha(401, b.cpf ? "CPF não confere com o cadastro desta rescisão." : "Informe o CPF para entrar.", { pedeCpf: true });
   }
-  return r as { id: string; imovel: string; inq_nome: string | null; status: string; entrada_laudo_lido: string | null; agenda_id: string | null };
+  return r as Resc;
+}
+
+type Resc = { id: string; numero: number; imob_id: string; imovel: string; cidade: string | null; data_limite: string | null; inq_nome: string | null; status: string; entrada_laudo_lido: string | null; agenda_id: string | null };
+type Fixin = { id?: string; numero?: string | number; status?: string; status_txt?: string; total?: number | null; pdf_url?: string | null; prazo_dias?: number | null; erro?: string; pedido_em?: string; consultado_em?: string };
+
+async function chamarFixin(corpo: unknown) {
+  const { data: seg } = await db.from("portal_segredos").select("valor").eq("chave", "fixin_token").maybeSingle();
+  if (!seg?.valor) throw new Error("Integração com a Fixin não configurada.");
+  const r = await fetch(FIXIN, { method: "POST", headers: { "Content-Type": "application/json", "x-renova-token": seg.valor }, body: JSON.stringify(corpo) });
+  const j = await r.json().catch(() => ({ ok: false, motivo: "resposta inválida da Fixin" }));
+  if (!j.ok) throw new Error("Fixin: " + (j.motivo || r.status));
+  return j;
+}
+
+/** Manda o pedido do inquilino para o App Fixin (sem nome nem CPF: endereço, texto e as fotos por link de 60 dias). */
+async function pedirFixin(pedidoId: string): Promise<Fixin> {
+  const { data: p } = await db.from("rv_orcamento_pedidos").select("id, rescisao_id, texto, fotos, situacao, termo_versao").eq("id", pedidoId).maybeSingle();
+  if (!p || p.situacao === "apagado") throw new Falha(404, "Pedido não encontrado.");
+  // o termo de antes de 07/11/2026 não citava a Fixin: esses pedidos o master orça pelo painel
+  if (String(p.termo_versao) < "orcamento-2026-11-07") throw new Falha(409, "Este pedido foi feito com o termo antigo, que não cita a Fixin. Orce pelo painel.");
+  const { data: r } = await db.from("portal_rescisoes").select("id, numero, imob_id, imovel, cidade, data_limite").eq("id", p.rescisao_id).maybeSingle();
+  if (!r) throw new Falha(404, "Rescisão não encontrada.");
+  const { data: im } = await db.from("portal_imobiliarias").select("nome").eq("id", r.imob_id).maybeSingle();
+  const paths = ((p.fotos ?? []) as { path: string }[]).map((f) => f.path).filter(Boolean);
+  const { data: urls } = paths.length ? await db.storage.from(BUCKET).createSignedUrls(paths, 60 * 60 * 24 * 60) : { data: [] };
+  const prazo = r.data_limite ? String(r.data_limite).split("-").reverse().join("/") : "";
+  let fixin: Fixin;
+  try {
+    const j = await chamarFixin({ acao: "criar", solicitante: "Locatário (link da rescisão) · Renova", ocorrencia: {
+      id: `orc-${p.id}`, tipo: "rescisao", imovel: [r.imovel, r.cidade].filter(Boolean).join(" · "),
+      descricao: `Rescisão nº ${r.numero} · pré-orçamento pedido pelo locatário${prazo ? ` (prazo final ${prazo})` : ""}`,
+      relato: String(p.texto ?? ""), imobiliaria: im?.nome || r.imob_id, laudo: null,
+      fotos: (urls ?? []).map((x) => x.signedUrl).filter(Boolean) } });
+    fixin = { ...j.orcamento, pedido_em: new Date().toISOString() };
+  } catch (e) {
+    fixin = { erro: String((e as Error).message || e).slice(0, 200), pedido_em: new Date().toISOString() };
+  }
+  await db.from("rv_orcamento_pedidos").update({ fixin }).eq("id", p.id);
+  return fixin;
+}
+
+/** Traz da Fixin a situação dos pedidos abertos; orçamento pronto vira pré-orçamento enviado ao inquilino. */
+async function sincronizarFixin(rescisaoId?: string) {
+  let q = db.from("rv_orcamento_pedidos").select("id, rescisao_id, texto, situacao, fixin").in("situacao", ["recebido", "orcado"]).not("fixin->>id", "is", null);
+  if (rescisaoId) q = q.eq("rescisao_id", rescisaoId);
+  const { data: abertos } = await q.limit(100);
+  if (!abertos?.length) return { atualizados: 0, enviados: 0 };
+  const j = await chamarFixin({ acao: "status", ids: abertos.map((p) => (p.fixin as Fixin).id) });
+  const porId = new Map(((j.orcamentos ?? []) as Fixin[]).map((o) => [String(o.id), o]));
+  let enviados = 0;
+  for (const p of abertos) {
+    const o = porId.get(String((p.fixin as Fixin).id)); if (!o) continue;
+    const fixin: Fixin = { ...(p.fixin as Fixin), ...o, consultado_em: new Date().toISOString() };
+    await db.from("rv_orcamento_pedidos").update({ fixin }).eq("id", p.id);
+    if (!FIXIN_PRONTO.includes(String(o.status)) || o.total == null) continue;
+    const { data: ja } = await db.from("rv_pre_orcamentos").select("id").eq("pedido_id", p.id).limit(1);
+    if (ja?.length) continue;
+    const total = Number(o.total);
+    const { error } = await db.from("rv_pre_orcamentos").insert({
+      rescisao_id: p.rescisao_id, pedido_id: p.id, origem: "pedido", situacao: "enviado", enviado_em: new Date().toISOString(),
+      itens: [{ ambiente: "", item: `Orçamento Fixin nº ${o.numero ?? ""}`.trim(), descricao: String(p.texto ?? "").slice(0, 300), servico: "Reparos pedidos", unidade: "un", qtd: 1, valor_unit: total, total }],
+      total, fixin, criado_por: "fixin",
+      obs: `Orçamento feito pela Fixin${o.prazo_dias ? `, prazo de execução de ${o.prazo_dias} dia(s)` : ""}. É uma estimativa: você pode contratar quem quiser.`,
+    });
+    if (error) { console.error("devolucao: pré-orçamento da Fixin", error); continue; }
+    await db.from("rv_orcamento_pedidos").update({ situacao: "enviado" }).eq("id", p.id);
+    enviados++;
+  }
+  return { atualizados: porId.size, enviados };
+}
+
+async function exigirGestor(req: Request) {
+  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  const u = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false } });
+  const { data: g } = await u.rpc("app_eh_gestor");
+  if (g !== true) throw new Falha(403, "Só a equipe Renova.");
 }
 
 async function expurgar() {
@@ -75,12 +157,19 @@ Deno.serve(async (req) => {
   try {
     await expurgar().catch((e) => console.error("devolucao: expurgo", e));
 
+    // ---------- cron (Vault 'devolucao_cron') ou equipe: Fixin
+    if (b.acao === "fixin_sincronizar") {
+      const { data: okCron } = b.cron ? await db.rpc("rv_cron_confere", { p_nome: "devolucao_cron", p_valor: String(b.cron) }) : { data: false };
+      if (okCron !== true) await exigirGestor(req);
+      return json({ ok: true, ...(await sincronizarFixin()) });
+    }
+    if (b.acao === "fixin_pedir") {
+      await exigirGestor(req);
+      return json({ ok: true, fixin: await pedirFixin(String(b.pedido_id ?? "")) });
+    }
     // ---------- master
     if (b.acao === "fotos") {
-      const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-      const u = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false } });
-      const { data: g } = await u.rpc("app_eh_gestor");
-      if (g !== true) throw new Falha(403, "Só a equipe Renova.");
+      await exigirGestor(req);
       const { data: p } = await db.from("rv_orcamento_pedidos").select("fotos").eq("id", String(b.pedido_id ?? "")).maybeSingle();
       const paths = ((p?.fotos ?? []) as { path: string; nome?: string }[]).map((f) => f.path);
       const { data: urls } = paths.length ? await db.storage.from(BUCKET).createSignedUrls(paths, 3600) : { data: [] };
@@ -110,10 +199,11 @@ Deno.serve(async (req) => {
         .filter((f) => f.path.startsWith(`${r.id}/privado/`));
       const texto = String(b.texto ?? "").trim().slice(0, 2000);
       if (!fotos.length && !texto) throw new Falha(400, "Escreva o que quer orçar ou envie fotos.");
-      const { error } = await db.from("rv_orcamento_pedidos").insert({
+      const { data: novo, error } = await db.from("rv_orcamento_pedidos").insert({
         rescisao_id: r.id, nome: r.inq_nome, texto, fotos, termo_versao: TERMO_VERSAO, termo_aceito_em: new Date().toISOString(),
-      });
+      }).select("id").single();
       if (error) throw error;
+      await pedirFixin(novo.id).catch((e) => console.error("devolucao: Fixin", e)); // falhou: o master manda de novo pelo painel
     }
     if (b.acao === "apagar") {
       const { data: p } = await db.from("rv_orcamento_pedidos").select("id, fotos").eq("id", String(b.pedido_id ?? "")).eq("rescisao_id", r.id).maybeSingle();
@@ -121,12 +211,15 @@ Deno.serve(async (req) => {
       await apagarPedido(p.id, p.fotos);
     }
     if (["pedir_orcamento", "apagar", "meus_orcamentos"].includes(String(b.acao))) {
+      if (b.acao === "meus_orcamentos") await sincronizarFixin(r.id).catch((e) => console.error("devolucao: Fixin", e));
       const [{ data: ps }, { data: os }] = await Promise.all([
-        db.from("rv_orcamento_pedidos").select("id, texto, fotos, situacao, criado_em, apagar_em").eq("rescisao_id", r.id).order("criado_em", { ascending: false }),
-        db.from("rv_pre_orcamentos").select("id, itens, total, obs, enviado_em").eq("rescisao_id", r.id).eq("situacao", "enviado").order("enviado_em", { ascending: false }),
+        db.from("rv_orcamento_pedidos").select("id, texto, fotos, situacao, criado_em, apagar_em, fixin").eq("rescisao_id", r.id).order("criado_em", { ascending: false }),
+        db.from("rv_pre_orcamentos").select("id, itens, total, obs, enviado_em, fixin").eq("rescisao_id", r.id).eq("situacao", "enviado").order("enviado_em", { ascending: false }),
       ]);
       return json({ ok: true, termo_versao: TERMO_VERSAO,
-        pedidos: (ps ?? []).map((p) => ({ ...p, fotos: (p.fotos as unknown[]).length })), orcamentos: os ?? [] });
+        pedidos: (ps ?? []).map((p) => ({ ...p, fotos: (p.fotos as unknown[]).length,
+          fixin: p.fixin && (p.fixin as Fixin).id ? { numero: (p.fixin as Fixin).numero, status_txt: (p.fixin as Fixin).status_txt } : null })),
+        orcamentos: (os ?? []).map((o) => ({ ...o, fixin: undefined, pdf_url: (o.fixin as Fixin | null)?.pdf_url ?? null })) });
     }
     throw new Falha(400, "Ação desconhecida.");
   } catch (e) {

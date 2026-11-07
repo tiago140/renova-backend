@@ -1,0 +1,222 @@
+// Renova · função "cadastro": a equipe cadastra imobiliárias, vistoriadores e equipe, com login (e-mail + senha provisória).
+// A pessoa troca a senha no primeiro acesso. Master faz tudo; Administrativo cadastra imobiliárias e vistoriadores; o Comercial só cadastra a imobiliária nova fechada no CRM.
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "Content-Type": "application/json" } });
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json({ message: "use POST" }, 405);
+  const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
+  const tok = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  const { data: u } = await admin.auth.getUser(tok);
+  const quem = (u?.user?.email || "").toLowerCase();
+  if (!quem) return json({ message: "Faça login." }, 401);
+  const { data: eu } = await admin.from("gestores").select("papel,papeis").eq("email", quem).maybeSingle();
+  if (!eu) return json({ message: "Só a equipe Renova pode cadastrar." }, 403);
+  const meus: string[] = [eu.papel, ...((eu as any).papeis || [])];
+  const master = meus.includes("master");
+  let b: any = {}; try { b = await req.json(); } catch { /* vazio */ }
+  // Master e Adm: tudo. Comercial: só cadastra a imobiliária nova que fechou no CRM (com o login dela).
+  const podeComercial = meus.includes("comercial") && b.acao === "salvar_imob" && !b.id;
+  // Master: tudo. Administrativo (e o antigo Adm): imobiliárias e vistoriadores. Equipe Renova: só o Master.
+  if (!meus.some((n) => ["master", "adm", "administrativo"].includes(n)) && !podeComercial) return json({ message: "Só o Master e o Administrativo podem mexer em cadastros e acessos." }, 403);
+  if ((b.acao === "salvar_equipe" || b.acao === "remover_equipe") && !master) return json({ message: "Só o Master cadastra a equipe Renova." }, 403);
+  const contas = async () => {
+    const out: any[] = [];
+    for (let page = 1; page <= 25; page++) {
+      const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 200 });
+      if (error) throw error;
+      out.push(...data.users);
+      if (data.users.length < 200) break;
+    }
+    return out;
+  };
+  const acharConta = async (email: string) => (await contas()).find((y) => (y.email || "").toLowerCase() === email) || null;
+  // cria a conta (senha provisória, troca no 1º acesso) ou troca a senha de quem já tem
+  const garantirLogin = async (email: string, senha: string, meta: Record<string, unknown>) => {
+    let conta = await acharConta(email);
+    if (!conta) {
+      if (senha.length < 8) throw new Error("Defina uma senha provisória com pelo menos 8 caracteres.");
+      const { data, error } = await admin.auth.admin.createUser({ email, password: senha, email_confirm: true, user_metadata: { ...meta, trocar_senha: true } });
+      if (error) throw error; conta = data.user;
+    } else if (senha) {
+      if (senha.length < 8) throw new Error("A nova senha precisa ter pelo menos 8 caracteres.");
+      const { error } = await admin.auth.admin.updateUserById(conta.id, { password: senha, email_confirm: true, user_metadata: { ...(conta.user_metadata || {}), ...meta, trocar_senha: true } });
+      if (error) throw error;
+    }
+    return conta;
+  };
+
+  try {
+    if (b.acao === "listar") {
+      const [g, acs, cs] = await Promise.all([admin.from("gestores").select("email,nome,papel,papeis,criado_em").order("criado_em"), admin.from("portal_imob_acessos").select("user_id,imob_id,papel"), contas()]);
+      const porId = new Map(cs.map((c) => [c.id, c]));
+      const login = (c: any) => c ? { email: c.email, ultimo: c.last_sign_in_at, criado: c.created_at, trocar: !!c.user_metadata?.trocar_senha, tipo: c.user_metadata?.tipo || null } : null;
+      return json({
+        master, eu: quem, equipe: master ? (g.data || []) : [],
+        logins: Object.fromEntries(cs.filter((c) => c.email).map((c) => [c.email!.toLowerCase(), login(c)])),
+        imobAcessos: (acs.data || []).map((a: any) => ({ ...a, login: login(porId.get(a.user_id)) })),
+      });
+    }
+
+    // planilha padrão: importa imobiliárias, vistoriadores (com dados de pagamento) e equipe de uma vez
+    if (b.acao === "importar") {
+      const fin = meus.some((n) => ["master", "adm", "financeiro"].includes(n));
+      const t = (x: unknown, n = 200) => { const v = String(x ?? "").trim(); return v ? v.slice(0, n) : null; };
+      const dig = (x: unknown) => String(x ?? "").replace(/\D/g, "");
+      const out: any = { imobs: { novas: 0, alteradas: 0 }, vists: { novos: 0, alterados: 0 }, equipe: { novos: 0, alterados: 0 }, senhas: [] as any[], erros: [] as string[], avisos: [] as string[] };
+      const slug = (n: string) => n.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "imob";
+      for (const r of (Array.isArray(b.imobs) ? b.imobs : []).slice(0, 500)) {
+        try {
+          const nome = t(r.nome, 120); if (!nome) continue;
+          let id = t(r.id, 80); const { data: atual } = id ? await admin.from("portal_imobiliarias").select("*").eq("id", id).maybeSingle() : { data: null };
+          if (id && !atual) { out.erros.push(`Imobiliária com código ${id} não existe (apague o código para cadastrar como nova).`); continue; }
+          if (!id) { id = slug(nome); const { data: ja } = await admin.from("portal_imobiliarias").select("id").eq("id", id).maybeSingle(); if (ja) id += "-" + Date.now().toString(36).slice(-3); }
+          const cnpj = dig(r.cnpj); if (cnpj && cnpj.length !== 14 && cnpj.length !== 11) { out.erros.push(`${nome}: CNPJ/CPF inválido (${r.cnpj}).`); continue; }
+          const email_fin = t(r.email_fin, 120)?.toLowerCase() || null; if (email_fin && !EMAIL.test(email_fin)) { out.erros.push(`${nome}: e-mail do financeiro inválido.`); continue; }
+          const extra = { ...(atual?.extra || {}), contato: t(r.contato) ?? atual?.extra?.contato ?? null, telefone: t(r.telefone, 40) ?? atual?.extra?.telefone ?? null, razao_social: t(r.razao_social) ?? atual?.extra?.razao_social ?? null };
+          const end = { cep: dig(r.cep) || null, endereco: t(r.endereco), numero: t(r.numero, 20), complemento: t(r.complemento, 80), bairro: t(r.bairro, 80) };
+          const mudouEnd = !!atual && ["cep", "endereco", "numero", "complemento", "bairro"].some((k) => String((end as any)[k] ?? "") !== String(atual[k] ?? ""));
+          const su = t(r.sistema_url, 300); if (su && !/^https:\/\/(www\.)?renovavistoria\.com\.br\//i.test(su)) { out.erros.push(`${nome}: link do sistema inválido.`); continue; }
+          const row: any = { id, nome, sistema_url: su ?? atual?.sistema_url ?? null, regiao: t(r.regiao, 40)?.toUpperCase() ?? atual?.regiao ?? null, cidade: t(r.cidade, 80) ?? atual?.cidade ?? null, extra, cnpj: cnpj || atual?.cnpj || null, email_fin: email_fin ?? atual?.email_fin ?? null, ...end, atualizado: new Date().toISOString() };
+          if (mudouEnd || (!atual && end.cep)) row.endereco_em = new Date().toISOString();
+          if (!atual) Object.assign(row, { aliases: [nome], moveis: 50, precos: { ENTRADA: { faixas: [{ ate: 100, valor: 110 }], ajusteAcima: 0, rotulo: "" }, SAIDA: { faixas: [{ ate: 150, valor: 120 }], ajusteAcima: 0, rotulo: "" }, REVISTORIA: { valor: 80 }, FRUSTRADA: { valor: 45 } } });
+          const { error } = await admin.from("portal_imobiliarias").upsert(row, { onConflict: "id" }); if (error) throw error;
+          if (atual) out.imobs.alteradas++; else out.imobs.novas++;
+        } catch (e) { out.erros.push(`${r?.nome || "imobiliária"}: ${(e as any)?.message || e}`); }
+      }
+      let avisouFin = false;
+      for (const r of (Array.isArray(b.vists) ? b.vists : []).slice(0, 500)) {
+        try {
+          const nome = t(r.nome, 120); if (!nome) continue;
+          const antigo = t(r.email_antigo, 120)?.toLowerCase() || null; let email = t(r.email, 120)?.toLowerCase() || null;
+          if (email && !EMAIL.test(email)) { out.erros.push(`${nome}: e-mail inválido.`); continue; }
+          if (!email) email = antigo || nome.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.|\.$/g, "") + "@pendente.local";
+          const { data: atual } = await admin.from("portal_membros").select("*").eq("email", antigo || email).maybeSingle();
+          const apelidos = Array.isArray(r.apelidos) ? r.apelidos.map((x: string) => String(x).trim()).filter(Boolean).slice(0, 30) : (atual?.apelidos || []);
+          const body = { email, nome, regiao: t(r.regiao, 40)?.toUpperCase() ?? atual?.regiao ?? null, apelidos, ativo: r.ativo !== false, papel: "vistoriador", extras: atual?.extras || {} };
+          if (atual && atual.email !== email) {
+            const { error } = await admin.from("portal_membros").update(body).eq("email", atual.email); if (error) throw error;
+            for (const tb of ["portal_repasse", "portal_garantias", "portal_repasses_mes", "portal_envios"]) await admin.from(tb).update({ membro_email: email }).eq("membro_email", atual.email);
+            await admin.from("portal_agenda").update({ vist_email: email }).eq("vist_email", atual.email);
+            await admin.from("portal_membros_dados").update({ email }).eq("email", atual.email);
+          } else { const { error } = await admin.from("portal_membros").upsert(body, { onConflict: "email" }); if (error) throw error; }
+          const d = r.dados || {}; const temDados = Object.values(d).some((v) => String(v ?? "").trim());
+          if (temDados) {
+            if (!fin) { if (!avisouFin) out.avisos.push("Dados de pagamento (CPF, Pix, banco) só são gravados por quem tem acesso ao Financeiro."); avisouFin = true; }
+            else {
+              const cpf = dig(d.cpf); if (cpf && cpf.length !== 11) out.avisos.push(`${nome}: CPF com ${cpf.length} dígitos, confira.`);
+              const dd: any = { email, nome_completo: t(d.nome_completo), cpf: cpf || null, telefone: dig(d.telefone) || null, placa: t(d.placa, 12)?.toUpperCase() || null, pix_tipo: t(d.pix_tipo, 20)?.toLowerCase() || null, pix_chave: t(d.pix_chave, 120), banco: t(d.banco, 80), agencia: t(d.agencia, 20), conta: t(d.conta, 30), tipo_conta: t(d.tipo_conta, 20)?.toLowerCase() || null, titular: t(d.titular), atualizado: new Date().toISOString(), atualizado_por: quem };
+              const { error } = await admin.from("portal_membros_dados").upsert(dd, { onConflict: "email" }); if (error) throw error;
+            }
+          }
+          if (atual) out.vists.alterados++; else out.vists.novos++;
+        } catch (e) { out.erros.push(`${r?.nome || "vistoriador"}: ${(e as any)?.message || e}`); }
+      }
+      const eq = Array.isArray(b.equipe) ? b.equipe : [];
+      if (eq.length && !master) out.avisos.push("A aba Equipe só é importada pelo Master.");
+      else for (const r of eq.slice(0, 100)) {
+        try {
+          const email = t(r.email, 120)?.toLowerCase() || ""; if (!EMAIL.test(email)) { if (email) out.erros.push(`Equipe: e-mail inválido (${email}).`); continue; }
+          const OK = ["master", "administrativo", "financeiro", "comercial", "operacional"];
+          const niv = [...new Set((Array.isArray(r.niveis) ? r.niveis : []).map((x: string) => String(x).toLowerCase().trim()).filter((x: string) => OK.includes(x)))] as string[];
+          if (!niv.length) { out.erros.push(`Equipe: ${email} sem nível marcado.`); continue; }
+          const papel = niv.includes("master") ? "master" : niv[0]; const papeis = niv.filter((x) => x !== papel);
+          if (email === quem && !niv.includes("master")) { out.erros.push("Você não pode tirar o seu próprio acesso de master."); continue; }
+          const { data: atual } = await admin.from("gestores").select("email,nome,papel,papeis").eq("email", email).maybeSingle();
+          const nome = t(r.nome, 120) || atual?.nome || email.split("@")[0];
+          let senha = "";
+          if (!atual && !(await acharConta(email))) { senha = "Renova" + Math.random().toString(36).slice(2, 8) + "!"; out.senhas.push({ nome, email, senha }); }
+          if (!atual || senha) await garantirLogin(email, senha, { nome, tipo: "equipe" });
+          const igual = atual && atual.nome === nome && atual.papel === papel && JSON.stringify([...(atual.papeis || [])].sort()) === JSON.stringify([...papeis].sort());
+          if (igual) continue;
+          const { error } = await admin.from("gestores").upsert({ email, nome, papel, papeis }, { onConflict: "email" }); if (error) throw error;
+          if (atual) out.equipe.alterados++; else out.equipe.novos++;
+        } catch (e) { out.erros.push(`Equipe ${r?.email || ""}: ${(e as any)?.message || e}`); }
+      }
+      return json({ ok: true, ...out });
+    }
+
+    if (b.acao === "salvar_equipe" || b.acao === "remover_equipe") {
+      const email = String(b.email || "").trim().toLowerCase(); if (!EMAIL.test(email)) return json({ message: "E-mail inválido." }, 400);
+      if (b.acao === "remover_equipe") {
+        if (email === quem) return json({ message: "Você não pode remover a si mesmo." }, 400);
+        const { data: alvo } = await admin.from("gestores").select("papel").eq("email", email).maybeSingle();
+        if (alvo?.papel === "master" && !master) return json({ message: "Só o Master pode remover outro Master." }, 403);
+        const { error } = await admin.from("gestores").delete().eq("email", email); if (error) throw error;
+        return json({ ok: true });
+      }
+      const OK = ["master", "administrativo", "financeiro", "comercial", "operacional"];
+      const papel = OK.includes(b.papel) ? b.papel : "operacional";
+      const papeis = [...new Set((Array.isArray(b.papeis) ? b.papeis : []).filter((x: string) => OK.includes(x) && x !== papel))] as string[];
+      if (papeis.includes("master") && !master) return json({ message: "Só o Master pode dar acesso de Master." }, 403);
+      if (papel === "master" && !master) return json({ message: "Só o Master pode criar outro Master." }, 403);
+      const { data: atual } = await admin.from("gestores").select("papel").eq("email", email).maybeSingle();
+      if (atual?.papel === "master" && !master) return json({ message: "Só o Master pode alterar outro Master." }, 403);
+      if (email === quem && master && papel !== "master" && !papeis.includes("master")) return json({ message: "Você não pode tirar o seu próprio acesso de master." }, 400);
+      const nome = String(b.nome || "").trim().slice(0, 120);
+      await garantirLogin(email, String(b.senha || ""), { nome, tipo: "equipe" });
+      const { error } = await admin.from("gestores").upsert({ email, nome, papel, papeis }, { onConflict: "email" }); if (error) throw error;
+      return json({ ok: true });
+    }
+
+    if (b.acao === "salvar_vistoriador") {
+      const nome = String(b.nome || "").trim(); if (!nome) return json({ message: "Informe o nome." }, 400);
+      const antigo = String(b.email_antigo || "").trim().toLowerCase();
+      let email = String(b.email || "").trim().toLowerCase();
+      if (email && !EMAIL.test(email)) return json({ message: "E-mail inválido." }, 400);
+      if (!email) email = antigo && antigo.endsWith("@pendente.local") ? antigo : nome.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.|\.$/g, "") + "@pendente.local";
+      const body = { email, nome, regiao: b.regiao || null, apelidos: Array.isArray(b.apelidos) ? b.apelidos : [], ativo: b.ativo !== false, papel: "vistoriador", extras: b.extras || {} };
+      if (antigo && antigo !== email) {
+        const { error } = await admin.from("portal_membros").update(body).eq("email", antigo); if (error) throw error;
+        for (const t of ["portal_repasse", "portal_garantias", "portal_repasses_mes", "portal_envios"]) await admin.from(t).update({ membro_email: email }).eq("membro_email", antigo);
+        await admin.from("portal_agenda").update({ vist_email: email }).eq("vist_email", antigo);
+      } else {
+        const { error } = await admin.from("portal_membros").upsert(body, { onConflict: "email" }); if (error) throw error;
+      }
+      if (b.senha && !email.endsWith("@pendente.local")) await garantirLogin(email, String(b.senha), { nome, tipo: "vistoriador" });
+      return json({ ok: true, email });
+    }
+
+    if (b.acao === "salvar_imob") {
+      const nome = String(b.nome || "").trim(); if (!nome) return json({ message: "Informe o nome da imobiliária." }, 400);
+      let id = String(b.id || "").trim();
+      if (!id) {
+        id = nome.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "imob";
+        const { data: ja } = await admin.from("portal_imobiliarias").select("id").eq("id", id).maybeSingle(); if (ja) id += "-" + Date.now().toString(36).slice(-3);
+      }
+      const { data: atual } = await admin.from("portal_imobiliarias").select("*").eq("id", id).maybeSingle();
+      const extra = { ...(atual?.extra || {}), contato: b.contato || atual?.extra?.contato || null, telefone: b.telefone ?? atual?.extra?.telefone ?? null };
+      const row: any = { id, nome, regiao: b.regiao || null, cidade: b.cidade || null, extra, atualizado: new Date().toISOString() };
+      if (b.sistema_url !== undefined) { const su = String(b.sistema_url || "").trim(); if (su && !/^https:\/\/(www\.)?renovavistoria\.com\.br\//i.test(su)) return json({ message: "O link do sistema precisa começar com https://www.renovavistoria.com.br/" }, 400); row.sistema_url = su || null; }
+      if (!atual) Object.assign(row, { aliases: [nome], moveis: 50, precos: { ENTRADA: { faixas: [{ ate: 100, valor: 110 }], ajusteAcima: 0, rotulo: "" }, SAIDA: { faixas: [{ ate: 150, valor: 120 }], ajusteAcima: 0, rotulo: "" }, REVISTORIA: { valor: 80 }, FRUSTRADA: { valor: 45 } } });
+      if (!atual && b.precos && typeof b.precos === "object") row.precos = b.precos; // preços da proposta aceita no CRM
+      if (!atual && b.moveis != null && !isNaN(+b.moveis)) row.moveis = +b.moveis;
+      const { error } = await admin.from("portal_imobiliarias").upsert(row, { onConflict: "id" }); if (error) throw error;
+      const email = String(b.email || "").trim().toLowerCase();
+      if (email) {
+        if (!EMAIL.test(email)) return json({ message: "E-mail de acesso inválido." }, 400);
+        const conta = await garantirLogin(email, String(b.senha || ""), { nome, tipo: "imobiliaria" });
+        const papel = b.papel === "operacional" ? "operacional" : "admin";
+        const { error: e2 } = await admin.from("portal_imob_acessos").upsert({ user_id: conta!.id, imob_id: id, papel }, { onConflict: "user_id" }); if (e2) throw e2;
+      }
+      return json({ ok: true, id });
+    }
+
+    if (b.acao === "papel_imob") {
+      const papel = b.papel === "operacional" ? "operacional" : "admin";
+      const { error } = await admin.from("portal_imob_acessos").update({ papel }).eq("user_id", String(b.user_id || "")); if (error) throw error;
+      return json({ ok: true });
+    }
+    if (b.acao === "remover_acesso_imob") {
+      const { error } = await admin.from("portal_imob_acessos").delete().eq("user_id", String(b.user_id || "")); if (error) throw error;
+      return json({ ok: true });
+    }
+    return json({ message: "Ação desconhecida." }, 400);
+  } catch (e) {
+    return json({ message: String((e as any)?.message || e) }, 500);
+  }
+});
