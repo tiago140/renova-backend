@@ -4,7 +4,9 @@
 // Publicar com verificação de JWT LIGADA (padrão), junto com a pasta _compartilhado:
 //   supabase functions deploy entrada-agenda --project-ref xzpgufkdhtsyfiljvosi
 //
-// POST {agenda_id | rescisao_id, forcar?} com o JWT de quem agendou (gestor da Renova ou a imobiliária do agendamento).
+// POST {agenda_id | rescisao_id, forcar?, path?} com o JWT de quem agendou (gestor da Renova ou a imobiliária do agendamento).
+//   path: PDF anexado direto no agendamento ("Incluir vistoria inicial", Tiago 08/11/2026), sempre em agenda/<agenda_id>/.
+//   Revistoria: o PDF é o da SAÍDA (a revistoria nasce só com os apontamentos); a rescisão não recebe a leitura.
 //   200 {ok: true, laudo_lido_id, ambientes, itens, confianca, endereco_lido, aviso_endereco?}
 //   200 {ok: true, sem_pdf: true}          — a rescisão ainda não tem o PDF da entrada (o painel mostra o lembrete)
 //   200 {ok: true, ja_lido: true}          — o mesmo PDF já foi lido (forcar: true lê de novo)
@@ -40,7 +42,7 @@ Deno.serve(async (req) => {
   const email = (u?.user?.email ?? "").toLowerCase();
   if (!email) return json(401, { erro: "Entre de novo no painel." });
 
-  let corpo: { agenda_id?: string; rescisao_id?: string; forcar?: boolean };
+  let corpo: { agenda_id?: string; rescisao_id?: string; forcar?: boolean; path?: string };
   try {
     corpo = await req.json();
   } catch {
@@ -59,15 +61,29 @@ Deno.serve(async (req) => {
     ? await doUsuario.rpc("rv_entrada_rescisao_pdf", { p_rescisao: rescisaoId })
     : await doUsuario.rpc("rv_entrada_agenda_pdf", { p_agenda: agendaId });
   if (e1) return json(e1.code === "42501" ? 403 : 400, { erro: e1.message });
-  const i = info as { path: string | null; nome: string | null; imovel: string | null; ja_lido: boolean; agenda_id?: string | null };
+  const i = info as { path: string | null; nome: string | null; imovel: string | null; ja_lido: boolean; agenda_id?: string | null; tipo?: string };
   if (rescisaoId && i?.agenda_id) agendaId = i.agenda_id;
+  // PDF anexado agora no agendamento: só vale dentro da pasta do próprio agendamento.
+  const anexado = String(corpo.path ?? "").trim();
+  if (anexado) {
+    if (!agendaId || !anexado.startsWith(`agenda/${agendaId}/`) || anexado.includes("..")) return json(400, { erro: "Arquivo fora da pasta do agendamento." });
+    i.path = anexado;
+    i.nome = anexado.split("/").pop()?.replace(/^\d+-/, "") ?? "vistoria.pdf";
+    i.ja_lido = false;
+  }
+  const rev = String(i?.tipo ?? "").toUpperCase().startsWith("REV");
+  const nomeTipo = rev ? "saída" : "entrada";
+  // Revistoria com a saída da Renova já ligada (origem_id): o app monta pela vistoria original, sem ler PDF.
+  if (rev && !anexado && /^[0-9a-f-]{36}$/i.test(String((info as { origem_id?: string | null }).origem_id ?? ""))) {
+    return json(200, { ok: true, origem_sistema: true });
+  }
   if (!i?.path) return json(200, { ok: true, sem_pdf: true });
   if (i.ja_lido && !corpo.forcar) return json(200, { ok: true, ja_lido: true });
   // O link do PDF já vale para o app ("Abrir o PDF"), mesmo que a leitura abaixo falhe.
   if (agendaId) await admin.from("portal_agenda").update({ entrada_pdf_path: i.path }).eq("id", agendaId);
 
   const { data: arq, error: e2 } = await admin.storage.from("rescisoes").download(i.path);
-  if (e2 || !arq) return json(404, { erro: "Não achei o PDF da entrada no armazenamento." });
+  if (e2 || !arq) return json(404, { erro: `Não achei o PDF da ${nomeTipo} no armazenamento.` });
   const bytes = new Uint8Array(await arq.arrayBuffer());
   if (bytes.byteLength > 30 * 1024 * 1024) return json(413, { erro: "PDF maior que 30 MB." });
 
@@ -85,9 +101,11 @@ Deno.serve(async (req) => {
   }).select("id").single();
   if (e3 || !lido) return json(500, { erro: "Leu, mas não conseguiu guardar a leitura." });
   if (agendaId) await admin.from("portal_agenda").update({ entrada_laudo_lido: lido.id, entrada_pdf_path: i.path }).eq("id", agendaId);
-  // A mesma leitura serve o checklist de devolução do inquilino (link da rescisão).
-  if (rescisaoId) await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("id", rescisaoId);
-  else await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("agenda_id", agendaId);
+  // A mesma leitura serve o checklist de devolução do inquilino (link da rescisão) — só a da entrada.
+  if (!rev) {
+    if (rescisaoId) await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("id", rescisaoId);
+    else await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("agenda_id", agendaId);
+  }
 
   const itens = l.ambientes.reduce((t, a) => t + a.itens.length, 0);
   const confere = enderecoConfere(l.endereco, i.imovel ?? "");
@@ -95,6 +113,8 @@ Deno.serve(async (req) => {
     ok: true, laudo_lido_id: lido.id, ambientes: l.ambientes.length, itens, confianca: l.confianca, tipo: l.tipo,
     endereco_lido: l.endereco,
     ...(confere ? {} : { aviso_endereco: `O endereço do PDF ("${l.endereco}") parece diferente do agendamento ("${i.imovel}"). Confira se é a entrada certa.` }),
-    ...(l.tipo !== "entrada" && l.tipo !== "constatacao" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de entrada.` } : {}),
+    ...(rev
+      ? (l.tipo !== "saida" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de saída.` } : {})
+      : (l.tipo !== "entrada" && l.tipo !== "constatacao" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de entrada.` } : {})),
   });
 });

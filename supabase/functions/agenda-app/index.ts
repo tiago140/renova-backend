@@ -15,6 +15,7 @@
 // Saída e revistoria levam a vistoria de origem já guardada pelo app
 // (public.app_vistorias, com snapshot), para o celular baixar e montar:
 //   - portal_agenda.origem_id preenchido pelo painel → essa vistoria;
+//   - PDF da vistoria inicial anexado no agendamento (entrada_pdf_path) e nada indicado → nenhuma (o app usa o PDF);
 //   - senão, a mais recente com o mesmo endereço (sem acento/caixa/pontuação;
 //     igual primeiro, depois começo igual de ~20 caracteres): entrada ou
 //     constatação para a SAÍDA, saída para a REVISTORIA.
@@ -60,7 +61,7 @@ const LIMITE_ORIGENS = 3000;
 const PREFIXO_ENDERECO = 20;
 
 const COLUNAS =
-  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia";
+  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path";
 
 interface EquipeLinha {
   agenda_id: string;
@@ -92,6 +93,7 @@ interface Linha {
   geo_lat: number | null;
   geo_lng: number | null;
   origem_id: string | null;
+  entrada_pdf_path?: string | null;
   codigo_rv: string | null;
   garantia: string | null;
 }
@@ -536,7 +538,9 @@ Deno.serve(async (req) => {
     }
     for (const l of comOrigem) {
       const indicada = porId.get(texto(l.origem_id).toLowerCase());
-      const achada = indicada ?? acharOrigem(l, tiposOrigem(texto(l.tipo))!, candidatas);
+      // PDF da vistoria inicial anexado no agendamento (sem origem indicada): vale o PDF, sem procurar pelo endereço.
+      const comPdf = !indicada && texto(l.entrada_pdf_path ?? null) !== "";
+      const achada = indicada ?? (comPdf ? null : acharOrigem(l, tiposOrigem(texto(l.tipo))!, candidatas));
       if (achada) origens.set(l.id, paraOrigem(achada));
     }
   }
