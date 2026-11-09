@@ -65,20 +65,30 @@ revoke all on function public.rv_origem_sugerida(uuid, text) from public, anon;
 grant execute on function public.rv_origem_sugerida(uuid, text) to authenticated;
 
 -- 2) PDF da vistoria inicial no próprio agendamento: rescisoes/agenda/<agenda_id>/<arquivo>.pdf
+-- Corrigido em 09/11/2026 ("Não foi possível carregar as fotos agora"):
+-- As políticas resc_arq_agenda_* (vistoria_inicial.sql, 08/11) chamavam public.rv_imob_por_nome, que o usuário logado
+-- não pode executar. O Storage avalia todas as políticas de leitura de storage.objects, então a assinatura das fotos
+-- (bucket vistorias) falhava com "permission denied for function rv_imob_por_nome".
+-- Agora a checagem fica numa função própria (security definer) que o usuário logado pode chamar. Pode rodar de novo.
+
+create or replace function public.rv_pode_arquivo_agenda(p_agenda text)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select coalesce(public.app_eh_gestor(), false)
+      or exists (select 1 from public.portal_agenda a
+                  where a.id = p_agenda
+                    and coalesce(a.imob_id, public.rv_imob_por_nome(a.empresa)) in (select public.rv_minhas_imobs()))
+$$;
+revoke all on function public.rv_pode_arquivo_agenda(text) from public, anon;
+grant execute on function public.rv_pode_arquivo_agenda(text) to authenticated;
+
 drop policy if exists resc_arq_agenda_criar on storage.objects;
 create policy resc_arq_agenda_criar on storage.objects for insert to authenticated
   with check (bucket_id = 'rescisoes' and split_part(name, '/', 1) = 'agenda'
-              and (coalesce(public.app_eh_gestor(), false)
-                   or exists (select 1 from public.portal_agenda a
-                               where a.id = split_part(name, '/', 2)
-                                 and coalesce(a.imob_id, public.rv_imob_por_nome(a.empresa)) in (select public.rv_minhas_imobs()))));
+              and public.rv_pode_arquivo_agenda(split_part(name, '/', 2)));
 drop policy if exists resc_arq_agenda_ler on storage.objects;
 create policy resc_arq_agenda_ler on storage.objects for select to authenticated
   using (bucket_id = 'rescisoes' and split_part(name, '/', 1) = 'agenda'
-         and (coalesce(public.app_eh_gestor(), false)
-              or exists (select 1 from public.portal_agenda a
-                          where a.id = split_part(name, '/', 2)
-                            and coalesce(a.imob_id, public.rv_imob_por_nome(a.empresa)) in (select public.rv_minhas_imobs()))));
+         and public.rv_pode_arquivo_agenda(split_part(name, '/', 2)));
 
 -- 3) Qual PDF serve de vistoria inicial: saída ← entrada anexada na rescisão; revistoria ← saída anexada na rescisão;
 --    senão o PDF anexado direto no agendamento (portal_agenda.entrada_pdf_path).
