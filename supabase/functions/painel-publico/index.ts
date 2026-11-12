@@ -33,7 +33,8 @@ const CORS = {
 };
 
 const VALIDADE_URL_S = 3600; // URLs assinadas de leitura: 1 h
-const MAX_FOTOS_APONTAMENTO = 4;
+const MAX_FOTOS_APONTAMENTO = 5;
+const MIN_FOTOS_APONTAMENTO = 1; // foto obrigatória em todo item contestado (12/11/2026)
 const MAX_APONTAMENTOS = 100;
 const MAX_PREPARADAS = 400; // fotos preparadas por link de contestação (contra abuso), contando as que não subiram
 const JANELA_S = 600; // limites por janela de 10 min
@@ -503,6 +504,7 @@ async function rotaContestar(admin: SupabaseClient, req: Request, b: Json): Prom
     if (t.length > MAX_TEXTO) throw new ErroHttp(400, `${pos}: texto passou de ${MAX_TEXTO} caracteres.`);
     const fotos = a.fotos === undefined || a.fotos === null ? [] : a.fotos;
     if (!Array.isArray(fotos)) throw new ErroHttp(400, `${pos}: fotos inválidas.`);
+    if (fotos.length < MIN_FOTOS_APONTAMENTO) throw new ErroHttp(400, `${pos}: junte pelo menos uma foto.`);
     if (fotos.length > MAX_FOTOS_APONTAMENTO) throw new ErroHttp(400, `${pos}: no máximo ${MAX_FOTOS_APONTAMENTO} fotos.`);
     const unicas = [...new Set(fotos.map((f: unknown) => texto(f)))];
     for (const f of unicas) {
