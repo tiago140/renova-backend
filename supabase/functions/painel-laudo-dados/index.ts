@@ -151,8 +151,12 @@ async function autorizarLink(token: string): Promise<Acesso> {
 }
 
 async function exigirLiberada(vistoriaId: string, master = false): Promise<Json> {
-  const { data: rev, error } = await admin.from("rv_revisoes")
-    .select("situacao,codigo_rv,revisor_email,liberada_em,imob_id,data_laudo,medidores_posicao,chaves").eq("vistoria_id", vistoriaId).maybeSingle();
+  const CAMPOS = "situacao,codigo_rv,revisor_email,liberada_em,imob_id,data_laudo,medidores_posicao";
+  // `chaves` (chaves_do_laudo.sql) pode ainda não existir no banco: sem a coluna, o laudo sai como antes.
+  const ler = (campos: string) => admin.from("rv_revisoes").select(campos).eq("vistoria_id", vistoriaId).maybeSingle();
+  let r = await ler(`${CAMPOS},chaves`);
+  if (r.error && /chaves/.test(r.error.message)) r = await ler(CAMPOS);
+  const rev = r.data as unknown as Json | null, error = r.error;
   if (error) throw new ErroHttp(500, error.message);
   // ADM master: imprime qualquer vistoria, em qualquer situação (sem trava).
   if (master) return rev ?? { situacao: "em_revisao", codigo_rv: null, revisor_email: null, liberada_em: null, imob_id: null, data_laudo: null, medidores_posicao: null, chaves: null };
