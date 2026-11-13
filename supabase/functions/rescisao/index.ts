@@ -290,7 +290,7 @@ Deno.serve(async (req) => {
   let b: any = {}; try { b = await req.json(); } catch { return json({ ok: false, motivo: "pedido inválido" }, 400); }
   try {
     // ===== equipe Renova / imobiliária (login do portal) =====
-    if (["avisar_parte", "orcamento_equipe", "fixin_atualizar", "ia_analisar", "ia_aprender", "ia_licoes", "relatorio", "sinistro_analisar", "sinistro_enviar", "sinistro_zip", "corretora_chave", "importar_pdf"].includes(b.acao)) {
+    if (["avisar_parte", "orcamento_equipe", "fixin_atualizar", "ia_analisar", "ia_aprender", "ia_licoes", "relatorio", "sinistro_analisar", "sinistro_enviar", "sinistro_zip", "corretora_chave", "importar_pdf", "anexar_contestacao"].includes(b.acao)) {
       const auth = req.headers.get("Authorization") || "";
       const u = createClient(URL_SB, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } }, auth: { persistSession: false } });
       const { data: eu } = await u.auth.getUser(); if (!eu?.user) return json({ ok: false, motivo: "Faça login." }, 401);
@@ -345,6 +345,34 @@ Deno.serve(async (req) => {
           await db.from("portal_emails").insert({ para: email, assunto: `Rescisão nº ${r.numero} · ${novo ? "seu link de acompanhamento" : "nova mensagem"}`, texto, tab: "rescisoes", ref: `${r.id}:${papel}`, origem: "resc_parte", status: "pendente" });
         }
         return json({ ok: true, email: true });
+      }
+      if (b.acao === "anexar_contestacao") {
+        // Laudos de contestação confirmados (entrada, saída e revistoria do contrato) entram sozinhos no documento
+        // "Contestação" da rescisão (Tiago, 13/11/2026). Pode ser chamada toda vez que a rescisão é aberta: só anexa
+        // o que ainda não está lá e troca a versão antiga quando há uma confirmada mais nova.
+        const { data: ls, error: el } = await db.rpc("rv_contestacao_laudos_da_rescisao", { p_rescisao: r.id });
+        if (el) return json({ ok: true, anexados: 0 });   // banco ainda sem contestacao_laudo.sql
+        const { data: atuais } = await db.from("portal_resc_docs").select("id,item,path").eq("rescisao_id", r.id)
+          .eq("categoria", "contestacao").like("item", "laudo-contestacao:%");
+        const NOME_TIPO: Record<string, string> = { entrada: "vistoria de entrada", saida: "vistoria de saída", revistoria: "revistoria", constatacao: "constatação" };
+        let anexados = 0;
+        for (const l of (ls ?? []) as any[]) {
+          const base = `laudo-contestacao:${l.vistoria_id}:`, marca = base + l.laudo_id;
+          if ((atuais ?? []).some((d: any) => d.item === marca)) continue;
+          const dl = await db.storage.from("laudos").download(l.caminho); if (dl.error || !dl.data) continue;
+          const buf = new Uint8Array(await dl.data.arrayBuffer());
+          const nome = `Contestação da ${NOME_TIPO[l.tipo] || "vistoria"}.pdf`;
+          const path = `${r.id}/docs/${crypto.randomUUID()}-contestacao-${l.tipo || "vistoria"}.pdf`;
+          const up = await db.storage.from("rescisoes").upload(path, buf, { contentType: "application/pdf" }); if (up.error) continue;
+          const ins = await db.from("portal_resc_docs").insert({ rescisao_id: r.id, categoria: "contestacao", item: marca, nome, path, tipo: "application/pdf", bytes: buf.byteLength, enviado_tipo: "renova", enviado_por: "sistema", partes_veem: false });
+          if (ins.error) { await db.storage.from("rescisoes").remove([path]); continue; }
+          for (const velho of (atuais ?? []).filter((d: any) => String(d.item).startsWith(base))) {
+            await db.from("portal_resc_docs").delete().eq("id", velho.id); await db.storage.from("rescisoes").remove([velho.path]);
+          }
+          await db.from("portal_rescisao_eventos").insert({ rescisao_id: r.id, tipo: "vistoria", autor_tipo: "renova", autor_nome: "sistema", texto: `Laudo de contestação anexado: ${nome.replace(/\.pdf$/, "")}.`, interno: true });
+          anexados++;
+        }
+        return json({ ok: true, anexados });
       }
       if (b.acao === "importar_pdf") { // puxa o PDF do laudo pelo link do sistema de vistorias (Guess) e guarda no processo
         const url = String(b.url || "").trim(); if (!/^https:\/\//.test(url)) return json({ ok: false, motivo: "Use um link https." }, 400);

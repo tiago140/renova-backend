@@ -484,6 +484,131 @@ async function baixar(acesso: Acesso, corpo: Json): Promise<Json> {
   return { registro: ult, url };
 }
 
+// ---------------------------------------------------------------- laudo de contestação (contestacao_laudo.sql)
+// PDF só com os itens contestados e as respostas (Tiago, 13/11/2026). Um documento por vistoria, com todas as
+// contestações já respondidas. A prévia é gerada pela equipe Renova; "Confirmar e salvar" é a RPC
+// rv_contestacao_laudo_confirmar (painel). Arquivo: bucket "laudos", {vistoria}/contestacao/vN.pdf.
+const BUCKET_CONTESTACOES = "contestacoes";
+const fmtDataHora = (iso: unknown): string => {
+  const d = new Date(String(iso ?? ""));
+  if (isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })
+    .format(d).replace(",", "");
+};
+function exigirGestor(acesso: Acesso): void {
+  if (acesso.papel !== "gestor") throw new ErroHttp(403, "Só a equipe Renova gera o laudo de contestação.");
+}
+
+/** Número ("1.2", "1.2.1") e posição de cada item, na ordem do laudo (mesma regra do painel e do PDF). */
+function ordemDosItens(snapshot: Json): Map<string, { numero: string; pos: number }> {
+  const n = (v: unknown) => Number(v) || 0;
+  const t = (v: unknown) => (v == null ? "" : String(v));
+  const porOrdem = (a: Json, b: Json) => n(a.ordem) - n(b.ordem) || t(a.id).localeCompare(t(b.id));
+  const ambientes = [...((snapshot?.ambientes ?? []) as Json[])].sort(porOrdem);
+  const itens = [...((snapshot?.itens ?? []) as Json[])].sort(porOrdem);
+  const ids = new Set(itens.map((i) => t(i.id)));
+  const m = new Map<string, { numero: string; pos: number }>();
+  let pos = 0;
+  ambientes.forEach((a, ai) => {
+    const doAmb = itens.filter((i) => t(i.ambiente_id) === t(a.id));
+    doAmb.filter((i) => !i.pai_id || !ids.has(t(i.pai_id))).forEach((p, pi) => {
+      m.set(t(p.id), { numero: `${ai + 1}.${pi + 1}`, pos: pos++ });
+      doAmb.filter((x) => t(x.pai_id) === t(p.id)).forEach((x, si) => m.set(t(x.id), { numero: `${ai + 1}.${pi + 1}.${si + 1}`, pos: pos++ }));
+    });
+  });
+  return m;
+}
+
+async function contestacaoDados(acesso: Acesso): Promise<Json> {
+  exigirGestor(acesso);
+  await exigirLiberada(acesso.vistoria_id, acesso.master === true);
+  const vid = acesso.vistoria_id;
+  const [cs, vist, cor] = await Promise.all([
+    sel(admin.from("rv_contestacoes").select("id,papel,nome,enviada_em,situacao,cpf_mascarado").eq("vistoria_id", vid)
+      .not("enviada_em", "is", null).order("enviada_em")),
+    sel(admin.from("app_vistorias").select("snapshot").eq("id", vid).maybeSingle()),
+    sel(admin.from("rv_correcoes").select("item_id,texto_original,texto_corrigido,avisos,em,situacao").eq("vistoria_id", vid)
+      .in("situacao", CORRECOES_VIGENTES).order("em", { ascending: false })),
+  ]);
+  const contestacoes = (cs ?? []) as Json[];
+  if (!contestacoes.length) return { contestacoes: [], pendentes: 0 };
+  const aps = ((await sel(admin.from("rv_apontamentos")
+    .select("id,contestacao_id,ambiente,item_id,item,texto,fotos,resposta,resposta_situacao,respondido_em,criado_em")
+    .in("contestacao_id", contestacoes.map((c) => c.id)).is("substituido_em", null).order("criado_em"))) ?? []) as Json[];
+  const snapshot = (vist as Json)?.snapshot ?? {};
+  const ordem = ordemDosItens(snapshot);
+  const descricao = new Map<string, string>(((snapshot?.itens ?? []) as Json[]).map((i) => [String(i.id), String(i.descricao ?? "")]));
+  const correcoes = (cor ?? []) as Json[];
+  const vigente = new Map<string, string>();
+  for (const c of correcoes) if (!vigente.has(c.item_id)) vigente.set(c.item_id, String(c.texto_corrigido ?? ""));
+  const caminhos = aps.flatMap((a) => (Array.isArray(a.fotos) ? a.fotos : []) as string[]).filter(Boolean);
+  const urls = caminhos.length ? await assinarVarios(BUCKET_CONTESTACOES, caminhos, VALIDADE_PDF_S) : {};
+  const prontas: Json[] = [];
+  let pendentes = 0;
+  for (const c of contestacoes) {
+    const meus = aps.filter((a) => a.contestacao_id === c.id);
+    if (!meus.length || meus.some((a) => !a.resposta_situacao)) { pendentes++; continue; }   // só contestação toda respondida
+    meus.sort((a, b) => (ordem.get(String(a.item_id))?.pos ?? 1e9) - (ordem.get(String(b.item_id))?.pos ?? 1e9));
+    const ultima = meus.map((a) => String(a.respondido_em ?? "")).sort().pop();
+    prontas.push({
+      id: c.id, nome: c.nome ?? "", papel: c.papel ?? "outro", cpf_mascarado: c.cpf_mascarado ?? "",
+      enviada_em: fmtDataHora(c.enviada_em), respondida_em: fmtDataHora(ultima),
+      apontamentos: meus.map((a) => {
+        const item = String(a.item_id ?? "");
+        // correção feita na resposta deste apontamento (rv_responder_apontamento_v2 anota o id nos avisos)
+        const corr = correcoes.find((x) => x.item_id === item && JSON.stringify(x.avisos ?? "").includes(String(a.id)));
+        return {
+          id: a.id, item_id: item, numero: ordem.get(item)?.numero ?? "", ambiente: a.ambiente ?? "", item: a.item ?? "",
+          texto_laudo: item ? (vigente.get(item) ?? descricao.get(item) ?? "") : "",
+          texto_antes: corr ? String(corr.texto_original ?? "") : "",
+          texto: a.texto ?? "", resposta_situacao: a.resposta_situacao, resposta: a.resposta ?? "",
+          fotos: ((Array.isArray(a.fotos) ? a.fotos : []) as string[]).map((f) => urls[f]).filter(Boolean),
+        };
+      }),
+    });
+  }
+  return { contestacoes: prontas, pendentes };
+}
+
+async function contestacaoUploadUrl(acesso: Acesso): Promise<Json> {
+  exigirGestor(acesso);
+  const { data: ult } = await admin.from("rv_contestacao_laudos").select("versao").eq("vistoria_id", acesso.vistoria_id)
+    .order("versao", { ascending: false }).limit(1).maybeSingle();
+  // a versão conta também arquivos enviados e não registrados (o upload não sobrescreve)
+  for (let versao = Number(ult?.versao ?? 0) + 1, t = 0; t < 5; versao++, t++) {
+    const caminho = `${acesso.vistoria_id}/contestacao/v${versao}.pdf`;
+    const { data, error } = await admin.storage.from(BUCKET_LAUDOS).createSignedUploadUrl(caminho, { upsert: false });
+    if (data && !error) return { caminho, versao, url_assinada: data.signedUrl };
+  }
+  throw new ErroHttp(500, "upload do laudo de contestação: sem URL");
+}
+
+async function contestacaoRegistrar(acesso: Acesso, corpo: Json): Promise<Json> {
+  exigirGestor(acesso);
+  const versao = versaoValida(corpo.versao);
+  const caminho = `${acesso.vistoria_id}/contestacao/v${versao}.pdf`;
+  const bytes = Number(corpo.bytes);
+  if (corpo.caminho !== caminho || !Number.isInteger(bytes) || bytes <= 0) throw new ErroHttp(400, "Dados do laudo de contestação inválidos.");
+  const ids = (Array.isArray(corpo.contestacoes) ? corpo.contestacoes : []).filter((x: unknown) => typeof x === "string" && UUID.test(x));
+  const { data, error } = await admin.from("rv_contestacao_laudos").insert({
+    vistoria_id: acesso.vistoria_id, versao, caminho, bytes, contestacoes: ids, itens: Number(corpo.itens) || 0, gerado_por: acesso.email,
+  }).select("id,versao,gerado_em").single();
+  if (error) throw new ErroHttp(500, `rv_contestacao_laudos: ${error.message}`);
+  return { registro: data, url: await assinar(BUCKET_LAUDOS, caminho, VALIDADE_WEB_S) };
+}
+
+/** Link para abrir: com `id`, aquela versão (prévia só para o gestor); sem, o último confirmado. */
+async function contestacaoBaixar(acesso: Acesso, corpo: Json): Promise<Json> {
+  if (acesso.papel === "link") throw new ErroHttp(403, "Entre no painel para abrir o laudo de contestação.");
+  let q = admin.from("rv_contestacao_laudos").select("id,versao,caminho,confirmado_em").eq("vistoria_id", acesso.vistoria_id);
+  q = typeof corpo.id === "string" && UUID.test(corpo.id) ? q.eq("id", corpo.id) : q.not("confirmado_em", "is", null);
+  const { data: l } = await q.order("versao", { ascending: false }).limit(1).maybeSingle();
+  if (!l || (!l.confirmado_em && acesso.papel !== "gestor")) throw new ErroHttp(404, "Laudo de contestação não encontrado.");
+  const url = await assinar(BUCKET_LAUDOS, l.caminho, VALIDADE_WEB_S);
+  if (!url) throw new ErroHttp(404, "Arquivo do laudo de contestação não encontrado.");
+  return { registro: { id: l.id, versao: l.versao, confirmado_em: l.confirmado_em }, url };
+}
+
 // ---------------------------------------------------------------- HTTP
 
 Deno.serve(async (req: Request) => {
@@ -498,13 +623,17 @@ Deno.serve(async (req: Request) => {
     }
     if (!corpo || typeof corpo !== "object" || Array.isArray(corpo)) throw new ErroHttp(400, "Corpo JSON inválido.");
     const acao = String(corpo.acao ?? "");
-    if (!["dados", "upload_url", "registrar", "baixar"].includes(acao)) throw new ErroHttp(400, "Ação inválida.");
+    if (!["dados", "upload_url", "registrar", "baixar", "contestacao_dados", "contestacao_upload_url", "contestacao_registrar", "contestacao_baixar"].includes(acao)) throw new ErroHttp(400, "Ação inválida.");
     const acesso = corpo.token
       ? await autorizarLink(String(corpo.token))
       : await autorizarJwt((req.headers.get("x-usuario-jwt") ?? "").trim(), String(corpo.vistoria_id ?? ""));
     if (acao === "dados") return json(await dados(acesso, corpo.finalidade === "web" ? "web" : "pdf"));
     if (acao === "upload_url") return json(await uploadUrl(acesso, corpo));
     if (acao === "registrar") return json(await registrar(acesso, corpo));
+    if (acao === "contestacao_dados") return json(await contestacaoDados(acesso));
+    if (acao === "contestacao_upload_url") return json(await contestacaoUploadUrl(acesso));
+    if (acao === "contestacao_registrar") return json(await contestacaoRegistrar(acesso, corpo));
+    if (acao === "contestacao_baixar") return json(await contestacaoBaixar(acesso, corpo));
     return json(await baixar(acesso, corpo));
   } catch (e) {
     if (e instanceof ErroHttp) {
