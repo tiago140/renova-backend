@@ -154,7 +154,9 @@ async function exigirLiberada(vistoriaId: string, master = false): Promise<Json>
   const CAMPOS = "situacao,codigo_rv,revisor_email,liberada_em,imob_id,data_laudo,medidores_posicao";
   // `chaves` (chaves_do_laudo.sql) pode ainda não existir no banco: sem a coluna, o laudo sai como antes.
   const ler = (campos: string) => admin.from("rv_revisoes").select(campos).eq("vistoria_id", vistoriaId).maybeSingle();
-  let r = await ler(`${CAMPOS},chaves`);
+  // `garantia` (garantia_do_laudo.sql) idem: garantia gravada no laudo quando a vistoria não tem agendamento.
+  let r = await ler(`${CAMPOS},chaves,garantia`);
+  if (r.error && /garantia/.test(r.error.message)) r = await ler(`${CAMPOS},chaves`);
   if (r.error && /chaves/.test(r.error.message)) r = await ler(CAMPOS);
   const rev = r.data as unknown as Json | null, error = r.error;
   if (error) throw new ErroHttp(500, error.message);
@@ -368,6 +370,8 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   if (ult?.caminho) ult.url = ultUrl;
   // saída/revistoria sem garantia no próprio agendamento: a do contrato da vistoria de origem
   if (!agendamento.garantia && origem?.agenda_id) agendamento.garantia = (await dadosAgendamento(origem.agenda)).garantia;
+  // vistoria sem agendamento (ou com o agendamento apagado): a garantia gravada no próprio laudo
+  if (!agendamento.garantia && rev?.garantia) agendamento.garantia = rev.garantia;
   const imobiliaria: Json = { nome: ag?.empresa ?? "" };
   if (pi?.nome) imobiliaria.nome = pi.nome;
   // personalização (mesclada com o padrão); falha = padrão Renova
