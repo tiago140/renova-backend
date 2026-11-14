@@ -220,6 +220,21 @@ function textoMedidor(m: Json): string {
   return partes.length ? partes.join(", ").replace(/^./, (c) => c.toUpperCase()) + "." : "";
 }
 
+/** Fotos confirmadas da vistoria. O banco devolve no máximo 1.000 linhas por consulta: lê em páginas até acabar. */
+// deno-lint-ignore no-explicit-any
+async function fotosConfirmadas(admin: SupabaseClient, vistoriaId: string): Promise<{ data: any[]; error: any }> {
+  // deno-lint-ignore no-explicit-any
+  const tudo: any[] = [];
+  for (let de = 0; de < 20000; de += 1000) {
+    const r = await admin.from("app_fotos").select("id, storage_path, confirmada").eq("vistoria_id", vistoriaId)
+      .eq("confirmada", true).order("id").range(de, de + 999);
+    if (r.error) return { data: tudo, error: r.error };
+    tudo.push(...(r.data ?? []));
+    if ((r.data ?? []).length < 1000) break;
+  }
+  return { data: tudo, error: null };
+}
+
 async function montarVistoria(admin: SupabaseClient, vistoriaId: string): Promise<Estrutura> {
   const { data: v, error } = await admin
     .from("app_vistorias")
@@ -236,7 +251,7 @@ async function montarVistoria(admin: SupabaseClient, vistoriaId: string): Promis
   const [correcoes, fotosApp, membro] = await Promise.all([
     admin.from("rv_correcoes").select("item_id, texto_corrigido, em, situacao")
       .eq("vistoria_id", vistoriaId).in("situacao", ["aplicada", "aceita"]).order("em", { ascending: false }),
-    admin.from("app_fotos").select("id, storage_path, confirmada").eq("vistoria_id", vistoriaId).eq("confirmada", true),
+    fotosConfirmadas(admin, vistoriaId),
     admin.from("portal_membros").select("nome").ilike("email", texto(v.vistoriador_email) || "-").maybeSingle(),
   ]);
   if (correcoes.error) console.error("painel-publico: rv_correcoes", correcoes.error);

@@ -534,9 +534,15 @@ interface FotoItem {
 
 /** Fotos visíveis (não ocultas, não vídeo) por item; das repetidas (mesmo grupo) fica só a mais nítida. */
 async function fotosPorItem(admin: SupabaseClient, v: { id: string; snapshot: Json }): Promise<Map<string, FotoItem[]>> {
-  const { data, error } = await admin.from("app_fotos").select("id, storage_path, sha256, nitidez, brilho")
-    .eq("vistoria_id", v.id).eq("confirmada", true);
-  if (error) console.error("painel-ia: app_fotos", error);
+  // O banco devolve no máximo 1.000 linhas por consulta: vistoria grande é lida em páginas.
+  const data: Json[] = [];
+  for (let de = 0; de < 20000; de += 1000) {
+    const r = await admin.from("app_fotos").select("id, storage_path, sha256, nitidez, brilho")
+      .eq("vistoria_id", v.id).eq("confirmada", true).order("id").range(de, de + 999);
+    if (r.error) { console.error("painel-ia: app_fotos", r.error); break; }
+    data.push(...(r.data ?? []));
+    if ((r.data ?? []).length < 1000) break;
+  }
   const servidor = new Map<string, Json>();
   for (const f of data ?? []) servidor.set(f.id, f);
   const m = new Map<string, FotoItem[]>();

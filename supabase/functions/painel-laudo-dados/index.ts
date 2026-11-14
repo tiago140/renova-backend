@@ -176,6 +176,19 @@ async function sel(q: PromiseLike<{ data: Json; error: Json }>): Promise<Json> {
   return data;
 }
 
+/** Fotos confirmadas da vistoria. O banco devolve no máximo 1.000 linhas por consulta: lê em páginas até acabar. */
+async function fotosConfirmadas(vid: string): Promise<Json[]> {
+  const PAG = 1000;
+  const tudo: Json[] = [];
+  for (let de = 0; de < 20000; de += PAG) {
+    const parte = await sel(admin.from("app_fotos").select(SEL_FOTOS).eq("vistoria_id", vid).eq("confirmada", true)
+      .order("id").range(de, de + PAG - 1)) ?? [];
+    tudo.push(...parte);
+    if (parte.length < PAG) break;
+  }
+  return tudo;
+}
+
 function idOrigem(linha: Json): string | null {
   const v = linha?.snapshot?.vistoria ?? {};
   for (let c of [linha?.entrada_id, v.entrada_id, v.origem_remota]) {
@@ -305,7 +318,7 @@ async function carregarOrigem(oid: string): Promise<Json> {
   ]);
   if (!ol?.snapshot) return null;
   const [ofotos, ocorr, oag, ocli] = await Promise.all([
-    sel(admin.from("app_fotos").select(SEL_FOTOS).eq("vistoria_id", oid).eq("confirmada", true)),
+    fotosConfirmadas(oid),
     sel(admin.from("rv_correcoes").select("*").eq("vistoria_id", oid).in("situacao", CORRECOES_VIGENTES).order("em")),
     agenda(ol.agenda_id),
     codigoCliente(ol.agenda_id),
@@ -330,7 +343,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
       .select("id,tipo,agenda_id,entrada_id,snapshot,snapshot_hash,vistoriador_email").eq("id", vid).maybeSingle()),
     exigirLiberada(vid, acesso.master === true),
     sel(admin.from("rv_correcoes").select("*").eq("vistoria_id", vid).in("situacao", CORRECOES_VIGENTES).order("em")),
-    sel(admin.from("app_fotos").select(SEL_FOTOS).eq("vistoria_id", vid).eq("confirmada", true)),
+    fotosConfirmadas(vid),
     admin.from("rv_ajustes").select("valor").eq("chave", "painel_url").maybeSingle(),
     admin.rpc("rv_garantir_links_laudo", { p_vistoria: vid }),
   ]);
