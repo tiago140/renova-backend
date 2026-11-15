@@ -56,3 +56,7 @@ values ('miguel-imoveis', 1, jsonb_build_object('entrada',
 on conflict (imob_id) do update set
   consideracoes_iniciais = x.consideracoes_iniciais || excluded.consideracoes_iniciais,
   versao = x.versao + 1, atualizado_em = now(), atualizado_por = excluded.atualizado_por;
+
+-- 15/11/2026 (Tiago): estendido aos outros tipos, direto no banco (texto editável na ficha da imobiliária, área
+-- "Padrão de escrita"): constatação = o mesmo da entrada; saída e revistoria = só o vocabulário da imobiliária, com a
+-- estrutura Renova (motivo, reparo, veredito). O texto vigente é o de public.rv_padrao_escrita.
