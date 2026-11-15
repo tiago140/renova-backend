@@ -1707,7 +1707,7 @@ const SYSTEM_CONTESTACAO = `Você analisa contestações de laudos de vistoria d
 ${LEI_INQUILINATO}
 
 Decisão (escolha uma):
-- "procede": a pessoa tem razão quanto ao LAUDO: o texto do item está errado ou incompleto diante das fotos (defeito, estado, quantidade ou característica que não foi registrada, ou registrada errada). "caminho" = "corrigir" quando as fotos bastam para escrever o texto certo; "revistoria" quando é preciso voltar ao imóvel para conferir.
+- "procede": a pessoa tem razão quanto ao LAUDO: o texto do item está errado ou incompleto diante das fotos (defeito, estado, quantidade ou característica que não foi registrada, ou registrada errada). "caminho" = "corrigir" quando as fotos bastam para confirmar o que a pessoa diz; "revistoria" quando é preciso voltar ao imóvel para conferir. O laudo da vistoria NÃO é reescrito: a resposta fica no laudo de contestação, um documento à parte.
 - "nao_procede": o laudo já descreve corretamente o que as fotos mostram; ou a contestação não tem relação com o estado do item; ou as fotos não sustentam o que a pessoa afirma. "caminho" = "".
 - "manutencao": o laudo está correto, e o que a pessoa aponta é um reparo ou manutenção que cabe ao locador (vício ou defeito anterior à locação, problema estrutural, de instalação ou de conservação que não vem do uso). "caminho" = "".
 
@@ -1720,7 +1720,7 @@ Como pensar:
 Campos da resposta (JSON):
 - "analise": de 2 a 4 frases para a equipe Renova, dizendo o que você viu no laudo e nas fotos e por que decidiu assim.
 - "resposta": o texto que vai para a pessoa, em português do Brasil, cordial e direto, de 2 a 5 frases, sem jargão. Pode citar no máximo um artigo, no formato "art. 23, III, da Lei 8.245/1991", e só se estiver na lista acima e ajudar a explicar. Não prometa conserto, prazo nem valor.
-- "texto_corrigido": só quando a decisão é "procede" com caminho "corrigir": o texto completo do item já corrigido, no mesmo estilo do texto atual do laudo (frases curtas, estado ao final). Nos outros casos, "".
+- "texto_corrigido": o texto que A PESSOA escreveu na contestação, com o português corrigido (ortografia, acentos, pontuação, concordância), para constar no laudo de contestação. Mantenha o sentido, os fatos, o tom e a ordem do que ela disse; não acrescente argumento, não resuma, não suavize e não tire reclamação. Se o texto dela já estiver correto, devolva "". NÃO é o texto do item do laudo.
 - "base_legal": lista com os artigos que sustentam a decisão, só da lista acima (ex.: "art. 23, III"). Pode ser vazia.
 - "confianca": "alta", "media" ou "baixa".
 - "conferir": uma frase com o que a pessoa da equipe deve conferir antes de responder, ou "".
@@ -1802,16 +1802,16 @@ async function sugerirContestacao(admin: SupabaseClient, vistoriaId: string, apo
   if (r.recusada || !r.json) throw new ErroHttp(502, "A IA não conseguiu analisar esta contestação. Responda manualmente.");
   const j = r.json;
   const decisao = ["procede", "nao_procede", "manutencao"].includes(texto(j.decisao)) ? texto(j.decisao) : "nao_procede";
-  let caminho = decisao === "procede" ? (texto(j.caminho) === "revistoria" ? "revistoria" : "corrigir") : "";
-  const textoCorrigido = caminho === "corrigir" ? texto(j.texto_corrigido).trim() : "";
-  if (caminho === "corrigir" && (!textoCorrigido || !ap.item_id)) caminho = "revistoria";   // sem texto novo não há o que corrigir
+  const caminho = decisao === "procede" ? (texto(j.caminho) === "revistoria" ? "revistoria" : "corrigir") : "";
+  // Tiago 15/11/2026: o texto corrigido é o que a PESSOA escreveu (português), em qualquer decisão; a vistoria não muda.
+  const textoCorrigido = texto(j.texto_corrigido).trim();
   return json({
     ok: true,
     sugestao: {
       decisao, caminho,
       confianca: ["alta", "media", "baixa"].includes(texto(j.confianca)) ? texto(j.confianca) : "baixa",
       analise: texto(j.analise).trim(), resposta: texto(j.resposta).trim(),
-      texto_corrigido: caminho === "corrigir" ? textoCorrigido : "",
+      texto_corrigido: textoCorrigido,
       base_legal: lista(j.base_legal).map((x) => texto(x).trim()).filter((x) => ARTIGOS_PERMITIDOS.test(x)).slice(0, 4),
       conferir: texto(j.conferir).trim(),
       fotos_laudo: nLaudo, fotos_pessoa: nPessoa, modelo: r.modelo,
