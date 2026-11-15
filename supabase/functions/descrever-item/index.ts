@@ -28,6 +28,7 @@
 //   supabase functions deploy descrever-item --project-ref xzpgufkdhtsyfiljvosi
 
 import { chaveIa, ehFalha } from "../_compartilhado/anthropic.ts";
+import { padraoEscritaImob } from "../_compartilhado/padrao_imob.ts";
 import { executarComparar, executarItem, validar, validarComparar } from "../_compartilhado/vistoria.ts";
 
 const CORS = {
@@ -125,6 +126,9 @@ Deno.serve(async (req) => {
 
   const pedido = validar(corpo);
   if (typeof pedido === "string") return erro(400, pedido);
+
+  // Imobiliária com padrão de escrita próprio (padrao_escrita_imob.sql): o texto vai junto do pedido.
+  if (pedido.agendaId) pedido.padraoImob = await padraoEscritaImob({ agendaId: pedido.agendaId }, pedido.tipoVistoria);
 
   const r = await executarItem(chave, pedido);
   return ehFalha(r) ? erro(r.status, r.mensagem) : responder(200, r.corpo);

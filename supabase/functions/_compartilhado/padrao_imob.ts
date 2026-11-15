@@ -1,0 +1,51 @@
+// Padrão de escrita da imobiliária (padrao_escrita_imob.sql): texto que vai junto do pedido à IA quando a vistoria é
+// de uma imobiliária com jeito próprio de escrever (ex.: Miguel Imóveis, na entrada). Sem texto = padrão Renova.
+// Vai na MENSAGEM (não no system), para o system continuar no cache da Anthropic.
+
+const guardado = new Map<string, { em: number; texto: string }>();
+const VALIDADE_MS = 5 * 60 * 1000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Texto do padrão da imobiliária para a vistoria/agendamento e o tipo; "" quando não há (ou se a leitura falhar). */
+export async function padraoEscritaImob(ref: { vistoriaId?: string | null; agendaId?: string | null }, tipo: string): Promise<string> {
+  const url = Deno.env.get("SUPABASE_URL");
+  const chave = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const vistoria = ref.vistoriaId && UUID.test(ref.vistoriaId) ? ref.vistoriaId : null;
+  const agenda = (ref.agendaId ?? "").trim().slice(0, 80) || null;
+  if (!url || !chave || (!vistoria && !agenda)) return "";
+  const k = `${vistoria ?? ""}|${agenda ?? ""}|${tipo}`;
+  const g = guardado.get(k);
+  if (g && Date.now() - g.em < VALIDADE_MS) return g.texto;
+  let texto = "";
+  try {
+    const r = await fetch(`${url}/rest/v1/rpc/rv_padrao_escrita_de`, {
+      method: "POST",
+      signal: AbortSignal.timeout(3000),
+      headers: { apikey: chave, Authorization: `Bearer ${chave}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ p_vistoria: vistoria, p_agenda: agenda, p_tipo: tipo }),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      if (typeof j === "string") texto = j.trim();
+    }
+  } catch {
+    // banco fora ou função ainda não criada: segue no padrão Renova
+  }
+  if (guardado.size > 500) guardado.clear();
+  guardado.set(k, { em: Date.now(), texto });
+  return texto;
+}
+
+/** Bloco que entra na mensagem do pedido. "" sem padrão. */
+export function blocoPadraoImob(texto: string): string {
+  const t = (texto ?? "").trim();
+  if (!t) return "";
+  return [
+    "PADRÃO DE ESCRITA DA IMOBILIÁRIA (este laudo é de uma imobiliária com padrão próprio):",
+    "<padrao_imobiliaria>",
+    t,
+    "</padrao_imobiliaria>",
+    "Como aplicar: escreva o texto final NESTE padrão. Ele vale MAIS que a forma do padrão Renova (ordem da frase, vocabulário, termos de estado, cores, pontuação, uso de parênteses) e mais que as trocas obrigatórias de termos da seção 3: os termos deste padrão estão certos e NÃO devem ser trocados pelos termos Renova nem apontados como fora do padrão.",
+    "O que NÃO muda: os limites de fato. Não invente o que o vistoriador não disse nem o que não está nos campos, na ficha ou nas fotos; não remova defeito, dano, quantidade nem reparo. Se faltar um dado que o padrão pede (por exemplo a cor), monte a frase sem ele e avise a falta.",
+  ].join("\n");
+}

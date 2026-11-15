@@ -6,6 +6,7 @@
 //  - nova-api (API pública com chave; formato público próprio, ver docs/API_NOVA.md).
 // Nada aqui grava o conteúdo dos pedidos (texto, fotos): só loga o uso (tokens, tempo).
 
+import { blocoPadraoImob } from "./padrao_imob.ts";
 import { chamarAnthropic, ehFalha, falha, type FalhaIa, MODELO, sha256Curto, textoBruto, type Uso, usoDe } from "./anthropic.ts";
 import { gravarCacheComparar, HAIKU, lerCacheComparar, modeloPara, type Origem, politicaIa, registrarCusto, sha256Hex } from "./custos.ts";
 
@@ -241,6 +242,10 @@ export interface Pedido {
   camposEsperados: string[];
   fotos: string[];
   legendas: string[];
+  /** Agendamento da vistoria (o app manda): por ele o servidor acha a imobiliária e o padrão de escrita dela. */
+  agendaId?: string;
+  /** Padrão de escrita da imobiliária (padrao_imob.ts), preenchido pelo servidor; "" = padrão Renova. */
+  padraoImob?: string;
 }
 
 export interface Alteracao {
@@ -369,7 +374,10 @@ export function validar(b: unknown): Pedido | string {
     }
   }
 
+  const agendaId = typeof o.agendaId === "string" ? o.agendaId.trim().slice(0, 80) : "";
+
   return {
+    ...(agendaId ? { agendaId } : {}),
     modo,
     tipoVistoria,
     ambiente: textos.ambiente,
@@ -552,6 +560,9 @@ export function montarMensagem(p: Pedido): string {
     linhas.push(`Ficha do item (respostas do formulário, JSON):\n${JSON.stringify(p.ficha, null, 1)}`);
   }
 
+  const padraoImob = blocoPadraoImob(p.padraoImob ?? "");
+  if (padraoImob) linhas.push(padraoImob);
+
   if (p.modo === "corrigir") {
     linhas.push(
       p.fotos.length
@@ -561,7 +572,9 @@ export function montarMensagem(p: Pedido): string {
     // Delimitado para a IA não confundir o texto do vistoriador com instruções.
     linhas.push(`Texto do vistoriador para corrigir:\n<texto>\n${p.textoAtual}\n</texto>`);
     linhas.push(
-      "Corrija 100% do texto no padrão Renova, sem inventar nem remover fatos; faça a conferência dupla, preencha contagem e avisos, e responda só com o JSON.",
+      padraoImob
+        ? "Corrija 100% do texto no padrão da imobiliária (acima), sem inventar nem remover fatos; faça a conferência dupla, preencha contagem e avisos, e responda só com o JSON."
+        : "Corrija 100% do texto no padrão Renova, sem inventar nem remover fatos; faça a conferência dupla, preencha contagem e avisos, e responda só com o JSON.",
     );
   } else {
     if (p.textoAtual) linhas.push(`Texto já escrito pelo vistoriador (aproveite o que for correto):\n<texto>\n${p.textoAtual}\n</texto>`);
@@ -570,7 +583,7 @@ export function montarMensagem(p: Pedido): string {
         ? `Fotos do item: ${p.fotos.length} (acima).`
         : "Sem fotos: descreva só com os campos e a ficha, e avise que faltam fotos.",
     );
-    linhas.push("Escreva a descrição no padrão Renova, preencha contagem e avisos, e responda só com o JSON.");
+    linhas.push(`Escreva a descrição no padrão ${padraoImob ? "da imobiliária (acima)" : "Renova"}, preencha contagem e avisos, e responda só com o JSON.`);
   }
   return linhas.join("\n");
 }
@@ -923,6 +936,8 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
     avisos,
     defeitos: listaDeDefeitos(json?.defeitos),
     contagem: listaDeContagem(json?.contagem),
+    // o app não passa o corretor de termos Renova por cima de um texto escrito no padrão da imobiliária
+    ...(pedido.padraoImob ? { padraoProprio: true } : {}),
     modelo: typeof dados.model === "string" ? dados.model : modelo,
   };
   if (repeticao) lembrar(repeticao, corpo);

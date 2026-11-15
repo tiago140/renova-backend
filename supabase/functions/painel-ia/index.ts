@@ -57,6 +57,7 @@ import {
 } from "../_compartilhado/custos.ts";
 // Mesmo padrão Renova do app (descrever-item): uma fonte só, em _compartilhado.
 import { MOTIVOS, REPAROS_PERMITIDOS, SYSTEM, TERMOS_OFICIAIS } from "../_compartilhado/padrao.ts";
+import { blocoPadraoImob, padraoEscritaImob } from "../_compartilhado/padrao_imob.ts";
 // Marcas: dicionário da vistoria (aparelhos e elétricos exigem marca no texto ou no campo marca).
 import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/marcas.ts";
 // "No mesmo padrão" e validação de estado/funcionamento: no BANCO (rv_ia_gravar, backend/supabase/sql/ia_validar_estado.sql),
@@ -1178,7 +1179,10 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   linhas.push(textoAtual ? `Texto atual do item:\n<texto>\n${textoAtual}\n</texto>` : "Texto atual do item: (vazio)");
   const licoes = licoesDoItem(await licoesAtivas(admin), nomeItem);
   if (licoes.length) linhas.push(textoLicoes(licoes));
-  linhas.push("Revise no padrão Renova e responda só com o JSON.");
+  // Imobiliária com padrão de escrita próprio (padrao_escrita_imob.sql): vale mais que a forma do padrão Renova.
+  const padraoImob = blocoPadraoImob(await padraoEscritaImob({ vistoriaId }, tipo));
+  if (padraoImob) linhas.push(padraoImob);
+  linhas.push(padraoImob ? "Revise no padrão da imobiliária (acima) e responda só com o JSON." : "Revise no padrão Renova e responda só com o JSON.");
 
   const critico = itemCritico(item, textoAtual, comparar);
   const lim = pol.limiares;
@@ -1570,12 +1574,13 @@ async function funilGeral(a: Ambiente, c: Carga): Promise<SaidaFunil> {
   const sv = s.vistoria ?? {};
   if (texto(sv.observacoes)) linhas.push(`## Observações gerais\n${texto(sv.observacoes)}`);
   const licoesGerais = (await licoesAtivas(a.admin)).filter((l) => l.escopo === "geral").slice(0, MAX_LICOES_GERAL);
+  const padraoGeral = blocoPadraoImob(await padraoEscritaImob({ vistoriaId: texto(v.id) }, semAcento(texto(v.tipo))));
   let modelo = modeloGeral;
   const [rTexto, achadosFotos] = await Promise.all([
     ids.size
       ? nivelTexto(a, `Tipo de vistoria: ${NOME_TIPO[semAcento(texto(v.tipo))] ?? texto(v.tipo)}\nLaudo:\n<laudo>\n${
         linhas.join("\n").slice(0, MAX_TEXTO_GERAL)
-      }\n</laudo>\n${licoesGerais.length ? `${textoLicoes(licoesGerais)}\n` : ""}Responda só com o JSON.`, "painel_geral", SYSTEM_GERAL, ESQUEMA_GERAL, "low", TIMEOUT_GERAL_MS)
+      }\n</laudo>\n${licoesGerais.length ? `${textoLicoes(licoesGerais)}\n` : ""}${padraoGeral ? `${padraoGeral}\n` : ""}Responda só com o JSON.`, "painel_geral", SYSTEM_GERAL, ESQUEMA_GERAL, "low", TIMEOUT_GERAL_MS)
       : Promise.resolve(null),
     fotosCriticasGerais(a, v, c.fotos),
   ]);

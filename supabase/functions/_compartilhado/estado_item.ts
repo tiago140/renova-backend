@@ -24,7 +24,7 @@ const ESTADO = new RegExp(
     "com umidade", "com falhas?", "desbotad[oa]s?", "fissurad[oa]s?", "com fissuras?", "com vazamento", "vazando",
     "no mesmo padrao", "do mesmo padrao", "mesmo estado", "funcionando", "nao funciona", "nao funcionam", "nao acende",
     "nao acendem", "inoperante", "sem condicoes de uso", "com avarias?", "avariad[oa]s?", "deteriorad[oa]s?",
-    "com pintura (nova|velha|em bom estado)", "pintura (nova|velha)", "espanad[oa]s?", "com cupim", "cupim",
+    "com pintura (nova|velha|usada|em bom estado)", "pintura (nova|velha|usada)", "espanad[oa]s?", "com cupim", "cupim",
     "correndo sem dificuldade", "sem dificuldade", "abrindo e fechando", "abre e fecha", "emperrad[oa]s?", "travad[oa]s?",
   ].join("|") + ")\\b",
 );
