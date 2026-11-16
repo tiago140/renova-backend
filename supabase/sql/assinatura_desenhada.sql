@@ -30,7 +30,7 @@ create table if not exists public.rv_assinaturas_laudo (
   papel text not null check (papel in ('vistoriador', 'renova')),
   assinatura_id uuid not null references public.rv_assinaturas (id),
   assinado_em timestamptz not null default now(),
-  metodo text,                              -- biometria | senha | toque | liberacao
+  metodo text,                              -- bloqueio (digital/PIN do celular) | toque (celular sem bloqueio) | liberacao (Renova)
   lat double precision,
   lng double precision,
   aparelho text,
@@ -147,7 +147,7 @@ begin
   end if;
   insert into public.rv_assinaturas_laudo as x (vistoria_id, dono, papel, assinatura_id, assinado_em, metodo, lat, lng, aparelho, conteudo_hash)
   values (p_vistoria, me, 'vistoriador', v_ass, v_quando,
-          case when p_metodo in ('biometria', 'senha', 'toque') then p_metodo else 'toque' end,
+          case when p_metodo in ('bloqueio', 'biometria', 'senha', 'toque') then p_metodo else 'toque' end,
           p_lat, p_lng, left(coalesce(p_aparelho, ''), 120), left(coalesce(p_hash, ''), 200))
   on conflict (vistoria_id, dono) do update
      set assinatura_id = excluded.assinatura_id, assinado_em = excluded.assinado_em, metodo = excluded.metodo,
