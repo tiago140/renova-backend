@@ -156,7 +156,9 @@ async function exigirLiberada(vistoriaId: string, master = false): Promise<Json>
   const ler = (campos: string) => admin.from("rv_revisoes").select(campos).eq("vistoria_id", vistoriaId).maybeSingle();
   // `garantia` (garantia_do_laudo.sql) idem: garantia gravada no laudo quando a vistoria não tem agendamento.
   // `assinaturas` (assinaturas_renova.sql) idem: sem a coluna, as duas assinaturas automáticas saem (padrão).
-  let r = await ler(`${CAMPOS},chaves,garantia,assinaturas`);
+  // `ordem_ambientes` (reordenar_ambientes.sql): só para o PDF ser gerado de novo quando a ordem muda (entra no hash).
+  let r = await ler(`${CAMPOS},chaves,garantia,assinaturas,ordem_ambientes`);
+  if (r.error && /ordem_ambientes/.test(r.error.message)) r = await ler(`${CAMPOS},chaves,garantia,assinaturas`);
   if (r.error && /assinaturas/.test(r.error.message)) r = await ler(`${CAMPOS},chaves,garantia`);
   if (r.error && /garantia/.test(r.error.message)) r = await ler(`${CAMPOS},chaves`);
   if (r.error && /chaves/.test(r.error.message)) r = await ler(CAMPOS);
