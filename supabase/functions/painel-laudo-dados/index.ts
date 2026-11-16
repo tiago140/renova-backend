@@ -310,7 +310,7 @@ async function partesDoLaudo(vid: string, papel: Acesso["papel"]): Promise<Json[
 /** Quem fez a vistoria, para o cartão e para a folha de assinaturas (Tiago, 16/11/2026): em equipe, todos (o líder
  *  primeiro), cada um com a hora em que concluiu a parte dele no app; sozinho, o vistoriador e o fim da vistoria.
  *  Só nomes e horários: e-mail não sai daqui. */
-async function vistoriadoresDoLaudo(linha: Json): Promise<Json[]> {
+async function vistoriadoresDoLaudo(linha: Json, rev: Json): Promise<{ quem: Json[]; renova: Json }> {
   const vid = linha.id;
   const fim = linha?.snapshot?.vistoria?.fim ?? null;
   const solo = String(linha.vistoriador_email ?? "").toLowerCase();
@@ -326,15 +326,27 @@ async function vistoriadoresDoLaudo(linha: Json): Promise<Json[]> {
       for (const p of ps ?? []) if (p.concluida && p.atualizado_em) quando.set(String(p.membro_email).toLowerCase(), String(p.atualizado_em));
     }
   } catch { /* tabelas de equipe ausentes: segue com o vistoriador da vistoria */ }
-  if (!emails.length) return [];
+  // Assinatura desenhada (assinatura_desenhada.sql): a de cada vistoriador, feita ao concluir no app; a da Renova é
+  // registrada na liberação. Banco sem a função: segue sem o desenho (vale a hora da conclusão).
+  let ass: Json = {};
+  try {
+    const liberada = ["liberada", "em_contestacao", "encerrada"].includes(String(rev?.situacao ?? "")) ? rev?.liberada_em ?? null : null;
+    const r = await admin.rpc("rv_assinaturas_da_vistoria", { p_vistoria: vid, p_liberada_em: liberada });
+    if (!r.error && r.data && typeof r.data === "object") ass = r.data;
+  } catch { /* segue sem o desenho */ }
+  const renova = ass.renova ? { assinado_em: ass.renova.assinado_em, tracos: ass.renova.tracos } : null;
+  if (!emails.length) return { quem: [], renova };
   const { data: ms } = await admin.from("portal_membros").select("email,nome").in("email", emails);
   const nome = new Map<string, string>((ms ?? []).map((m: Json) => [String(m.email).toLowerCase(), String(m.nome ?? "")]));
   const nomeSnap = String(linha?.snapshot?.vistoria?.vistoriador ?? "");
-  return emails.map((e) => ({
+  const quem = emails.map((e) => ({
     nome: nome.get(e) || (e === solo && nomeSnap && !nomeSnap.includes("@") ? nomeSnap : e.split("@")[0]),
     lider: emails.length > 1 && e === lider,
-    concluiu_em: quando.get(e) ?? (emails.length === 1 ? fim : null),
+    // assinou no app: vale a hora da assinatura e sai o desenho; senão, a hora em que concluiu
+    concluiu_em: ass[e]?.assinado_em ?? quando.get(e) ?? (emails.length === 1 ? fim : null),
+    tracos: ass[e]?.tracos ?? null,
   }));
+  return { quem, renova };
 }
 
 /** Mesma regra do app (miniaturaNoServidor): `{vistoria}/{foto}.mini.jpg`. */
@@ -392,7 +404,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     .filter((e) => typeof e === "string" && e.includes("@")).map((e: string) => e.toLowerCase()))];
   const oid = idOrigem(linha);
   // rodada 2
-  const [ag, lsr, partes, ult, msr, origem, cli, vistoriadores] = await Promise.all([
+  const [ag, lsr, partes, ult, msr, origem, cli, vq] = await Promise.all([
     agenda(linha.agenda_id),
     admin.from("rv_links").select("token,tipo,papel,expira_em,do_laudo,criado_em,prazo_dias")
       .eq("vistoria_id", vid).is("cancelado_em", null).order("criado_em", { ascending: false }),
@@ -401,7 +413,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     emails.length ? admin.from("portal_membros").select("email,nome").in("email", emails) : Promise.resolve({ data: [] }),
     oid ? carregarOrigem(oid) : Promise.resolve(null),
     codigoCliente(linha.agenda_id),
-    vistoriadoresDoLaudo(linha),
+    vistoriadoresDoLaudo(linha, rev),
   ]);
   // No laudo vai o código do cliente (ex.: CA0028); sem ele, o REVIST de antes.
   const codigo = cli ?? rev.codigo_rv ?? ag?.codigo_rv ?? null;
@@ -472,7 +484,8 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   rev.revisor_nome = nomes[String(rev.revisor_email ?? "").toLowerCase()] ?? null;
   return {
     vistoria_id: vid, usuario: { email: acesso.email, papel: acesso.papel }, master: acesso.master === true,
-    linha, revisao: rev, correcoes, fotos, codigo_rv: codigo, imobiliaria, nomes, entrada, agendamento, partes, vistoriadores,
+    linha, revisao: rev, correcoes, fotos, codigo_rv: codigo, imobiliaria, nomes, entrada, agendamento, partes,
+    vistoriadores: vq.quem, assinatura_renova: vq.renova,
     painel_url: painelUrl, links_tokens: linksTokens, links,
     personalizacao, personalizacao_versao: Number(personalizacao?.versao ?? 0),
     ultimo_pdf: ult, urls_fotos: urlsFotos, logo_url: logoUrl, validade_urls_s: validade,
