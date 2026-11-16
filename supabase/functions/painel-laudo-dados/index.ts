@@ -155,7 +155,9 @@ async function exigirLiberada(vistoriaId: string, master = false): Promise<Json>
   // `chaves` (chaves_do_laudo.sql) pode ainda não existir no banco: sem a coluna, o laudo sai como antes.
   const ler = (campos: string) => admin.from("rv_revisoes").select(campos).eq("vistoria_id", vistoriaId).maybeSingle();
   // `garantia` (garantia_do_laudo.sql) idem: garantia gravada no laudo quando a vistoria não tem agendamento.
-  let r = await ler(`${CAMPOS},chaves,garantia`);
+  // `assinaturas` (assinaturas_renova.sql) idem: sem a coluna, as duas assinaturas automáticas saem (padrão).
+  let r = await ler(`${CAMPOS},chaves,garantia,assinaturas`);
+  if (r.error && /assinaturas/.test(r.error.message)) r = await ler(`${CAMPOS},chaves,garantia`);
   if (r.error && /garantia/.test(r.error.message)) r = await ler(`${CAMPOS},chaves`);
   if (r.error && /chaves/.test(r.error.message)) r = await ler(CAMPOS);
   const rev = r.data as unknown as Json | null, error = r.error;
@@ -305,6 +307,36 @@ async function partesDoLaudo(vid: string, papel: Acesso["papel"]): Promise<Json[
   return lista;
 }
 
+/** Quem fez a vistoria, para o cartão e para a folha de assinaturas (Tiago, 16/11/2026): em equipe, todos (o líder
+ *  primeiro), cada um com a hora em que concluiu a parte dele no app; sozinho, o vistoriador e o fim da vistoria.
+ *  Só nomes e horários: e-mail não sai daqui. */
+async function vistoriadoresDoLaudo(linha: Json): Promise<Json[]> {
+  const vid = linha.id;
+  const fim = linha?.snapshot?.vistoria?.fim ?? null;
+  const solo = String(linha.vistoriador_email ?? "").toLowerCase();
+  let emails: string[] = solo ? [solo] : [];
+  let lider = solo;
+  const quando = new Map<string, string>();
+  try {
+    const { data: eq } = await admin.from("rv_equipe_vistoria").select("lider_email,membros,situacao").eq("vistoria_id", vid).maybeSingle();
+    if (eq && eq.situacao === "ativa" && Array.isArray(eq.membros) && eq.membros.length > 1) {
+      lider = String(eq.lider_email ?? "").toLowerCase();
+      emails = [lider, ...eq.membros.map((m: string) => String(m).toLowerCase()).filter((m: string) => m !== lider)];
+      const { data: ps } = await admin.from("app_vistorias_partes").select("membro_email,concluida,atualizado_em").eq("vistoria_id", vid);
+      for (const p of ps ?? []) if (p.concluida && p.atualizado_em) quando.set(String(p.membro_email).toLowerCase(), String(p.atualizado_em));
+    }
+  } catch { /* tabelas de equipe ausentes: segue com o vistoriador da vistoria */ }
+  if (!emails.length) return [];
+  const { data: ms } = await admin.from("portal_membros").select("email,nome").in("email", emails);
+  const nome = new Map<string, string>((ms ?? []).map((m: Json) => [String(m.email).toLowerCase(), String(m.nome ?? "")]));
+  const nomeSnap = String(linha?.snapshot?.vistoria?.vistoriador ?? "");
+  return emails.map((e) => ({
+    nome: nome.get(e) || (e === solo && nomeSnap && !nomeSnap.includes("@") ? nomeSnap : e.split("@")[0]),
+    lider: emails.length > 1 && e === lider,
+    concluiu_em: quando.get(e) ?? (emails.length === 1 ? fim : null),
+  }));
+}
+
 /** Mesma regra do app (miniaturaNoServidor): `{vistoria}/{foto}.mini.jpg`. */
 const mini = (c: string) => c.replace(/\.[^./]*$/, "") + ".mini.jpg";
 
@@ -360,7 +392,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     .filter((e) => typeof e === "string" && e.includes("@")).map((e: string) => e.toLowerCase()))];
   const oid = idOrigem(linha);
   // rodada 2
-  const [ag, lsr, partes, ult, msr, origem, cli] = await Promise.all([
+  const [ag, lsr, partes, ult, msr, origem, cli, vistoriadores] = await Promise.all([
     agenda(linha.agenda_id),
     admin.from("rv_links").select("token,tipo,papel,expira_em,do_laudo,criado_em,prazo_dias")
       .eq("vistoria_id", vid).is("cancelado_em", null).order("criado_em", { ascending: false }),
@@ -369,6 +401,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     emails.length ? admin.from("portal_membros").select("email,nome").in("email", emails) : Promise.resolve({ data: [] }),
     oid ? carregarOrigem(oid) : Promise.resolve(null),
     codigoCliente(linha.agenda_id),
+    vistoriadoresDoLaudo(linha),
   ]);
   // No laudo vai o código do cliente (ex.: CA0028); sem ele, o REVIST de antes.
   const codigo = cli ?? rev.codigo_rv ?? ag?.codigo_rv ?? null;
@@ -439,7 +472,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   rev.revisor_nome = nomes[String(rev.revisor_email ?? "").toLowerCase()] ?? null;
   return {
     vistoria_id: vid, usuario: { email: acesso.email, papel: acesso.papel }, master: acesso.master === true,
-    linha, revisao: rev, correcoes, fotos, codigo_rv: codigo, imobiliaria, nomes, entrada, agendamento, partes,
+    linha, revisao: rev, correcoes, fotos, codigo_rv: codigo, imobiliaria, nomes, entrada, agendamento, partes, vistoriadores,
     painel_url: painelUrl, links_tokens: linksTokens, links,
     personalizacao, personalizacao_versao: Number(personalizacao?.versao ?? 0),
     ultimo_pdf: ult, urls_fotos: urlsFotos, logo_url: logoUrl, validade_urls_s: validade,
