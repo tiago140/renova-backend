@@ -9,7 +9,8 @@
 -- leitura: tudo passa pelas funções abaixo ou pela service role do gerador do laudo).
 -- O desenho: tracos = [[[x,y],...],...] com x e y entre 0 e 1 (y para baixo), numa caixa de proporção 3:1.
 
-create table if not exists public.rv_assinaturas (
+-- (as tabelas chamam "rubricas" porque public.rv_assinaturas já existe: é a assinatura das partes pelo link)
+create table if not exists public.rv_rubricas (
   id uuid primary key default gen_random_uuid(),
   dono text not null,                       -- e-mail do vistoriador (minúsculas) ou 'renova'
   versao int not null,
@@ -21,14 +22,14 @@ create table if not exists public.rv_assinaturas (
   criada_por text,
   unique (dono, versao)
 );
-create unique index if not exists rv_assinaturas_ativa on public.rv_assinaturas (dono) where ativa;
+create unique index if not exists rv_rubricas_ativa on public.rv_rubricas (dono) where ativa;
 
-create table if not exists public.rv_assinaturas_laudo (
+create table if not exists public.rv_rubricas_laudo (
   id uuid primary key default gen_random_uuid(),
   vistoria_id uuid not null,
   dono text not null,
   papel text not null check (papel in ('vistoriador', 'renova')),
-  assinatura_id uuid not null references public.rv_assinaturas (id),
+  assinatura_id uuid not null references public.rv_rubricas (id),
   assinado_em timestamptz not null default now(),
   metodo text,                              -- bloqueio (digital/PIN do celular) | toque (celular sem bloqueio) | liberacao (Renova)
   lat double precision,
@@ -38,11 +39,11 @@ create table if not exists public.rv_assinaturas_laudo (
   registrado_em timestamptz not null default now(),
   unique (vistoria_id, dono)
 );
-create index if not exists rv_assinaturas_laudo_vistoria on public.rv_assinaturas_laudo (vistoria_id);
+create index if not exists rv_rubricas_laudo_vistoria on public.rv_rubricas_laudo (vistoria_id);
 
-alter table public.rv_assinaturas enable row level security;
-alter table public.rv_assinaturas_laudo enable row level security;
-revoke all on public.rv_assinaturas, public.rv_assinaturas_laudo from anon, authenticated;
+alter table public.rv_rubricas enable row level security;
+alter table public.rv_rubricas_laudo enable row level security;
+revoke all on public.rv_rubricas, public.rv_rubricas_laudo from anon, authenticated;
 
 -- Versão do termo em vigor (o app mostra o texto e manda de volta a versão aceita).
 create or replace function public.rv_assinatura_termo_versao()
@@ -76,9 +77,9 @@ begin
   if coalesce(p_termo, '') <> public.rv_assinatura_termo_versao() then
     raise exception 'O termo de uso da assinatura mudou. Atualize o aplicativo e aceite o termo de novo.' using errcode = '22023';
   end if;
-  update public.rv_assinaturas set ativa = false where dono = p_dono and ativa;
-  select coalesce(max(versao), 0) + 1 into v_versao from public.rv_assinaturas where dono = p_dono;
-  insert into public.rv_assinaturas (dono, versao, tracos, termo_versao, aparelho, criada_por)
+  update public.rv_rubricas set ativa = false where dono = p_dono and ativa;
+  select coalesce(max(versao), 0) + 1 into v_versao from public.rv_rubricas where dono = p_dono;
+  insert into public.rv_rubricas (dono, versao, tracos, termo_versao, aparelho, criada_por)
   values (p_dono, v_versao, p_tracos, p_termo, left(coalesce(p_aparelho, ''), 120), public.app_meu_email())
   returning id into v_id;
   return jsonb_build_object('tem', true, 'versao', v_versao, 'criada_em', now(), 'tracos', p_tracos,
@@ -92,7 +93,7 @@ returns jsonb language sql stable security definer set search_path = '' as $$
   select coalesce(
     (select jsonb_build_object('tem', true, 'versao', a.versao, 'criada_em', a.criada_em, 'tracos', a.tracos,
                                'termo_versao', public.rv_assinatura_termo_versao())
-       from public.rv_assinaturas a where a.dono = public.app_meu_email() and a.ativa and public.app_meu_email() <> ''),
+       from public.rv_rubricas a where a.dono = public.app_meu_email() and a.ativa and public.app_meu_email() <> ''),
     jsonb_build_object('tem', false, 'termo_versao', public.rv_assinatura_termo_versao()))
 $$;
 
@@ -121,7 +122,7 @@ returns jsonb language sql stable security definer set search_path = '' as $$
   select coalesce(
     (select jsonb_build_object('tem', true, 'versao', a.versao, 'criada_em', a.criada_em, 'tracos', a.tracos,
                                'por', a.criada_por, 'termo_versao', public.rv_assinatura_termo_versao())
-       from public.rv_assinaturas a where a.dono = 'renova' and a.ativa and public.app_eh_gestor()),
+       from public.rv_rubricas a where a.dono = 'renova' and a.ativa and public.app_eh_gestor()),
     jsonb_build_object('tem', false, 'termo_versao', public.rv_assinatura_termo_versao()))
 $$;
 
@@ -141,11 +142,11 @@ begin
           or exists (select 1 from public.rv_equipe_vistoria e where e.vistoria_id = p_vistoria and e.situacao = 'ativa' and me = any (e.membros))) then
     raise exception 'Esta vistoria não é sua.' using errcode = '42501';
   end if;
-  select a.id into v_ass from public.rv_assinaturas a where a.dono = me and a.ativa;
+  select a.id into v_ass from public.rv_rubricas a where a.dono = me and a.ativa;
   if v_ass is null then
     raise exception 'Cadastre a sua assinatura no aplicativo antes de assinar a vistoria.' using errcode = 'P0001';
   end if;
-  insert into public.rv_assinaturas_laudo as x (vistoria_id, dono, papel, assinatura_id, assinado_em, metodo, lat, lng, aparelho, conteudo_hash)
+  insert into public.rv_rubricas_laudo as x (vistoria_id, dono, papel, assinatura_id, assinado_em, metodo, lat, lng, aparelho, conteudo_hash)
   values (p_vistoria, me, 'vistoriador', v_ass, v_quando,
           case when p_metodo in ('bloqueio', 'biometria', 'senha', 'toque') then p_metodo else 'toque' end,
           p_lat, p_lng, left(coalesce(p_aparelho, ''), 120), left(coalesce(p_hash, ''), 200))
@@ -161,9 +162,9 @@ create or replace function public.rv_assinaturas_painel()
 returns table (email text, nome text, tem boolean, versao int, criada_em timestamptz, laudos_assinados bigint)
 language sql stable security definer set search_path = '' as $$
   select lower(m.email), m.nome, a.id is not null, a.versao, a.criada_em,
-         (select count(*) from public.rv_assinaturas_laudo l where l.dono = lower(m.email))
+         (select count(*) from public.rv_rubricas_laudo l where l.dono = lower(m.email))
     from public.portal_membros m
-    left join public.rv_assinaturas a on a.dono = lower(m.email) and a.ativa
+    left join public.rv_rubricas a on a.dono = lower(m.email) and a.ativa
    where public.app_eh_gestor() and m.ativo and m.papel = 'vistoriador'
    order by m.nome
 $$;
@@ -175,17 +176,17 @@ returns jsonb language plpgsql security definer set search_path = '' as $$
 declare v_ass uuid;
 begin
   if p_liberada_em is not null
-     and not exists (select 1 from public.rv_assinaturas_laudo l where l.vistoria_id = p_vistoria and l.dono = 'renova') then
-    select a.id into v_ass from public.rv_assinaturas a where a.dono = 'renova' and a.ativa;
+     and not exists (select 1 from public.rv_rubricas_laudo l where l.vistoria_id = p_vistoria and l.dono = 'renova') then
+    select a.id into v_ass from public.rv_rubricas a where a.dono = 'renova' and a.ativa;
     if v_ass is not null then
-      insert into public.rv_assinaturas_laudo (vistoria_id, dono, papel, assinatura_id, assinado_em, metodo)
+      insert into public.rv_rubricas_laudo (vistoria_id, dono, papel, assinatura_id, assinado_em, metodo)
       values (p_vistoria, 'renova', 'renova', v_ass, p_liberada_em, 'liberacao')
       on conflict (vistoria_id, dono) do nothing;
     end if;
   end if;
   return coalesce((select jsonb_object_agg(l.dono, jsonb_build_object('assinado_em', l.assinado_em, 'metodo', l.metodo,
                                                                     'tracos', a.tracos, 'versao', a.versao))
-                     from public.rv_assinaturas_laudo l join public.rv_assinaturas a on a.id = l.assinatura_id
+                     from public.rv_rubricas_laudo l join public.rv_rubricas a on a.id = l.assinatura_id
                     where l.vistoria_id = p_vistoria), '{}'::jsonb);
 end $$;
 
