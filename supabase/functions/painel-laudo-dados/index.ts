@@ -208,7 +208,7 @@ function idOrigem(linha: Json): string | null {
 
 async function agenda(agendaId: string | null): Promise<Json> {
   if (!agendaId) return null;
-  return await sel(admin.from("portal_agenda").select("codigo_rv,empresa,imob_id,garantia,m2,locacao_id,cidade").eq("id", agendaId)
+  return await sel(admin.from("portal_agenda").select("codigo_rv,empresa,imob_id,garantia,m2,locacao_id,cidade,imovel_id").eq("id", agendaId)
     .maybeSingle());
 }
 
@@ -220,7 +220,14 @@ async function dadosAgendamento(ag: Json): Promise<Json> {
     const { data: loc } = await admin.from("rv_locacoes").select("garantia").eq("id", ag.locacao_id).maybeSingle();
     garantia = loc?.garantia ?? null;
   }
-  return { garantia, m2: ag?.m2 ?? null, cidade: ag?.cidade ?? null };   // cidade do imóvel: fecho do laudo
+  // Metragem (Tiago, 16/11/2026): vale a do cadastro do imóvel (o que a equipe corrige na ficha do imóvel); sem ela,
+  // a que foi informada no agendamento.
+  let m2 = ag?.m2 ?? null;
+  if (ag?.imovel_id) {
+    const { data: imv } = await admin.from("rv_imoveis").select("m2").eq("id", ag.imovel_id).maybeSingle();
+    if (Number(imv?.m2) > 0) m2 = imv!.m2;
+  }
+  return { garantia, m2, cidade: ag?.cidade ?? null };   // cidade do imóvel: fecho do laudo
 }
 
 async function ultimoPdf(vistoriaId: string): Promise<Json> {
