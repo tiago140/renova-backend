@@ -20,7 +20,9 @@ begin
     novo := jsonb_build_object('tipo', k, 'vistoria_id', p_vistoria, 'ligado', o -> 'ligado',
               'numero', coalesce(o ->> 'numero', ''), 'leitura', coalesce(o ->> 'leitura', ''),
               'nao_possui', coalesce((o ->> 'nao_possui')::int, 0),
-              'painel', jsonb_build_object('por', o ->> 'por', 'em', o ->> 'em'));
+              -- criado: o app não tinha mandado este medidor (dá para excluir pelo painel)
+              'painel', jsonb_build_object('por', o ->> 'por', 'em', o ->> 'em',
+                                           'criado', o -> 'antes' is null or jsonb_typeof(o -> 'antes') = 'null'));
     if coalesce((o ->> 'sem_acesso')::int, 0) = 1 then
       novo := novo || jsonb_build_object('sem_acesso', 1, 'motivo_sem_acesso', coalesce(o ->> 'motivo_sem_acesso', ''));
     end if;
@@ -80,7 +82,19 @@ begin
       from jsonb_array_elements(coalesce(v_snap -> 'medidores', '[]'::jsonb)) with ordinality t(m, n) where m ->> 'tipo' is distinct from p_tipo;
     if v_antes is not null and jsonb_typeof(v_antes) = 'object' then v_lista := v_lista || jsonb_build_array(v_antes); end if;
     update public.rv_revisoes set medidores = nullif(v_med, '{}'::jsonb) where vistoria_id = p_vistoria;
-    update public.app_vistorias set snapshot = jsonb_set(v_snap, '{medidores}', v_lista), atualizado_em = now() where id = p_vistoria;
+    v_snap := jsonb_set(v_snap, '{medidores}', v_lista);
+    if v_antes is null or jsonb_typeof(v_antes) <> 'object' then
+      -- medidor criado no painel e excluído: as fotos incluídas nele pelo painel saem junto
+      update public.app_fotos x set confirmada = false
+       where x.origem = 'painel' and x.id in (select a.foto_id from public.rv_midias_ajustes a
+              where a.vistoria_id = p_vistoria and a.acao = 'adicionar' and a.desfeito_em is null
+                and a.item_id = 'medidor:' || p_vistoria::text || ':' || p_tipo);
+      update public.rv_midias_ajustes a set desfeito_em = now(), desfeito_por = me
+       where a.vistoria_id = p_vistoria and a.acao = 'adicionar' and a.desfeito_em is null
+         and a.item_id = 'medidor:' || p_vistoria::text || ':' || p_tipo;
+      v_snap := public.rv_midias_aplicar(p_vistoria, v_snap);
+    end if;
+    update public.app_vistorias set snapshot = v_snap, atualizado_em = now() where id = p_vistoria;
     return jsonb_build_object('ok', true, 'mudou', true);
   end if;
 
