@@ -59,7 +59,7 @@ begin
       into v_vig_id, v_vig_origem, v_vig_situacao, v_vig_texto
       from public.rv_correcoes c
      where c.vistoria_id = p_vistoria and c.item_id = v_item and c.situacao in ('aplicada', 'aceita')
-     order by c.em desc
+     order by c.em desc, c.ctid desc  -- empate de horário: a gravada por último, como a tela mostra
      limit 1;
     v_atual := coalesce(v_vig_texto, v_original);
 
