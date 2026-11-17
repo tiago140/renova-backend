@@ -132,7 +132,12 @@ begin
   else -- adicionar
     if f is not null then raise exception 'Esta foto já está na vistoria.' using errcode = '22023'; end if;
     if p_midia not in ('foto', 'video') then raise exception 'Envie foto ou vídeo.' using errcode = '22023'; end if;
-    if p_item is null or not exists (select 1 from jsonb_array_elements(snap -> 'itens') i where i ->> 'id' = p_item) then
+    -- item da vistoria ou medidor registrado no app (`medidor:{vistoria}:{tipo}`, o mesmo id das fotos do app)
+    if p_item is null or not (
+         exists (select 1 from jsonb_array_elements(snap -> 'itens') i where i ->> 'id' = p_item)
+         or exists (select 1 from jsonb_array_elements(case when jsonb_typeof(snap -> 'medidores') = 'array' then snap -> 'medidores' else '[]'::jsonb end) m
+                     where p_item = 'medidor:' || p_vistoria::text || ':' || (m ->> 'tipo')
+                       and coalesce(m ->> 'nao_possui', '0') not in ('1', 'true'))) then
       raise exception 'Item não encontrado nesta vistoria.' using errcode = 'P0002';
     end if;
     if p_caminho is distinct from (p_vistoria::text || '/painel/' || p_foto::text || case when p_midia = 'video' then '.mp4' else '.jpg' end) then
