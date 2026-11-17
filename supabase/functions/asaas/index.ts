@@ -23,6 +23,7 @@ async function asaas(c: any, metodo: string, caminho: string, corpo?: unknown) {
   return j;
 }
 const dia = (d: Date) => d.toISOString().slice(0, 10);
+const NF_SEM_BOLETO_DESDE = '2026-11-17T12:00:00Z'; // nota sem boleto automática só para o que for aprovado daqui em diante
 
 async function clienteAsaas(c: any, im: any) {
   if (im.asaas_cliente) return im.asaas_cliente;
@@ -87,31 +88,38 @@ async function cobrarLote(c: any, mes: string, imobId: string, totalCliente?: nu
   return { cobranca: cob };
 }
 
-async function falhaNota(mes: string, imobId: string, nome: string, e: unknown) {
+async function falhaNota(mes: string, imobId: string, nome: string, e: unknown, semBoleto = false) {
   const erro = String((e as any)?.message || e).replace(/^Asaas: /, '').slice(0, 300); const agora = new Date().toISOString();
-  await db.from('portal_lotes').update({ nota_fiscal: { status: 'ERRO', erro, em: agora, historico: [{ em: agora, ev: 'INVOICE_ERROR' }] } }).eq('mes', mes).eq('imob_id', imobId);
+  await db.from('portal_lotes').update({ nota_fiscal: { status: 'ERRO', erro, em: agora, ...(semBoleto ? { sem_boleto: true } : {}), historico: [{ em: agora, ev: 'INVOICE_ERROR' }] } }).eq('mes', mes).eq('imob_id', imobId);
   await log('erro nota fiscal ' + imobId, { mes, erro }, false);
   await db.rpc('portal_notificar', { p_para: 'equipe', p_titulo: `Nota fiscal não saiu · ${nome || imobId} · ${mesTxt(mes)}`, p_texto: erro, p_tab: 'cobrancas', p_ref: mes + '|' + imobId });
   if (/endere|CEP/i.test(erro)) await db.rpc('portal_notificar', { p_para: 'imob:' + imobId, p_titulo: 'Complete o endereço para a nota fiscal', p_texto: `Para emitirmos a nota de ${mesTxt(mes)}, informe o endereço (CEP, rua e número) no Financeiro do portal. A nota sai sozinha logo depois.`, p_tab: 'financeiro', p_ref: mes });
 }
 
-// nota fiscal (NFS-e) pelo Asaas, ligada à cobrança
-async function emitirNota(c: any, mes: string, imobId: string, cob: any) {
-  const { data: l } = await db.from('portal_lotes').select('nota_fiscal').eq('mes', mes).eq('imob_id', imobId).maybeSingle();
+// nota fiscal (NFS-e) pelo Asaas: ligada à cobrança ou, sem boleto (crédito antecipado, Pix direto), avulsa para o cliente
+async function emitirNota(c: any, mes: string, imobId: string, cob: any, valorSemBoleto?: number) {
+  const { data: l } = await db.from('portal_lotes').select('nota_fiscal,total,desconto_portal,pix').eq('mes', mes).eq('imob_id', imobId).maybeSingle();
   if (l?.nota_fiscal?.id && !['ERROR', 'CANCELED', 'ERRO'].includes(l.nota_fiscal.status)) return l.nota_fiscal;
   const hist0 = l?.nota_fiscal?.historico || [];
   if (!c.nf_servico_nome || (!c.nf_servico_id && !c.nf_servico_codigo)) throw new Error('Configure o serviço da nota fiscal em Configurações → Cobrança pelo Asaas.');
-  const { data: im } = await db.from('portal_imobiliarias').select('nome,asaas_cliente,cep,endereco,numero,complemento,bairro').eq('id', imobId).maybeSingle();
+  const { data: im } = await db.from('portal_imobiliarias').select('id,nome,cnpj,email_fin,asaas_cliente,cep,endereco,numero,complemento,bairro').eq('id', imobId).maybeSingle();
   if (!im?.cep || !im?.endereco || !im?.numero) throw new Error('Falta o endereço da imobiliária (CEP, rua e número) para emitir a nota fiscal.');
+  const semBoleto = !cob?.id; let valor = Number(cob?.valor);
+  if (semBoleto) {
+    if (!im.cnpj) throw new Error(`Cadastre o CNPJ de ${im.nome || imobId} para emitir a nota fiscal.`);
+    valor = Math.round(Number(valorSemBoleto ?? l?.pix?.valor ?? (Number(l?.total) - Number(l?.desconto_portal || 0))) * 100) / 100;
+    if (!(valor > 0)) throw new Error('Fechamento sem valor para a nota fiscal.');
+    im.asaas_cliente = await clienteAsaas(c, im);
+  }
   if (im.asaas_cliente) await asaas(c, 'POST', '/customers/' + im.asaas_cliente, { postalCode: soDig(im.cep), address: im.endereco, addressNumber: im.numero, complement: im.complemento || undefined, province: im.bairro || undefined });
   const hoje = dia(new Date());
-  const corpo: any = { payment: cob.id, serviceDescription: String(c.nf_descricao || 'Vistorias imobiliárias · {mes}').replace('{mes}', mesTxt(mes)), observations: c.nf_obs || '',
-    value: Number(cob.valor), deductions: 0, effectiveDate: hoje, municipalServiceName: c.nf_servico_nome, externalReference: mes + '|' + imobId,
+  const corpo: any = { ...(semBoleto ? { customer: im.asaas_cliente } : { payment: cob.id }), serviceDescription: String(c.nf_descricao || 'Vistorias imobiliárias · {mes}').replace('{mes}', mesTxt(mes)), observations: c.nf_obs || '',
+    value: valor, deductions: 0, effectiveDate: hoje, municipalServiceName: c.nf_servico_nome, externalReference: mes + '|' + imobId,
     taxes: { retainIss: !!c.nf_retem_iss, iss: Number(c.nf_iss || 0), cofins: Number(c.nf_cofins || 0), csll: Number(c.nf_csll || 0), inss: Number(c.nf_inss || 0), ir: Number(c.nf_ir || 0), pis: Number(c.nf_pis || 0) } };
   if (c.nf_servico_id) corpo.municipalServiceId = c.nf_servico_id; else { corpo.municipalServiceId = null; corpo.municipalServiceCode = c.nf_servico_codigo; }
   const n = await asaas(c, 'POST', '/invoices', corpo);
   let st = n.status; try { const a = await asaas(c, 'POST', '/invoices/' + n.id + '/authorize'); st = a.status || st; } catch { /* fica agendada para hoje */ }
-  const nf = { id: n.id, status: st, criado_em: new Date().toISOString(), pdf: n.pdfUrl || null, numero: n.number || null, historico: [...hist0, { em: new Date().toISOString(), ev: 'NOTA_PEDIDA' }].slice(-30) };
+  const nf = { id: n.id, status: st, criado_em: new Date().toISOString(), pdf: n.pdfUrl || null, numero: n.number || null, ...(semBoleto ? { sem_boleto: true, valor } : {}), historico: [...hist0, { em: new Date().toISOString(), ev: 'NOTA_PEDIDA' }].slice(-30) };
   await db.from('portal_lotes').update({ nota_fiscal: nf }).eq('mes', mes).eq('imob_id', imobId);
   await log('nota fiscal pedida ' + imobId, { mes, nota: nf }, true);
   return nf;
@@ -189,13 +197,15 @@ async function notaAvulsa(c: any, av: any, cl: any, cob: any) {
   if (av.nota_fiscal?.id && !['ERROR', 'CANCELED', 'ERRO'].includes(av.nota_fiscal.status)) return av.nota_fiscal;
   if (!c.nf_servico_nome || (!c.nf_servico_id && !c.nf_servico_codigo)) throw new Error('Configure o serviço da nota fiscal em Configurações → Cobrança pelo Asaas.');
   if (!cl.cep || !cl.endereco || !cl.numero) throw new Error('Falta o endereço do cliente (CEP, rua e número) para emitir a nota fiscal.');
-  const corpo: any = { payment: cob.id, serviceDescription: resumoAvulsa(av).slice(0, 1000), observations: c.nf_obs || '', value: Number(cob.valor), deductions: 0, effectiveDate: dia(new Date()),
+  const semBoleto = !cob?.id; const valor = semBoleto ? Math.round(Number(av.valor) * 100) / 100 : Number(cob.valor);
+  if (semBoleto && !(valor > 0)) throw new Error('Avulsa sem valor para a nota fiscal.');
+  const corpo: any = { ...(semBoleto ? { customer: await clienteAvulso(c, cl) } : { payment: cob.id }), serviceDescription: resumoAvulsa(av).slice(0, 1000), observations: c.nf_obs || '', value: valor, deductions: 0, effectiveDate: dia(new Date()),
     municipalServiceName: c.nf_servico_nome, externalReference: 'avulsa|' + av.id,
     taxes: { retainIss: !!c.nf_retem_iss, iss: Number(c.nf_iss || 0), cofins: Number(c.nf_cofins || 0), csll: Number(c.nf_csll || 0), inss: Number(c.nf_inss || 0), ir: Number(c.nf_ir || 0), pis: Number(c.nf_pis || 0) } };
   if (c.nf_servico_id) corpo.municipalServiceId = c.nf_servico_id; else { corpo.municipalServiceId = null; corpo.municipalServiceCode = c.nf_servico_codigo; }
   const n = await asaas(c, 'POST', '/invoices', corpo);
   let st = n.status; try { const a = await asaas(c, 'POST', '/invoices/' + n.id + '/authorize'); st = a.status || st; } catch { /* fica agendada para hoje */ }
-  const nf = { id: n.id, status: st, criado_em: new Date().toISOString(), pdf: n.pdfUrl || null, numero: n.number || null, historico: [...(av.nota_fiscal?.historico || []), { em: new Date().toISOString(), ev: 'NOTA_PEDIDA' }].slice(-30) };
+  const nf = { id: n.id, status: st, criado_em: new Date().toISOString(), pdf: n.pdfUrl || null, numero: n.number || null, ...(semBoleto ? { sem_boleto: true, valor } : {}), historico: [...(av.nota_fiscal?.historico || []), { em: new Date().toISOString(), ev: 'NOTA_PEDIDA' }].slice(-30) };
   await db.from('portal_avulsas').update({ nota_fiscal: nf, atualizado: new Date().toISOString() }).eq('id', av.id);
   return nf;
 }
@@ -337,6 +347,20 @@ Deno.serve(async (req) => {
           }
         }
       }
+      // nota sem boleto: a imobiliária pediu nota ao aprovar e o fechamento não tem boleto (crédito antecipado ou Pix direto).
+      // Crédito: sai ao aprovar. Pix direto: segue "quando emitir" das Configurações (na criação ou depois de recebido).
+      // Só fechamentos aprovados a partir de NF_SEM_BOLETO_DESDE: nada de nota retroativa.
+      if (c.nf_ativo) {
+        const { data: ns } = await db.from('portal_lotes').select('mes,imob_id,nota_fiscal,recebido,pago_credito,pix,aprovado_em').eq('quer_nota', true).eq('aprovado', true).is('cobranca', null).gte('aprovado_em', NF_SEM_BOLETO_DESDE).limit(200);
+        const cand = (ns || []).filter((l: any) => (l.pago_credito || (l.pix && (c.nf_quando === 'criacao' || l.recebido))) && (!l.nota_fiscal || (l.nota_fiscal.status === 'ERRO' && l.nota_fiscal.sem_boleto)));
+        if (cand.length) {
+          const { data: ims } = await db.from('portal_imobiliarias').select('id,nome,cep,endereco_em').in('id', [...new Set(cand.map((l: any) => l.imob_id))]);
+          const mi = new Map((ims || []).map((i: any) => [i.id, i]));
+          for (const l of cand.filter((l: any) => { const i: any = mi.get(l.imob_id); return !l.nota_fiscal || (i?.endereco_em && new Date(i.endereco_em).getTime() > new Date(l.nota_fiscal.em || 0).getTime()); }).slice(0, 1)) {
+            try { await emitirNota(c, l.mes, l.imob_id, null); feitos.push('nota sem boleto ' + l.imob_id + ' ' + l.mes); } catch (e) { await falhaNota(l.mes, l.imob_id, (mi.get(l.imob_id) as any)?.nome, e, true); }
+          }
+        }
+      }
       if (!c.conc_em || Date.now() - new Date(c.conc_em).getTime() > 60 * 60e3) { try { const r = await conciliar(c); if (r.baixas.length) feitos.push('conciliação ' + r.baixas.length); } catch (e) { await db.from('portal_cobranca_cfg').update({ conc_em: new Date().toISOString() }).eq('id', 1); await log('erro conciliação', { erro: String((e as any).message || e) }, false); } }
       return res({ ok: true, feitos });
     }
@@ -389,8 +413,10 @@ Deno.serve(async (req) => {
     }
     if (b.acao === 'avulsa_cobrar') { const { data: eu } = await user.auth.getUser(); const r = await cobrarAvulsa(c, Number(b.id), eu?.user?.email || 'equipe'); return res({ ok: true, ...r }); }
     if (b.acao === 'avulsa_nota') {
-      const { av, cl } = await lerAvulsa(Number(b.id)); if (!av.cobranca?.id) throw new Error('Gere a cobrança antes de emitir a nota.');
-      try { const nf = await notaAvulsa(c, av, cl, av.cobranca); return res({ ok: true, nota_fiscal: nf }); }
+      // sem cobrança: nota avulsa para o cliente (a equipe pede; não gera boleto)
+      const { av, cl } = await lerAvulsa(Number(b.id)); if (!c.nf_ativo) throw new Error('Nota fiscal desligada em Configurações.');
+      const cobAv = av.cobranca?.id && !['DELETED', 'REFUNDED'].includes(av.cobranca.status) ? av.cobranca : null;
+      try { const nf = await notaAvulsa(c, av, cl, cobAv); if (!cobAv && !av.quer_nota) await db.from('portal_avulsas').update({ quer_nota: true }).eq('id', av.id); return res({ ok: true, nota_fiscal: nf }); }
       catch (e) { const erro = String((e as any)?.message || e).replace(/^Asaas: /, '').slice(0, 300); await db.from('portal_avulsas').update({ nota_fiscal: { status: 'ERRO', erro, em: new Date().toISOString() } }).eq('id', av.id); throw e; }
     }
     if (b.acao === 'avulsa_cancelar') {
@@ -459,9 +485,18 @@ Deno.serve(async (req) => {
         abertas: abertas.map(cobr), vencidas: vencidas.map(cobr), recebidas: recebidas.map(cobr), em: new Date().toISOString() });
     }
     if (b.acao === 'nota') {
-      const { data: lote } = await db.from('portal_lotes').select('cobranca').eq('mes', b.mes).eq('imob_id', b.imob).maybeSingle();
-      if (!lote?.cobranca?.id) throw new Error('Gere a cobrança antes de emitir a nota.');
-      const nf = await emitirNota(c, b.mes, b.imob, lote.cobranca); return res({ ok: true, nota_fiscal: nf });
+      const { data: lote } = await db.from('portal_lotes').select('cobranca,aprovado,recebido,quer_nota').eq('mes', b.mes).eq('imob_id', b.imob).maybeSingle();
+      if (!lote) throw new Error('Fechamento não encontrado');
+      if (!c.nf_ativo) throw new Error('Nota fiscal desligada em Configurações.');
+      const cobL = lote.cobranca?.id && !['DELETED', 'REFUNDED', 'CANCELADA'].includes(lote.cobranca.status) ? lote.cobranca : null;
+      if (!cobL) { // sem boleto: só com o fechamento aprovado ou recebido, e pedida pela equipe
+        if (!lote.aprovado && !lote.recebido) throw new Error('Aprove o fechamento antes de emitir a nota fiscal.');
+        const total = Number(b.total); const nf = await emitirNota(c, b.mes, b.imob, null, total > 0 ? total : undefined);
+        if (!lote.quer_nota) await db.from('portal_lotes').update({ quer_nota: true }).eq('mes', b.mes).eq('imob_id', b.imob);
+        await log('nota fiscal sem boleto pedida ' + b.imob, { mes: b.mes, nota: nf.id, valor: nf.valor }, true);
+        return res({ ok: true, nota_fiscal: nf });
+      }
+      const nf = await emitirNota(c, b.mes, b.imob, cobL); return res({ ok: true, nota_fiscal: nf });
     }
     if (b.acao === 'testar') {
       let nome = ''; try { const j = await asaas(c, 'GET', '/myAccount/commercialInfo'); nome = j?.companyName || j?.name || j?.email || ''; } catch { /* segue para o saldo */ }
