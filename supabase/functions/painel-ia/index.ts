@@ -1285,7 +1285,12 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     ? "reaproveitado_app"
     : [rt?.modelo ?? modeloTexto, funil.nivel2 ? `n2×${funil.nivel2}` : "", funil.nivel3 ? `n3×${funil.nivel3}` : "", a.lote ? "lote" : ""]
       .filter(Boolean).join(" ");
-  const textoIa = typeof r.texto === "string" ? r.texto.trim() : "";
+  let textoIa = typeof r.texto === "string" ? r.texto.trim() : "";
+  // Padrão que só usa "pintura nova/usada" (Miguel Imóveis): a IA não promove pintura a "nova". Sem o vistoriador ter
+  // escrito que é nova, sai "pintura usada" (Tiago, 17/11/2026).
+  if (textoIa && /pintura usada/i.test(padraoImob) && /\bpinturas? novas?\b/i.test(textoIa) && !/\bnov[ao]s?\b/i.test(textoAtual)) {
+    textoIa = textoIa.replace(/\b(pinturas?) nova(s?)\b/gi, (_m: string, p1: string, p2: string) => `${p1} usada${p2}`);
+  }
   return {
     modeloInicial: modeloTexto,
     resultado: {
