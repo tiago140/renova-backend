@@ -88,6 +88,7 @@ declare
   obj record;
   n_vis integer;
   n_vid integer;
+  v_telhado boolean := false;
   entrada jsonb;
 begin
   if me = '' or not coalesce(public.rv_eh_master(), false) then
@@ -140,6 +141,9 @@ begin
                        and coalesce(m ->> 'nao_possui', '0') not in ('1', 'true'))) then
       raise exception 'Item não encontrado nesta vistoria.' using errcode = 'P0002';
     end if;
+    v_telhado := exists (select 1 from jsonb_array_elements(snap -> 'itens') i
+                           join jsonb_array_elements(snap -> 'ambientes') a on a ->> 'id' = i ->> 'ambiente_id'
+                          where i ->> 'id' = p_item and a ->> 'tipo' = 'telhado');
     if p_caminho is distinct from (p_vistoria::text || '/painel/' || p_foto::text || case when p_midia = 'video' then '.mp4' else '.jpg' end) then
       raise exception 'Caminho do arquivo inválido.' using errcode = '22023';
     end if;
@@ -153,17 +157,21 @@ begin
       if obj.tipo <> 'video/mp4' or obj.tam > 60 * 1024 * 1024 then
         raise exception 'Vídeo inválido: MP4 de até 60 MB.' using errcode = '22023';
       end if;
-      if p_duracao_ms is null or p_duracao_ms <= 0 or p_duracao_ms > 15500 then
-        raise exception 'Vídeo de no máximo 15 segundos (igual ao app).' using errcode = '22023';
+      -- item de ambiente "Vistoria de telhado" (drone, ambientes_painel.sql): vídeo de até 2 minutos
+      if p_duracao_ms is null or p_duracao_ms <= 0 or p_duracao_ms > case when v_telhado then 120500 else 15500 end then
+        raise exception '%', case when v_telhado then 'Vídeo de no máximo 2 minutos.' else 'Vídeo de no máximo 15 segundos (igual ao app).' end using errcode = '22023';
       end if;
     end if;
     select count(*), count(*) filter (where e ->> 'midia' = 'video') into n_vis, n_vid
       from jsonb_array_elements(snap -> 'fotos') e
      where e ->> 'item_id' = p_item and coalesce(e ->> 'oculta', '0') not in ('1', 'true');
-    if p_midia = 'video' and n_vid >= 3 then
+    if p_midia = 'video' and not v_telhado and n_vid >= 3 then
       raise exception 'Limite de 3 vídeos por item (igual ao app). Remova um para incluir outro.' using errcode = '22023';
     end if;
-    if n_vis >= 60 then raise exception 'Limite de 60 fotos e vídeos por item.' using errcode = '22023'; end if;
+    if p_midia = 'video' and v_telhado and n_vid >= 10 then
+      raise exception 'Limite de 10 vídeos na vistoria de telhado.' using errcode = '22023';
+    end if;
+    if n_vis >= case when v_telhado then 200 else 60 end then raise exception 'Limite de % fotos e vídeos por item.', case when v_telhado then 200 else 60 end using errcode = '22023'; end if;
     entrada := jsonb_strip_nulls(jsonb_build_object(
       'id', p_foto, 'vistoria_id', p_vistoria, 'item_id', p_item, 'midia', p_midia, 'oculta', 0,
       'storage_path', p_caminho, 'bytes', obj.tam, 'sha256', p_sha256, 'duracao_ms', p_duracao_ms,
