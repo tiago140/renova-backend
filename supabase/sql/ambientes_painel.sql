@@ -14,7 +14,7 @@ returns jsonb language plpgsql immutable set search_path = '' as $$
 declare
   ambs jsonb := case when jsonb_typeof(p_snapshot -> 'ambientes') = 'array' then p_snapshot -> 'ambientes' else '[]'::jsonb end;
   itens jsonb := case when jsonb_typeof(p_snapshot -> 'itens') = 'array' then p_snapshot -> 'itens' else '[]'::jsonb end;
-  antigos jsonb; base numeric; a jsonb; i jsonb; k int := 0; n int;
+  antigos jsonb; base numeric; a jsonb; i jsonb; k int := 0; n int; v_extra boolean;
 begin
   if p_snapshot is null then return p_snapshot; end if;
   -- a ordem que o ambiente do painel já tinha no snapshot (reordenado pela equipe) é mantida
@@ -29,13 +29,21 @@ begin
   end if;
   select coalesce(max(nullif(x ->> 'ordem', '')::numeric), -1) into base from jsonb_array_elements(ambs) x;
   for a in select x from jsonb_array_elements(p_lista) x loop
-    k := k + 1;
-    ambs := ambs || jsonb_build_array(jsonb_build_object(
-      'id', a ->> 'id', 'nome', a ->> 'nome', 'vistoria_id', p_vistoria,
-      'ordem', coalesce(antigos -> (a ->> 'id'), to_jsonb(base + k)),
-      'observacao', '', 'complemento', '', 'faxina', null, 'faxina_texto', '',
-      'origem', 'painel', 'tipo', coalesce(a ->> 'tipo', 'comum')));
-    n := 0;
+    -- 'extra': itens a mais num ambiente que veio do app (o ambiente continua sendo o do app)
+    v_extra := a ->> 'tipo' = 'extra';
+    if v_extra then
+      continue when not exists (select 1 from jsonb_array_elements(ambs) x where x ->> 'id' = a ->> 'id');
+      select coalesce(max(nullif(x ->> 'ordem', '')::numeric), -1) + 1 into n
+        from jsonb_array_elements(itens) x where x ->> 'ambiente_id' = a ->> 'id';
+    else
+      k := k + 1;
+      ambs := ambs || jsonb_build_array(jsonb_build_object(
+        'id', a ->> 'id', 'nome', a ->> 'nome', 'vistoria_id', p_vistoria,
+        'ordem', coalesce(antigos -> (a ->> 'id'), to_jsonb(base + k)),
+        'observacao', '', 'complemento', '', 'faxina', null, 'faxina_texto', '',
+        'origem', 'painel', 'tipo', coalesce(a ->> 'tipo', 'comum')));
+      n := 0;
+    end if;
     for i in select x from jsonb_array_elements(case when jsonb_typeof(a -> 'itens') = 'array' then a -> 'itens' else '[]'::jsonb end) x loop
       itens := itens || jsonb_build_array(jsonb_build_object(
         'id', i ->> 'id', 'ambiente_id', a ->> 'id', 'nome', i ->> 'nome', 'descricao', coalesce(i ->> 'descricao', ''),
@@ -68,6 +76,7 @@ create trigger rv_ambientes_painel_reaplicar
   for each row execute function public.rv_ambientes_painel_reaplicar_tg();
 
 -- Cria ou altera um ambiente do painel. p_ambiente = {id?, nome, tipo ('comum' | 'telhado'), itens: [{id?, nome, descricao}]}.
+-- tipo 'extra' = itens a mais num ambiente que veio do app: id = o id desse ambiente; sem itens, os extras saem.
 create or replace function public.rv_ambiente_painel_salvar(p_vistoria uuid, p_ambiente jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
@@ -81,15 +90,20 @@ begin
     raise exception 'Este laudo já foi assinado. Para incluir ou mudar ambiente, reabra a revisão da vistoria.' using errcode = 'P0001';
   end if;
   v_nome := left(btrim(coalesce(p_ambiente ->> 'nome', '')), 80);
-  v_tipo := case when p_ambiente ->> 'tipo' = 'telhado' then 'telhado' else 'comum' end;
-  if char_length(v_nome) < 2 then raise exception 'Dê um nome ao ambiente.' using errcode = 'P0001'; end if;
+  v_tipo := case p_ambiente ->> 'tipo' when 'telhado' then 'telhado' when 'extra' then 'extra' else 'comum' end;
+  if v_tipo <> 'extra' and char_length(v_nome) < 2 then raise exception 'Dê um nome ao ambiente.' using errcode = 'P0001'; end if;
   if public.app_sem_acento(lower(v_nome)) ~ '^chaves?$' then raise exception '"Chaves" não é ambiente: use o quadro de chaves.' using errcode = 'P0001'; end if;
   select x.snapshot into v_snap from public.app_vistorias x where x.id = p_vistoria for update;
   if v_snap is null then raise exception 'Vistoria não encontrada.' using errcode = 'P0002'; end if;
   select coalesce(r.ambientes_painel, '[]'::jsonb) into v_lista from public.rv_revisoes r where r.vistoria_id = p_vistoria for update;
   if not found then raise exception 'Esta vistoria ainda não tem revisão.' using errcode = 'P0001'; end if;
   v_id := coalesce(nullif(p_ambiente ->> 'id', ''), 'painel-' || gen_random_uuid()::text);
-  if nullif(p_ambiente ->> 'id', '') is not null and not exists (select 1 from jsonb_array_elements(v_lista) x where x ->> 'id' = v_id) then
+  if v_tipo = 'extra' then
+    if not exists (select 1 from jsonb_array_elements(coalesce(v_snap -> 'ambientes', '[]'::jsonb)) x
+                    where x ->> 'id' = v_id and x ->> 'origem' is distinct from 'painel') then
+      raise exception 'Ambiente não encontrado nesta vistoria.' using errcode = 'P0002';
+    end if;
+  elsif nullif(p_ambiente ->> 'id', '') is not null and not exists (select 1 from jsonb_array_elements(v_lista) x where x ->> 'id' = v_id and x ->> 'tipo' is distinct from 'extra') then
     raise exception 'Ambiente não encontrado (só dá para alterar ambiente criado pelo painel).' using errcode = 'P0002';
   end if;
   for i in select x from jsonb_array_elements(case when jsonb_typeof(p_ambiente -> 'itens') = 'array' then p_ambiente -> 'itens' else '[]'::jsonb end) x loop
@@ -99,18 +113,21 @@ begin
       'id', coalesce(nullif(i ->> 'id', ''), 'painel-' || gen_random_uuid()::text),
       'nome', v_in, 'descricao', left(btrim(coalesce(i ->> 'descricao', '')), 6000)));
   end loop;
-  if jsonb_array_length(v_itens) = 0 then raise exception 'Inclua pelo menos um item no ambiente.' using errcode = 'P0001'; end if;
+  if jsonb_array_length(v_itens) = 0 and v_tipo <> 'extra' then raise exception 'Inclua pelo menos um item no ambiente.' using errcode = 'P0001'; end if;
   if jsonb_array_length(v_itens) > 60 then raise exception 'No máximo 60 itens por ambiente.' using errcode = 'P0001'; end if;
   v_novo := jsonb_build_object('id', v_id, 'nome', v_nome, 'tipo', v_tipo, 'itens', v_itens, 'por', me,
                                'em', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
-  if exists (select 1 from jsonb_array_elements(v_lista) x where x ->> 'id' = v_id) then
+  if v_tipo = 'extra' and jsonb_array_length(v_itens) = 0 then
+    select coalesce(jsonb_agg(x order by o), '[]'::jsonb) into v_lista
+      from jsonb_array_elements(v_lista) with ordinality t(x, o) where x ->> 'id' <> v_id;
+  elsif exists (select 1 from jsonb_array_elements(v_lista) x where x ->> 'id' = v_id) then
     select jsonb_agg(case when x ->> 'id' = v_id then v_novo else x end order by o) into v_lista
       from jsonb_array_elements(v_lista) with ordinality t(x, o);
   else
     if jsonb_array_length(v_lista) >= 40 then raise exception 'No máximo 40 ambientes incluídos pelo painel.' using errcode = 'P0001'; end if;
     v_lista := v_lista || jsonb_build_array(v_novo);
   end if;
-  update public.rv_revisoes set ambientes_painel = v_lista where vistoria_id = p_vistoria;
+  update public.rv_revisoes set ambientes_painel = nullif(v_lista, '[]'::jsonb) where vistoria_id = p_vistoria;
   -- item tirado do ambiente: as fotos incluídas nele pelo painel saem junto
   update public.app_fotos x set confirmada = false
    where x.origem = 'painel' and x.id in (select a.foto_id from public.rv_midias_ajustes a
@@ -142,7 +159,7 @@ begin
   select x.snapshot into v_snap from public.app_vistorias x where x.id = p_vistoria for update;
   if v_snap is null then raise exception 'Vistoria não encontrada.' using errcode = 'P0002'; end if;
   select coalesce(r.ambientes_painel, '[]'::jsonb) into v_lista from public.rv_revisoes r where r.vistoria_id = p_vistoria for update;
-  if not exists (select 1 from jsonb_array_elements(v_lista) x where x ->> 'id' = p_id) then
+  if not exists (select 1 from jsonb_array_elements(v_lista) x where x ->> 'id' = p_id and x ->> 'tipo' is distinct from 'extra') then
     raise exception 'Só dá para excluir ambiente criado pelo painel.' using errcode = 'P0002';
   end if;
   select coalesce(jsonb_agg(x order by o), '[]'::jsonb) into v_lista
@@ -162,3 +179,9 @@ begin
 end $$;
 revoke all on function public.rv_ambiente_painel_excluir(uuid, text) from public, anon;
 grant execute on function public.rv_ambiente_painel_excluir(uuid, text) to authenticated;
+
+-- Arquivos das fotos incluídas pelo painel ({vistoria}/painel/…): a equipe Renova envia; quem decide se a foto entra
+-- no item é rv_midia_painel (item do app: só o ADM master).
+drop policy if exists rv_gestor_midias_painel_inserir on storage.objects;
+create policy rv_gestor_midias_painel_inserir on storage.objects for insert to authenticated
+  with check (bucket_id = 'vistorias' and (storage.foldername(name))[2] = 'painel' and (select public.app_eh_gestor()));

@@ -91,8 +91,13 @@ declare
   v_telhado boolean := false;
   entrada jsonb;
 begin
-  if me = '' or not coalesce(public.rv_eh_master(), false) then
-    raise exception 'Só o ADM master pode remover ou incluir fotos e vídeos.' using errcode = '42501';
+  -- Item que veio do app: só o ADM master. Item incluído pelo painel (id 'painel-…', ambientes_painel.sql): toda a
+  -- equipe Renova inclui e exclui as fotos dele (vistoria feita pelo web, Tiago 18/11/2026).
+  if me = '' or not (coalesce(public.rv_eh_master(), false)
+       or (coalesce(public.app_eh_gestor(), false) and p_acao in ('adicionar', 'excluir')
+           and coalesce(p_item, (select a.item_id from public.rv_midias_ajustes a
+                                  where a.vistoria_id = p_vistoria and a.foto_id = p_foto and a.acao = 'adicionar' limit 1), '') like 'painel-%')) then
+    raise exception 'Só o ADM master pode remover ou incluir fotos e vídeos em item que veio do app.' using errcode = '42501';
   end if;
   if p_acao not in ('ocultar', 'restaurar', 'adicionar', 'excluir') then
     raise exception 'Ação inválida.' using errcode = '22023';
