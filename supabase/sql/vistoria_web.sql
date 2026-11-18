@@ -1,7 +1,7 @@
 -- Vistoria feita do zero pelo web (Tiago, 18/11/2026): botão "Fazer pelo web" no agendamento.
 -- Cria a vistoria vazia ligada ao agendamento (cliente, imóvel, tipo e código vêm dele); a equipe Renova monta os
 -- ambientes pelo painel (ambientes_painel.sql), com texto e fotos. A foto fica com a data e a hora do envio.
--- A assinatura do vistoriador não entra (não houve assinatura no celular); a da Renova segue as regras de sempre.
+-- Não precisa de vistoriador: no laudo sai "Renova Vistorias" e só a assinatura da Renova (Tiago, 18/11/2026).
 -- O gatilho rv_app_vistorias_revisao cria a revisão (imobiliária, imóvel e código REVIST) como numa vistoria do app.
 create or replace function public.rv_vistoria_web_criar(p_agenda text)
 returns jsonb language plpgsql security definer set search_path = '' as $$
@@ -23,7 +23,8 @@ begin
               when 'saida' then 'saida' when 'revistoria' then 'revistoria'
               when 'constatacao' then 'constatacao' else 'entrada' end;
   v_end := btrim(concat_ws(', ', nullif(btrim(coalesce(g.imovel, '')), ''), nullif(btrim(coalesce(g.bairro, '')), ''), nullif(btrim(coalesce(g.cidade, '')), '')));
-  select coalesce(nullif(btrim(g.vist_nome), ''), (select m.nome from public.portal_membros m where lower(m.email) = me limit 1), me) into v_nome;
+  -- sem vistoriador: quem responde pelo laudo é a Renova (o e-mail de quem criou fica só no registro interno)
+  v_nome := 'Renova Vistorias';
   v_id := gen_random_uuid();
   insert into public.app_vistorias (id, tipo, status, endereco, vistoriador_email, agenda_id, snapshot, total_fotos)
   values (v_id, v_tipo, 'finalizadaAguardandoEnvio', v_end, me, p_agenda,

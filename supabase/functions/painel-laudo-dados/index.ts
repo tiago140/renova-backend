@@ -337,6 +337,10 @@ async function vistoriadoresDoLaudo(linha: Json, rev: Json): Promise<{ quem: Jso
     if (!r.error && r.data && typeof r.data === "object") ass = r.data;
   } catch { /* segue sem o desenho */ }
   const renova = ass.renova ? { assinado_em: ass.renova.assinado_em, tracos: ass.renova.tracos } : null;
+  // Vistoria feita pelo web (vistoria_web.sql): não tem vistoriador; no laudo aparece a Renova e só ela assina.
+  if (String(linha?.snapshot?.vistoria?.origem ?? "") === "painel") {
+    return { quem: [{ nome: "Renova Vistorias", lider: false, concluiu_em: null, tracos: null }], renova };
+  }
   if (!emails.length) return { quem: [], renova };
   const { data: ms } = await admin.from("portal_membros").select("email,nome").in("email", emails);
   const nome = new Map<string, string>((ms ?? []).map((m: Json) => [String(m.email).toLowerCase(), String(m.nome ?? "")]));
