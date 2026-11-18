@@ -200,14 +200,14 @@ Deno.serve(async (req) => {
       if (email) {
         if (!EMAIL.test(email)) return json({ message: "E-mail de acesso inválido." }, 400);
         const conta = await garantirLogin(email, String(b.senha || ""), { nome, tipo: "imobiliaria" });
-        const papel = b.papel === "operacional" ? "operacional" : "admin";
+        const papel = b.papel === "operacional" || b.papel === "financeiro" ? b.papel : "admin"; // ADM, Operacional ou Financeiro
         const { error: e2 } = await admin.from("portal_imob_acessos").upsert({ user_id: conta!.id, imob_id: id, papel }, { onConflict: "user_id" }); if (e2) throw e2;
       }
       return json({ ok: true, id });
     }
 
     if (b.acao === "papel_imob") {
-      const papel = b.papel === "operacional" ? "operacional" : "admin";
+      const papel = b.papel === "operacional" || b.papel === "financeiro" ? b.papel : "admin"; // ADM, Operacional ou Financeiro
       const { error } = await admin.from("portal_imob_acessos").update({ papel }).eq("user_id", String(b.user_id || "")); if (error) throw error;
       return json({ ok: true });
     }
