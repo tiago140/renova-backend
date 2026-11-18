@@ -163,7 +163,7 @@ begin
         raise exception 'Vídeo inválido: MP4 de até 60 MB.' using errcode = '22023';
       end if;
       -- item de ambiente "Vistoria de telhado" (drone, ambientes_painel.sql): vídeo de até 2 minutos
-      if p_duracao_ms is null or p_duracao_ms <= 0 or p_duracao_ms > case when v_telhado then 120500 else 15500 end then
+      if p_duracao_ms is null or p_duracao_ms <= 0 or p_duracao_ms > (case when v_telhado then 120500 else 15500 end) then
         raise exception '%', case when v_telhado then 'Vídeo de no máximo 2 minutos.' else 'Vídeo de no máximo 15 segundos (igual ao app).' end using errcode = '22023';
       end if;
     end if;
@@ -176,7 +176,7 @@ begin
     if p_midia = 'video' and v_telhado and n_vid >= 10 then
       raise exception 'Limite de 10 vídeos na vistoria de telhado.' using errcode = '22023';
     end if;
-    if n_vis >= case when v_telhado then 200 else 60 end then raise exception 'Limite de % fotos e vídeos por item.', case when v_telhado then 200 else 60 end using errcode = '22023'; end if;
+    if n_vis >= (case when v_telhado then 200 else 60 end) then raise exception 'Limite de % fotos e vídeos por item.', case when v_telhado then 200 else 60 end using errcode = '22023'; end if;
     entrada := jsonb_strip_nulls(jsonb_build_object(
       'id', p_foto, 'vistoria_id', p_vistoria, 'item_id', p_item, 'midia', p_midia, 'oculta', 0,
       'storage_path', p_caminho, 'bytes', obj.tam, 'sha256', p_sha256, 'duracao_ms', p_duracao_ms,
