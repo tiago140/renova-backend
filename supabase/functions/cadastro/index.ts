@@ -19,6 +19,32 @@ Deno.serve(async (req) => {
   const meus: string[] = [eu.papel, ...((eu as any).papeis || [])];
   const master = meus.includes("master");
   let b: any = {}; try { b = await req.json(); } catch { /* vazio */ }
+  // Consulta de CNPJ na base pública da Receita, feita daqui do servidor (no navegador a consulta direta falhava com
+  // "Failed to fetch"). Tenta três serviços públicos em sequência e devolve tudo no mesmo formato. Qualquer pessoa da
+  // equipe Renova pode consultar; nada é gravado aqui.
+  if (b.acao === "cnpj") {
+    const d = String(b.cnpj || "").replace(/\D/g, "");
+    if (d.length !== 14) return json({ message: "O CNPJ tem 14 números." }, 400);
+    const pega = async (url: string) => {
+      const ct = new AbortController(); const t = setTimeout(() => ct.abort(), 7000);
+      try { const r = await fetch(url, { signal: ct.signal, headers: { Accept: "application/json", "User-Agent": "RenovaVistorias/1.0 (portal)" } }); return { st: r.status, j: await r.json().catch(() => null) }; }
+      catch { return { st: 0, j: null }; } finally { clearTimeout(t); }
+    };
+    const tx = (v: unknown) => String(v ?? "").trim();
+    let naoExiste = false;
+    const fontes: [string, string, (j: any) => any][] = [
+      ["BrasilAPI", `https://brasilapi.com.br/api/cnpj/v1/${d}`, (j) => j?.razao_social ? { razao: j.razao_social, fantasia: j.nome_fantasia, cep: j.cep, logradouro: [j.descricao_tipo_de_logradouro, j.logradouro].map(tx).filter(Boolean).join(" "), numero: j.numero, complemento: j.complemento, bairro: j.bairro, cidade: j.municipio, uf: j.uf, email: j.email, telefone: j.ddd_telefone_1, situacao: j.descricao_situacao_cadastral } : null],
+      ["CNPJ.ws", `https://publica.cnpj.ws/cnpj/${d}`, (j) => { const e = j?.estabelecimento; return j?.razao_social && e ? { razao: j.razao_social, fantasia: e.nome_fantasia, cep: e.cep, logradouro: [e.tipo_logradouro, e.logradouro].map(tx).filter(Boolean).join(" "), numero: e.numero, complemento: e.complemento, bairro: e.bairro, cidade: e.cidade?.nome, uf: e.estado?.sigla, email: e.email, telefone: e.ddd1 && e.telefone1 ? `${e.ddd1}${e.telefone1}` : "", situacao: e.situacao_cadastral } : null; }],
+      ["ReceitaWS", `https://receitaws.com.br/v1/cnpj/${d}`, (j) => j?.nome && j?.status !== "ERROR" ? { razao: j.nome, fantasia: j.fantasia, cep: j.cep, logradouro: j.logradouro, numero: j.numero, complemento: j.complemento, bairro: j.bairro, cidade: j.municipio, uf: j.uf, email: j.email, telefone: j.telefone, situacao: j.situacao } : null],
+    ];
+    for (const [nome, url, ler] of fontes) {
+      const { st, j } = await pega(url);
+      if (st === 404) { naoExiste = true; continue; }
+      let o: any = null; try { o = ler(j); } catch { o = null; }
+      if (o) { const limpo = Object.fromEntries(Object.entries(o).map(([k, v]) => [k, tx(v)])); return json({ ok: true, fonte: nome, dados: limpo }); }
+    }
+    return json({ message: naoExiste ? "CNPJ não encontrado na Receita. Confira os números." : "A consulta à Receita não respondeu agora. Tente de novo em um minuto ou preencha à mão." }, naoExiste ? 404 : 502);
+  }
   // Master e Adm: tudo. Comercial: só cadastra a imobiliária nova que fechou no CRM (com o login dela).
   const podeComercial = meus.includes("comercial") && b.acao === "salvar_imob" && !b.id;
   // Master: tudo. Administrativo (e o antigo Adm): imobiliárias, vistoriadores e a equipe Renova, menos quem é Master
