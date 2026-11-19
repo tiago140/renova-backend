@@ -501,6 +501,18 @@ Deno.serve(async (req) => {
       try { const nf = await notaLivre(c, reg); await log('asaas nota livre pedida', { nota_livre: reg.id, nota: nf.id, valor: nf.valor, por: quem }, true); return res({ ok: true, id: reg.id, nota_fiscal: nf }); }
       catch (e) { const erro = String((e as any)?.message || e).replace(/^Asaas: /, '').slice(0, 300); await db.from('portal_notas_livres').update({ nota_fiscal: { status: 'ERRO', erro, em: new Date().toISOString() }, atualizado: new Date().toISOString() }).eq('id', reg.id); return res({ ok: false, id: reg.id, motivo: erro }, 400); }
     }
+    if (b.acao === 'nf_livre_atualizar') { // consulta no Asaas as notas ainda sem resposta (para quando o aviso automático não chega)
+      const { data: regs } = await db.from('portal_notas_livres').select('id,nota_fiscal').not('nota_fiscal->>id', 'is', null).order('id', { ascending: false }).limit(60);
+      let mudou = 0; const agora = new Date().toISOString();
+      for (const reg of (regs || [])) {
+        const nf = reg.nota_fiscal; if (b.id ? reg.id !== Number(b.id) : (['AUTHORIZED', 'CANCELED'].includes(nf.status) && nf.pdf)) continue;
+        try { const inv = await asaas(c, 'GET', '/invoices/' + nf.id);
+          if (inv.status !== nf.status || (inv.pdfUrl && inv.pdfUrl !== nf.pdf) || (inv.number && String(inv.number) !== String(nf.numero || ''))) {
+            await db.from('portal_notas_livres').update({ nota_fiscal: { ...nf, status: inv.status, pdf: inv.pdfUrl || nf.pdf || null, xml: inv.xmlUrl || nf.xml || null, numero: inv.number || nf.numero || null, erro: inv.statusDescription || null, atualizado: agora, historico: [...(nf.historico || []), { em: agora, ev: 'CONSULTA_' + inv.status }].slice(-30) }, atualizado: agora }).eq('id', reg.id); mudou++; }
+        } catch { /* segue para a próxima */ }
+      }
+      return res({ ok: true, mudou });
+    }
     if (b.acao === 'nf_livre_cancelar') {
       const { data: reg } = await db.from('portal_notas_livres').select('*').eq('id', Number(b.id)).maybeSingle(); if (!reg) throw new Error('Nota não encontrada.');
       const agora = new Date().toISOString();
