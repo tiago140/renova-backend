@@ -25,6 +25,44 @@ async function asaas(c: any, metodo: string, caminho: string, corpo?: unknown) {
 const dia = (d: Date) => d.toISOString().slice(0, 10);
 const NF_SEM_BOLETO_DESDE = '2026-11-17T12:00:00Z'; // nota sem boleto automática só para o que for aprovado daqui em diante
 
+// Impostos da nota. Os quatro códigos da Reforma Tributária (NBS, situação tributária, classificação tributária e
+// indicador de operação) só vão quando preenchidos em Configurações: quem define é o contador (19/11/2026).
+function impostos(c: any) {
+  const t: any = { retainIss: !!c.nf_retem_iss, iss: Number(c.nf_iss || 0), cofins: Number(c.nf_cofins || 0), csll: Number(c.nf_csll || 0), inss: Number(c.nf_inss || 0), ir: Number(c.nf_ir || 0), pis: Number(c.nf_pis || 0) };
+  const cod = (v: unknown) => String(v ?? '').trim();
+  if (cod(c.nf_nbs)) t.nbsCode = cod(c.nf_nbs).replace(/\D/g, '');
+  if (cod(c.nf_cst)) t.taxSituationCode = cod(c.nf_cst);
+  if (cod(c.nf_class_trib)) t.taxClassificationCode = cod(c.nf_class_trib);
+  if (cod(c.nf_ind_op)) t.operationIndicatorCode = cod(c.nf_ind_op);
+  return t;
+}
+// ---- Nota fiscal livre: sem boleto, sem fechamento e sem avulsa (Tiago, 19/11/2026) ----
+// O tomador é digitado (ou vem do cadastro de uma imobiliária) e fica guardado em portal_notas_livres.
+async function clienteDaNota(c: any, t: any) {
+  const doc = soDig(t.cpf_cnpj); if (doc.length !== 11 && doc.length !== 14) throw new Error('CPF ou CNPJ do tomador inválido.');
+  const dados: any = { name: t.nome, cpfCnpj: doc, email: t.email || undefined, mobilePhone: soDig(t.telefone) || undefined, postalCode: soDig(t.cep) || undefined,
+    address: t.endereco || undefined, addressNumber: t.numero || undefined, complement: t.complemento || undefined, province: t.bairro || undefined };
+  const achado = await asaas(c, 'GET', '/customers?cpfCnpj=' + doc); const id = achado?.data?.[0]?.id;
+  if (id) { await asaas(c, 'POST', '/customers/' + id, dados); return id; }
+  return (await asaas(c, 'POST', '/customers', dados)).id;
+}
+async function notaLivre(c: any, reg: any) {
+  if (!c.nf_ativo) throw new Error('Nota fiscal desligada em Configurações.');
+  if (!c.nf_servico_nome || (!c.nf_servico_id && !c.nf_servico_codigo)) throw new Error('Configure o serviço da nota fiscal em Configurações → Cobrança pelo Asaas.');
+  const t = reg.tomador || {};
+  if (!String(t.nome || '').trim()) throw new Error('Informe o nome do tomador.');
+  if (!t.cep || !t.endereco || !t.numero) throw new Error('Falta o endereço do tomador (CEP, rua e número) para emitir a nota fiscal.');
+  const valor = Math.round(Number(reg.valor) * 100) / 100; if (!(valor > 0)) throw new Error('Informe o valor da nota.');
+  const corpo: any = { customer: await clienteDaNota(c, t), serviceDescription: String(reg.descricao || '').slice(0, 1000), observations: reg.obs || c.nf_obs || '', value: valor, deductions: 0,
+    effectiveDate: dia(new Date()), municipalServiceName: c.nf_servico_nome, externalReference: 'nf|' + reg.id, taxes: impostos(c) };
+  if (c.nf_servico_id) corpo.municipalServiceId = c.nf_servico_id; else { corpo.municipalServiceId = null; corpo.municipalServiceCode = c.nf_servico_codigo; }
+  const n = await asaas(c, 'POST', '/invoices', corpo);
+  let st = n.status; try { const a = await asaas(c, 'POST', '/invoices/' + n.id + '/authorize'); st = a.status || st; } catch { /* fica agendada para hoje */ }
+  const agora = new Date().toISOString();
+  const nf = { id: n.id, status: st, criado_em: agora, pdf: n.pdfUrl || null, numero: n.number || null, valor, historico: [...(reg.nota_fiscal?.historico || []), { em: agora, ev: 'NOTA_PEDIDA' }].slice(-30) };
+  await db.from('portal_notas_livres').update({ nota_fiscal: nf, atualizado: agora }).eq('id', reg.id);
+  return nf;
+}
 async function clienteAsaas(c: any, im: any) {
   if (im.asaas_cliente) return im.asaas_cliente;
   const achado = await asaas(c, 'GET', '/customers?cpfCnpj=' + soDig(im.cnpj));
@@ -115,7 +153,7 @@ async function emitirNota(c: any, mes: string, imobId: string, cob: any, valorSe
   const hoje = dia(new Date());
   const corpo: any = { ...(semBoleto ? { customer: im.asaas_cliente } : { payment: cob.id }), serviceDescription: String(c.nf_descricao || 'Vistorias imobiliárias · {mes}').replace('{mes}', mesTxt(mes)), observations: c.nf_obs || '',
     value: valor, deductions: 0, effectiveDate: hoje, municipalServiceName: c.nf_servico_nome, externalReference: mes + '|' + imobId,
-    taxes: { retainIss: !!c.nf_retem_iss, iss: Number(c.nf_iss || 0), cofins: Number(c.nf_cofins || 0), csll: Number(c.nf_csll || 0), inss: Number(c.nf_inss || 0), ir: Number(c.nf_ir || 0), pis: Number(c.nf_pis || 0) } };
+    taxes: impostos(c) };
   if (c.nf_servico_id) corpo.municipalServiceId = c.nf_servico_id; else { corpo.municipalServiceId = null; corpo.municipalServiceCode = c.nf_servico_codigo; }
   const n = await asaas(c, 'POST', '/invoices', corpo);
   let st = n.status; try { const a = await asaas(c, 'POST', '/invoices/' + n.id + '/authorize'); st = a.status || st; } catch { /* fica agendada para hoje */ }
@@ -201,7 +239,7 @@ async function notaAvulsa(c: any, av: any, cl: any, cob: any) {
   if (semBoleto && !(valor > 0)) throw new Error('Avulsa sem valor para a nota fiscal.');
   const corpo: any = { ...(semBoleto ? { customer: await clienteAvulso(c, cl) } : { payment: cob.id }), serviceDescription: resumoAvulsa(av).slice(0, 1000), observations: c.nf_obs || '', value: valor, deductions: 0, effectiveDate: dia(new Date()),
     municipalServiceName: c.nf_servico_nome, externalReference: 'avulsa|' + av.id,
-    taxes: { retainIss: !!c.nf_retem_iss, iss: Number(c.nf_iss || 0), cofins: Number(c.nf_cofins || 0), csll: Number(c.nf_csll || 0), inss: Number(c.nf_inss || 0), ir: Number(c.nf_ir || 0), pis: Number(c.nf_pis || 0) } };
+    taxes: impostos(c) };
   if (c.nf_servico_id) corpo.municipalServiceId = c.nf_servico_id; else { corpo.municipalServiceId = null; corpo.municipalServiceCode = c.nf_servico_codigo; }
   const n = await asaas(c, 'POST', '/invoices', corpo);
   let st = n.status; try { const a = await asaas(c, 'POST', '/invoices/' + n.id + '/authorize'); st = a.status || st; } catch { /* fica agendada para hoje */ }
@@ -244,7 +282,17 @@ Deno.serve(async (req) => {
       const l = ls?.[0];
       if (!l) { // nota de vistoria avulsa?
         const { data: avs } = await db.from('portal_avulsas').select('id,nota_fiscal').eq('nota_fiscal->>id', inv.id).limit(1);
-        const av = avs?.[0]; if (!av) return res({ ok: true, ignorado: true });
+        const av = avs?.[0];
+        if (!av) { // nota livre (sem vínculo)?
+          const { data: nls } = await db.from('portal_notas_livres').select('id,nota_fiscal,tomador').eq('nota_fiscal->>id', inv.id).limit(1);
+          const nl = nls?.[0]; if (!nl) return res({ ok: true, ignorado: true });
+          const agora = new Date().toISOString();
+          const nfl = { ...nl.nota_fiscal, status: inv.status, pdf: inv.pdfUrl || nl.nota_fiscal.pdf || null, xml: inv.xmlUrl || null, numero: inv.number || nl.nota_fiscal.numero || null, erro: inv.statusDescription || null, atualizado: agora, historico: [...(nl.nota_fiscal.historico || []), { em: agora, ev: b.event }].slice(-30) };
+          await db.from('portal_notas_livres').update({ nota_fiscal: nfl, atualizado: agora }).eq('id', nl.id);
+          if (b.event === 'INVOICE_ERROR') await db.rpc('portal_notificar', { p_para: 'equipe', p_titulo: `Erro na nota fiscal de ${String(nl.tomador?.nome || 'tomador').slice(0, 60)}`, p_texto: String(inv.statusDescription || 'Veja no Asaas.').slice(0, 200), p_tab: 'nfs', p_ref: String(nl.id) });
+          await log('asaas nota livre ' + b.event, { nota_livre: nl.id, nota: inv.id, status: inv.status }, b.event !== 'INVOICE_ERROR');
+          return res({ ok: true });
+        }
         const nf = { ...av.nota_fiscal, status: inv.status, pdf: inv.pdfUrl || av.nota_fiscal.pdf || null, xml: inv.xmlUrl || null, numero: inv.number || av.nota_fiscal.numero || null, erro: inv.statusDescription || null, atualizado: new Date().toISOString(), historico: [...(av.nota_fiscal.historico || []), { em: new Date().toISOString(), ev: b.event }].slice(-30) };
         await db.from('portal_avulsas').update({ nota_fiscal: nf, atualizado: new Date().toISOString() }).eq('id', av.id);
         if (b.event === 'INVOICE_ERROR') await db.rpc('portal_notificar', { p_para: 'equipe', p_titulo: `Erro na nota fiscal da avulsa nº ${av.id}`, p_texto: String(inv.statusDescription || 'Veja no Asaas.').slice(0, 200), p_tab: 'avulsas', p_ref: String(av.id) });
@@ -418,6 +466,36 @@ Deno.serve(async (req) => {
       const cobAv = av.cobranca?.id && !['DELETED', 'REFUNDED'].includes(av.cobranca.status) ? av.cobranca : null;
       try { const nf = await notaAvulsa(c, av, cl, cobAv); if (!cobAv && !av.quer_nota) await db.from('portal_avulsas').update({ quer_nota: true }).eq('id', av.id); return res({ ok: true, nota_fiscal: nf }); }
       catch (e) { const erro = String((e as any)?.message || e).replace(/^Asaas: /, '').slice(0, 300); await db.from('portal_avulsas').update({ nota_fiscal: { status: 'ERRO', erro, em: new Date().toISOString() } }).eq('id', av.id); throw e; }
+    }
+    if (b.acao === 'nf_livre_emitir') {
+      const { data: eu } = await user.auth.getUser(); const quem = eu?.user?.email || 'equipe';
+      let reg: any;
+      if (b.id) { // tentar de novo uma que deu erro
+        const { data } = await db.from('portal_notas_livres').select('*').eq('id', Number(b.id)).maybeSingle(); reg = data;
+        if (!reg) throw new Error('Nota não encontrada.');
+        if (reg.nota_fiscal?.id && !['ERROR', 'CANCELED', 'ERRO'].includes(reg.nota_fiscal.status)) throw new Error('Esta nota já foi pedida ao Asaas.');
+      } else {
+        const t = b.tomador || {}; const lim = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n);
+        const tomador = { nome: lim(t.nome, 160), cpf_cnpj: soDig(t.cpf_cnpj), email: lim(t.email, 160).toLowerCase(), telefone: soDig(t.telefone), cep: soDig(t.cep), endereco: lim(t.endereco, 160), numero: lim(t.numero, 20), complemento: lim(t.complemento, 80), bairro: lim(t.bairro, 80), cidade: lim(t.cidade, 80) };
+        const descricao = lim(b.descricao, 1000); if (descricao.length < 5) throw new Error('Escreva a descrição do serviço que vai na nota.');
+        const valor = Math.round(Number(b.valor) * 100) / 100; if (!(valor > 0)) throw new Error('Informe o valor da nota.');
+        if (tomador.cpf_cnpj.length !== 11 && tomador.cpf_cnpj.length !== 14) throw new Error('CPF ou CNPJ do tomador inválido.');
+        const ins = await db.from('portal_notas_livres').insert({ criado_por: quem, imob_id: b.imob_id || null, tomador, descricao, valor, obs: lim(b.obs, 500) || null }).select('*').single();
+        if (ins.error) throw ins.error; reg = ins.data;
+      }
+      try { const nf = await notaLivre(c, reg); await log('asaas nota livre pedida', { nota_livre: reg.id, nota: nf.id, valor: nf.valor, por: quem }, true); return res({ ok: true, id: reg.id, nota_fiscal: nf }); }
+      catch (e) { const erro = String((e as any)?.message || e).replace(/^Asaas: /, '').slice(0, 300); await db.from('portal_notas_livres').update({ nota_fiscal: { status: 'ERRO', erro, em: new Date().toISOString() }, atualizado: new Date().toISOString() }).eq('id', reg.id); return res({ ok: false, id: reg.id, motivo: erro }, 400); }
+    }
+    if (b.acao === 'nf_livre_cancelar') {
+      const { data: reg } = await db.from('portal_notas_livres').select('*').eq('id', Number(b.id)).maybeSingle(); if (!reg) throw new Error('Nota não encontrada.');
+      const agora = new Date().toISOString();
+      if (reg.nota_fiscal?.id && !['CANCELED', 'ERROR', 'ERRO'].includes(reg.nota_fiscal.status)) {
+        const r = await asaas(c, 'POST', '/invoices/' + reg.nota_fiscal.id + '/cancel');
+        await db.from('portal_notas_livres').update({ nota_fiscal: { ...reg.nota_fiscal, status: r?.status || 'PROCESSING_CANCELLATION', atualizado: agora, historico: [...(reg.nota_fiscal.historico || []), { em: agora, ev: 'CANCELAMENTO_PEDIDO' }].slice(-30) }, atualizado: agora }).eq('id', reg.id);
+        return res({ ok: true, status: r?.status || 'PROCESSING_CANCELLATION' });
+      }
+      await db.from('portal_notas_livres').update({ nota_fiscal: { ...(reg.nota_fiscal || {}), status: 'CANCELED', atualizado: agora }, atualizado: agora }).eq('id', reg.id);
+      return res({ ok: true, status: 'CANCELED' });
     }
     if (b.acao === 'avulsa_cancelar') {
       const { av } = await lerAvulsa(Number(b.id)); const avisos: string[] = [];
