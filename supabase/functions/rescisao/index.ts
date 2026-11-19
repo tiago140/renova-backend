@@ -193,6 +193,8 @@ async function visao(r: any, papel: string) {
   const [{ data: docs }, { data: avs }] = await Promise.all([
     db.from("portal_resc_docs").select("id,categoria,nome,path,tipo,criado_em").eq("rescisao_id", r.id).eq("partes_veem", true).order("criado_em"),
     db.from("portal_avaliacoes").select("para_tipo,nota,comentario").eq("rescisao_id", r.id).eq("de_tipo", papel)]);
+  // termo de entrega das chaves: os dois veem a situação; só o locatário lê o texto e assina
+  const { data: termos } = await db.from("portal_resc_termos").select("id,tipo,texto,dados,status,criado_em,assinado_em,assinado_nome").eq("rescisao_id", r.id).neq("status", "cancelado").order("criado_em");
   (docs || []).forEach((d: any) => paths.push(d.path));
   const urls = await assinar(paths);
   const anex = (as: any[]) => (as || []).map((a: any) => ({ nome: a.nome, tipo: a.tipo, url: urls[a.path] || null }));
@@ -205,6 +207,8 @@ async function visao(r: any, papel: string) {
     contas: (r.contas || []).map((c: any) => ({ ...c, comprovante: c.comprovante ? { nome: c.comprovante.nome, url: urls[c.comprovante.path] || null } : null })),
     calculo: r.calculo?.publicado ? { publicado: true, itens: r.calculo.itens || [], obs: r.calculo.obs || null } : { publicado: false },
     laudo: r.laudo_liberado_em ? { url: (r.laudo_path && urls[r.laudo_path]) || r.laudo_url || null, liberado_em: r.laudo_liberado_em } : null,
+    termos: (termos || []).map((t: any) => ({ id: t.id, tipo: t.tipo, status: t.status, criado_em: t.criado_em, data_entrega: t.dados?.data_entrega || null,
+      assinado_em: t.assinado_em, assinado_nome: papel === "inquilino" ? t.assinado_nome : null, texto: papel === "inquilino" ? t.texto : null })),
     documentos: (docs || []).map((d: any) => ({ id: d.id, categoria: d.categoria, nome: d.nome, tipo: d.tipo, criado_em: d.criado_em, url: urls[d.path] || null })),
     comparativo: r.comparativo ? { pedidos: (r.comparativo.pedidos || []).map((p: any) => ({ por: p.por, em: p.em, status: p.status || "pedido" })) } : null,
     minhas_avaliacoes: avs || [],
@@ -451,6 +455,20 @@ Deno.serve(async (req) => {
       return json({ ok: true, ...(await visao({ ...r, etapas: et }, papel)) });
     }
     if (b.acao === "avaliar") { const n = await avaliar(r.id, papel, nome, b.notas); return json({ ok: true, avaliadas: n, ...(await visao(r, papel)) }); }
+    if (b.acao === "termo_assinar") { // assinatura eletrônica do termo de entrega das chaves: só o locatário, pelo link com CPF conferido
+      if (papel !== "inquilino") return json({ ok: false, motivo: "Só o locatário assina este termo." }, 403);
+      const nomeAss = String(b.nome || "").replace(/\s+/g, " ").trim().slice(0, 120);
+      if (nomeAss.split(" ").length < 2 || nomeAss.length < 5) return json({ ok: false, motivo: "Digite o seu nome completo para assinar." }, 400);
+      if (b.aceito !== true) return json({ ok: false, motivo: "Marque que leu e concorda com o termo." }, 400);
+      const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim().slice(0, 60) || null;
+      const ua = (req.headers.get("user-agent") || "").slice(0, 300) || null;
+      const { data: tt, error: et } = await db.from("portal_resc_termos").update({ status: "assinado", assinado_em: new Date().toISOString(), assinado_nome: nomeAss, assinado_ip: ip, assinado_ua: ua })
+        .eq("id", String(b.termo || "")).eq("rescisao_id", r.id).eq("status", "aguardando").select("id,texto_sha256").maybeSingle();
+      if (et) throw et;
+      if (!tt) return json({ ok: false, motivo: "Este termo já foi assinado ou foi cancelado. Atualize a página." }, 409);
+      await db.from("portal_rescisao_eventos").insert({ rescisao_id: r.id, tipo: "termo", autor_tipo: papel, autor_nome: nome, texto: `Assinou o termo de entrega das chaves (assinatura eletrônica pelo link, com CPF conferido). Nome informado: ${nomeAss}.`, dados: { termo: tt.id, sha256: tt.texto_sha256 } });
+      return json({ ok: true, ...(await visao(r, papel)) });
+    }
     // Rescisão encerrada ou cancelada: o canal continua aberto para mensagem e reclamação (sem arquivos nem pedidos novos).
     const encerrada = r.status !== "ativa";
     if (encerrada && !(b.acao === "enviar" && ["mensagem", "reclamacao", "lgpd"].includes(b.tipo))) return json({ ok: false, motivo: "Esta rescisão já foi encerrada. Você ainda pode mandar mensagem por aqui ou falar com a imobiliária." }, 400);

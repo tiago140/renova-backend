@@ -39,6 +39,8 @@ const MODELOS: { nome: string; corpo: string; exemplo: string[]; botao: boolean;
     corpo: "Olá! Há uma nova mensagem da {{1}} na rescisão nº {{2}}. Para ler e responder, abra o seu link de acompanhamento." },
   { nome: "renova_resc_prazo", botao: false, exemplo: ["3", "41", "17/11/2026"], link: { texto: "Ver o que falta", base: LINK_RESC, exemplo: "a1b2c3d4e5f6" },
     corpo: "Olá! Faltam {{1}} dia(s) para o prazo final da rescisão nº {{2}}, em {{3}}. Confira no seu link o que ainda falta para entregar o imóvel sem custo extra." },
+  { nome: "renova_resc_termo", botao: false, exemplo: ["41"], link: { texto: "Ler e assinar", base: LINK_RESC, exemplo: "a1b2c3d4e5f6" },
+    corpo: "Olá! O termo de entrega das chaves da rescisão nº {{1}} está pronto para a sua assinatura. Leia com calma e assine pelo seu link de acompanhamento." },
   { nome: "renova_resc_orcamento", botao: false, exemplo: ["41", "311,00"], link: { texto: "Ver o pré-orçamento", base: LINK_RESC, exemplo: "a1b2c3d4e5f6" },
     corpo: "Olá! O pré-orçamento de reparo que você pediu na rescisão nº {{1}} está pronto, com total estimado de R$ {{2}}. Os detalhes estão no seu link de acompanhamento." },
 ];
