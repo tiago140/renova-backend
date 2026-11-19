@@ -39,15 +39,20 @@ class Falha extends Error { constructor(public st: number, msg: string, public e
 async function entrarInquilino(b: Record<string, unknown>) {
   const t = String(b.t ?? "").trim();
   if (!/^[0-9a-f]{20,64}$/.test(t)) throw new Falha(404, "Link inválido.");
-  const { data: rs } = await db.from("portal_rescisoes").select("id, numero, imob_id, imovel, cidade, data_limite, inq_nome, status, tentativas, bloqueado_ate, entrada_laudo_lido, agenda_id").eq("tok_inq", t).limit(1);
+  const { data: rs } = await db.from("portal_rescisoes").select("id, numero, imob_id, imovel, cidade, data_limite, inq_nome, status, link_travas, entrada_laudo_lido, agenda_id").eq("tok_inq", t).limit(1);
   const r = rs?.[0];
   if (!r) throw new Falha(404, "Link inválido ou rescisão encerrada.");
-  if (r.bloqueado_ate && new Date(r.bloqueado_ate).getTime() > Date.now()) throw new Falha(429, "Muitas tentativas. Tente de novo em alguns minutos.");
+  // mesma trava do link da rescisão: só a do inquilino, e só CPF digitado errado conta (rescisao/index.ts)
+  const travas = ((r as any).link_travas && typeof (r as any).link_travas === "object") ? (r as any).link_travas : {};
+  const tv = travas.inquilino || {};
+  const falta = tv.ate ? new Date(tv.ate).getTime() - Date.now() : 0;
+  if (falta > 0) { const min = Math.max(1, Math.ceil(falta / 60e3)); throw new Falha(429, `Muitas tentativas com o CPF errado. Tente de novo em ${min} minuto${min > 1 ? "s" : ""} ou fale com a imobiliária.`); }
   const { data: st } = await db.rpc("portal_pii_cpf_link", { p_rid: r.id, p_papel: "inquilino", p_cpf: String(b.cpf ?? "") });
   if (st && st !== "sem" && st !== "ok") {
-    const n = (r.tentativas || 0) + 1;
-    await db.from("portal_rescisoes").update({ tentativas: n >= 5 ? 0 : n, bloqueado_ate: n >= 5 ? new Date(Date.now() + 15 * 60e3).toISOString() : null }).eq("id", r.id);
-    throw new Falha(401, b.cpf ? "CPF não confere com o cadastro desta rescisão." : "Informe o CPF para entrar.", { pedeCpf: true });
+    if (!String(b.cpf ?? "").replace(/\D/g, "")) throw new Falha(401, "Informe o CPF para entrar.", { pedeCpf: true });
+    const n = (tv.n || 0) + 1, bloqueou = n >= 5;
+    await db.from("portal_rescisoes").update({ link_travas: { ...travas, inquilino: bloqueou ? { n: 0, ate: new Date(Date.now() + 15 * 60e3).toISOString() } : { n } } }).eq("id", r.id);
+    throw new Falha(401, bloqueou ? "CPF não confere. Por segurança, este link fica bloqueado por 15 minutos." : "CPF não confere com o cadastro desta rescisão.", { pedeCpf: true });
   }
   return r as Resc;
 }

@@ -140,23 +140,46 @@ ${s.risco ? `<h2>Análise de risco (IA)</h2><p><b>${esc(s.risco.risco)}${s.risco
   return { path, bytes: bin.byteLength, arquivos: n, docs: ids };
 }
 
+// O que o inquilino ou o proprietário envia pelo link também entra nos "Documentos do processo" (categoria Comprovante),
+// de onde sai o pacote do sinistro: ninguém precisa baixar e anexar de novo. O arquivo é o mesmo do histórico.
+async function guardarNosDocs(rid: string, papel: string, nome: string, anexos: any[], rotulo?: string) {
+  if (!anexos?.length) return;
+  try {
+    const { data: ja } = await db.from("portal_resc_docs").select("path").eq("rescisao_id", rid).in("path", anexos.map((a) => a.path));
+    const tem = new Set((ja || []).map((d: any) => d.path));
+    const novos = anexos.filter((a) => !tem.has(a.path)).map((a) => ({
+      rescisao_id: rid, categoria: "comprovante", nome: (rotulo ? rotulo + " · " : "") + (a.nome || "arquivo"), path: a.path, tipo: a.tipo || null,
+      enviado_tipo: papel, enviado_por: nome, partes_veem: false }));
+    if (novos.length) { const { error } = await db.from("portal_resc_docs").insert(novos); if (error) console.error("guardarNosDocs", error.message); }
+  } catch (e) { console.error("guardarNosDocs", e); }
+}
+
 // confere o link + CPF; devolve a rescisão e o papel (inquilino/locador)
 async function entrar(b: any) {
   const t = String(b.t || "").trim(); if (!/^[0-9a-f]{20,64}$/.test(t)) throw Object.assign(new Error("Link inválido."), { st: 404 });
   const { data: rs } = await db.from("portal_rescisoes").select("*").or(`tok_inq.eq.${t},tok_loc.eq.${t}`).limit(1);
   const r = rs?.[0]; if (!r) throw Object.assign(new Error("Link inválido ou rescisão encerrada."), { st: 404 });
   const papel = r.tok_inq === t ? "inquilino" : "locador";
-  if (r.bloqueado_ate && new Date(r.bloqueado_ate).getTime() > Date.now()) throw Object.assign(new Error("Muitas tentativas. Tente de novo em alguns minutos."), { st: 429 });
+  // Trava de tentativas: uma para o inquilino e outra para o proprietário (o erro de um não bloqueia o outro), e só
+  // CPF digitado errado conta. Abrir o link sem CPF apenas pede o CPF (Tiago, 18/11/2026).
+  const travas = (r.link_travas && typeof r.link_travas === "object") ? r.link_travas : {};
+  const tv = travas[papel] || {};
+  const falta = tv.ate ? new Date(tv.ate).getTime() - Date.now() : 0;
+  if (falta > 0) {
+    const min = Math.max(1, Math.ceil(falta / 60e3));
+    throw Object.assign(new Error(`Muitas tentativas com o CPF errado. Tente de novo em ${min} minuto${min > 1 ? "s" : ""} ou fale com a imobiliária.`), { st: 429, espera: min });
+  }
   // CPF conferido dentro do banco (cofre LGPD): o servidor nunca recebe o CPF cadastrado
   const { data: cpfSt } = await db.rpc("portal_pii_cpf_link", { p_rid: r.id, p_papel: papel, p_cpf: String(b.cpf || "") });
   const cpfCad = cpfSt && cpfSt !== "sem";
   if (cpfCad) {
     if (cpfSt !== "ok") {
-      const n = (r.tentativas || 0) + 1;
-      await db.from("portal_rescisoes").update({ tentativas: n >= 5 ? 0 : n, bloqueado_ate: n >= 5 ? new Date(Date.now() + 15 * 60e3).toISOString() : null }).eq("id", r.id);
-      throw Object.assign(new Error(b.cpf ? "CPF não confere com o cadastro desta rescisão." : "Informe o CPF para entrar."), { st: 401, pedeCpf: true });
+      if (!String(b.cpf || "").replace(/\D/g, "")) throw Object.assign(new Error("Informe o CPF para entrar."), { st: 401, pedeCpf: true });
+      const n = (tv.n || 0) + 1, bloqueou = n >= 5;
+      await db.from("portal_rescisoes").update({ link_travas: { ...travas, [papel]: bloqueou ? { n: 0, ate: new Date(Date.now() + 15 * 60e3).toISOString() } : { n } } }).eq("id", r.id);
+      throw Object.assign(new Error(bloqueou ? "CPF não confere. Por segurança, este link fica bloqueado por 15 minutos." : `CPF não confere com o cadastro desta rescisão. Restam ${5 - n} tentativa${5 - n > 1 ? "s" : ""}.`), { st: 401, pedeCpf: true });
     }
-    if (r.tentativas) await db.from("portal_rescisoes").update({ tentativas: 0, bloqueado_ate: null }).eq("id", r.id);
+    if (tv.n || tv.ate) await db.from("portal_rescisoes").update({ link_travas: { ...travas, [papel]: {} } }).eq("id", r.id);
   }
   if (b.acao === "abrir") await registrarAcesso(r.id, papel, papel === "inquilino" ? r.inq_nome : (r.loc_nome || "Proprietário"), cpfCad ? "link + CPF conferido" : "link (sem CPF cadastrado)");
   return { r, papel };
@@ -428,10 +451,14 @@ Deno.serve(async (req) => {
       return json({ ok: true, ...(await visao({ ...r, etapas: et }, papel)) });
     }
     if (b.acao === "avaliar") { const n = await avaliar(r.id, papel, nome, b.notas); return json({ ok: true, avaliadas: n, ...(await visao(r, papel)) }); }
-    if (r.status !== "ativa") return json({ ok: false, motivo: "Esta rescisão já foi encerrada. Fale com a imobiliária." }, 400);
+    // Rescisão encerrada ou cancelada: o canal continua aberto para mensagem e reclamação (sem arquivos nem pedidos novos).
+    const encerrada = r.status !== "ativa";
+    if (encerrada && !(b.acao === "enviar" && ["mensagem", "reclamacao", "lgpd"].includes(b.tipo))) return json({ ok: false, motivo: "Esta rescisão já foi encerrada. Você ainda pode mandar mensagem por aqui ou falar com a imobiliária." }, 400);
     if (b.acao === "upload") {
       const nomeArq = String(b.nome || "arquivo").normalize("NFD").replace(/[^\w.\-]+/g, "_").slice(-80);
-      if (!/^(image\/|application\/pdf|video\/)/.test(String(b.tipo || ""))) return json({ ok: false, motivo: "Envie foto, vídeo ou PDF." }, 400);
+      // foto (inclusive HEIC do iPhone, que alguns navegadores mandam sem tipo), vídeo, PDF, Word e Excel
+      const tipoOk = /^(image\/|application\/pdf|video\/)/.test(String(b.tipo || "")) || /\.(heic|heif|jpe?g|png|webp|gif|pdf|mp4|mov|m4v|webm|docx?|xlsx?|odt|ods)$/i.test(nomeArq);
+      if (!tipoOk) return json({ ok: false, motivo: "Envie foto, vídeo, PDF, Word ou Excel." }, 400);
       const path = `${r.id}/${papel}/${crypto.randomUUID()}-${nomeArq}`;
       const { data, error } = await db.storage.from("rescisoes").createSignedUploadUrl(path);
       if (error) throw error;
@@ -442,7 +469,8 @@ Deno.serve(async (req) => {
     if (b.acao === "enviar") {
       const tipo = TIPOS_PUB.includes(b.tipo) ? b.tipo : "mensagem";
       if (!texto.trim() && !anexos.length) return json({ ok: false, motivo: "Escreva algo ou anexe um arquivo." }, 400);
-      await db.from("portal_rescisao_eventos").insert({ rescisao_id: r.id, tipo, autor_tipo: papel, autor_nome: nome, texto, anexos });
+      await db.from("portal_rescisao_eventos").insert({ rescisao_id: r.id, tipo, autor_tipo: papel, autor_nome: nome, texto, anexos: encerrada ? [] : anexos });
+      if (tipo === "evidencia" && !encerrada) await guardarNosDocs(r.id, papel, nome, anexos);
       if (tipo === "lgpd") await db.rpc("portal_notificar", { p_para: "imob:" + r.imob_id, p_titulo: `Pedido de privacidade (LGPD) · rescisão nº ${r.numero}`, p_texto: `${papel === "locador" ? "Proprietário" : "Inquilino"}: ${texto.slice(0, 140)}. Responda pelo chat do link.`, p_tab: "rescisoes", p_ref: r.id });
       else if (texto.trim()) emSegundoPlano(novaMediar(r, papel, tipo, texto));
       return json({ ok: true, ...(await visao(r, papel)) });
@@ -462,6 +490,7 @@ Deno.serve(async (req) => {
       contas[i] = { ...contas[i], informado: st, informado_em: new Date().toISOString(), comprovante: anexos[0] || contas[i].comprovante || null, obs_inq: texto || null };
       await db.from("portal_rescisoes").update({ contas, atualizado: new Date().toISOString() }).eq("id", r.id);
       await db.from("portal_rescisao_eventos").insert({ rescisao_id: r.id, tipo: "evidencia", autor_tipo: papel, autor_nome: nome, texto: `${contas[i].nome}: ${st === "transferida" ? "titularidade transferida" : "conta paga"}${texto ? " · " + texto : ""}`, anexos });
+      await guardarNosDocs(r.id, papel, nome, anexos, contas[i].nome);
       return json({ ok: true, ...(await visao({ ...r, contas }, papel)) });
     }
     if (b.acao === "orcamento") {
@@ -474,6 +503,6 @@ Deno.serve(async (req) => {
     return json({ ok: false, motivo: "ação desconhecida" }, 400);
   } catch (e) {
     const st = (e as any)?.st || 500;
-    return json({ ok: false, motivo: String((e as any)?.message || e).slice(0, 300), pede_cpf: !!(e as any)?.pedeCpf }, st);
+    return json({ ok: false, motivo: String((e as any)?.message || e).slice(0, 300), pede_cpf: !!(e as any)?.pedeCpf, espera_min: (e as any)?.espera || null }, st);
   }
 });
