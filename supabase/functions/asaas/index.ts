@@ -30,11 +30,26 @@ const NF_SEM_BOLETO_DESDE = '2026-11-17T12:00:00Z'; // nota sem boleto automáti
 function impostos(c: any) {
   const t: any = { retainIss: !!c.nf_retem_iss, iss: Number(c.nf_iss || 0), cofins: Number(c.nf_cofins || 0), csll: Number(c.nf_csll || 0), inss: Number(c.nf_inss || 0), ir: Number(c.nf_ir || 0), pis: Number(c.nf_pis || 0) };
   const cod = (v: unknown) => String(v ?? '').trim();
-  if (cod(c.nf_nbs)) t.nbsCode = cod(c.nf_nbs).replace(/\D/g, '');
+  if (cod(c.nf_nbs)) t.nbsCode = cod(c.nf_nbs);   // como foi digitado; criarNota tenta os outros formatos se o Asaas recusar
   if (cod(c.nf_cst)) t.taxSituationCode = cod(c.nf_cst);
   if (cod(c.nf_class_trib)) t.taxClassificationCode = cod(c.nf_class_trib);
   if (cod(c.nf_ind_op)) t.operationIndicatorCode = cod(c.nf_ind_op);
   return t;
+}
+// Pede a nota ao Asaas. Se ele recusar o código NBS (19/11/2026: "Código NBS inválido" com o código só em números),
+// tenta de novo com o NBS em outro formato e, por último, sem o NBS (vale o que está no cadastro do serviço no Asaas).
+// A recusa acontece antes de a nota existir, então repetir o pedido não cria nota em dobro.
+async function criarNota(c: any, corpo: any) {
+  const nbs = String(corpo?.taxes?.nbsCode || ''); if (!nbs) return await asaas(c, 'POST', '/invoices', corpo);
+  const d = nbs.replace(/\D/g, '');
+  const pontos = d.length === 9 ? `${d[0]}.${d.slice(1, 5)}.${d.slice(5, 7)}.${d.slice(7)}` : nbs;
+  const formatos = [...new Set([nbs, pontos, d, ''])]; let ultimo: unknown = null;
+  for (const f of formatos) {
+    const taxes = { ...corpo.taxes }; if (f) taxes.nbsCode = f; else delete taxes.nbsCode;
+    try { const n = await asaas(c, 'POST', '/invoices', { ...corpo, taxes }); if (f !== nbs) await log('asaas nota: NBS ajustado', { digitado: nbs, aceito: f || '(sem NBS: vale o do cadastro do serviço)' }, true); return n; }
+    catch (e) { ultimo = e; if (!/NBS/i.test(String((e as any)?.message || e))) throw e; }
+  }
+  throw ultimo;
 }
 // ---- Nota fiscal livre: sem boleto, sem fechamento e sem avulsa (Tiago, 19/11/2026) ----
 // O tomador é digitado (ou vem do cadastro de uma imobiliária) e fica guardado em portal_notas_livres.
@@ -56,7 +71,7 @@ async function notaLivre(c: any, reg: any) {
   const corpo: any = { customer: await clienteDaNota(c, t), serviceDescription: String(reg.descricao || '').slice(0, 1000), observations: reg.obs || c.nf_obs || '', value: valor, deductions: 0,
     effectiveDate: dia(new Date()), municipalServiceName: c.nf_servico_nome, externalReference: 'nf|' + reg.id, taxes: impostos(c) };
   if (c.nf_servico_id) corpo.municipalServiceId = c.nf_servico_id; else { corpo.municipalServiceId = null; corpo.municipalServiceCode = c.nf_servico_codigo; }
-  const n = await asaas(c, 'POST', '/invoices', corpo);
+  const n = await criarNota(c, corpo);
   let st = n.status; try { const a = await asaas(c, 'POST', '/invoices/' + n.id + '/authorize'); st = a.status || st; } catch { /* fica agendada para hoje */ }
   const agora = new Date().toISOString();
   const nf = { id: n.id, status: st, criado_em: agora, pdf: n.pdfUrl || null, numero: n.number || null, valor, historico: [...(reg.nota_fiscal?.historico || []), { em: agora, ev: 'NOTA_PEDIDA' }].slice(-30) };
@@ -155,7 +170,7 @@ async function emitirNota(c: any, mes: string, imobId: string, cob: any, valorSe
     value: valor, deductions: 0, effectiveDate: hoje, municipalServiceName: c.nf_servico_nome, externalReference: mes + '|' + imobId,
     taxes: impostos(c) };
   if (c.nf_servico_id) corpo.municipalServiceId = c.nf_servico_id; else { corpo.municipalServiceId = null; corpo.municipalServiceCode = c.nf_servico_codigo; }
-  const n = await asaas(c, 'POST', '/invoices', corpo);
+  const n = await criarNota(c, corpo);
   let st = n.status; try { const a = await asaas(c, 'POST', '/invoices/' + n.id + '/authorize'); st = a.status || st; } catch { /* fica agendada para hoje */ }
   const nf = { id: n.id, status: st, criado_em: new Date().toISOString(), pdf: n.pdfUrl || null, numero: n.number || null, ...(semBoleto ? { sem_boleto: true, valor } : {}), historico: [...hist0, { em: new Date().toISOString(), ev: 'NOTA_PEDIDA' }].slice(-30) };
   await db.from('portal_lotes').update({ nota_fiscal: nf }).eq('mes', mes).eq('imob_id', imobId);
@@ -241,7 +256,7 @@ async function notaAvulsa(c: any, av: any, cl: any, cob: any) {
     municipalServiceName: c.nf_servico_nome, externalReference: 'avulsa|' + av.id,
     taxes: impostos(c) };
   if (c.nf_servico_id) corpo.municipalServiceId = c.nf_servico_id; else { corpo.municipalServiceId = null; corpo.municipalServiceCode = c.nf_servico_codigo; }
-  const n = await asaas(c, 'POST', '/invoices', corpo);
+  const n = await criarNota(c, corpo);
   let st = n.status; try { const a = await asaas(c, 'POST', '/invoices/' + n.id + '/authorize'); st = a.status || st; } catch { /* fica agendada para hoje */ }
   const nf = { id: n.id, status: st, criado_em: new Date().toISOString(), pdf: n.pdfUrl || null, numero: n.number || null, ...(semBoleto ? { sem_boleto: true, valor } : {}), historico: [...(av.nota_fiscal?.historico || []), { em: new Date().toISOString(), ev: 'NOTA_PEDIDA' }].slice(-30) };
   await db.from('portal_avulsas').update({ nota_fiscal: nf, atualizado: new Date().toISOString() }).eq('id', av.id);
