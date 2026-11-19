@@ -21,9 +21,12 @@ Deno.serve(async (req) => {
   let b: any = {}; try { b = await req.json(); } catch { /* vazio */ }
   // Master e Adm: tudo. Comercial: só cadastra a imobiliária nova que fechou no CRM (com o login dela).
   const podeComercial = meus.includes("comercial") && b.acao === "salvar_imob" && !b.id;
-  // Master: tudo. Administrativo (e o antigo Adm): imobiliárias e vistoriadores. Equipe Renova: só o Master.
+  // Master: tudo. Administrativo (e o antigo Adm): imobiliárias, vistoriadores e a equipe Renova, menos quem é Master
+  // (só o Master cria, altera ou remove outro Master). Tiago, 19/11/2026.
   if (!meus.some((n) => ["master", "adm", "administrativo"].includes(n)) && !podeComercial) return json({ message: "Só o Master e o Administrativo podem mexer em cadastros e acessos." }, 403);
-  if ((b.acao === "salvar_equipe" || b.acao === "remover_equipe") && !master) return json({ message: "Só o Master cadastra a equipe Renova." }, 403);
+  const podeEquipe = meus.some((n) => ["master", "adm", "administrativo"].includes(n));
+  if ((b.acao === "salvar_equipe" || b.acao === "remover_equipe") && !podeEquipe) return json({ message: "Só o Master e o Administrativo cadastram a equipe Renova." }, 403);
+  const ehMasterAlvo = (g: any) => !!g && (g.papel === "master" || (g.papeis || []).includes("master"));
   const contas = async () => {
     const out: any[] = [];
     for (let page = 1; page <= 25; page++) {
@@ -56,7 +59,7 @@ Deno.serve(async (req) => {
       const porId = new Map(cs.map((c) => [c.id, c]));
       const login = (c: any) => c ? { email: c.email, ultimo: c.last_sign_in_at, criado: c.created_at, trocar: !!c.user_metadata?.trocar_senha, tipo: c.user_metadata?.tipo || null } : null;
       return json({
-        master, eu: quem, equipe: master ? (g.data || []) : [],
+        master, eu: quem, equipe: podeEquipe ? (g.data || []) : [],
         logins: Object.fromEntries(cs.filter((c) => c.email).map((c) => [c.email!.toLowerCase(), login(c)])),
         imobAcessos: (acs.data || []).map((a: any) => ({ ...a, login: login(porId.get(a.user_id)) })),
       });
@@ -144,8 +147,8 @@ Deno.serve(async (req) => {
       const email = String(b.email || "").trim().toLowerCase(); if (!EMAIL.test(email)) return json({ message: "E-mail inválido." }, 400);
       if (b.acao === "remover_equipe") {
         if (email === quem) return json({ message: "Você não pode remover a si mesmo." }, 400);
-        const { data: alvo } = await admin.from("gestores").select("papel").eq("email", email).maybeSingle();
-        if (alvo?.papel === "master" && !master) return json({ message: "Só o Master pode remover outro Master." }, 403);
+        const { data: alvo } = await admin.from("gestores").select("papel,papeis").eq("email", email).maybeSingle();
+        if (ehMasterAlvo(alvo) && !master) return json({ message: "Só o Master pode remover outro Master." }, 403);
         const { error } = await admin.from("gestores").delete().eq("email", email); if (error) throw error;
         return json({ ok: true });
       }
@@ -154,9 +157,11 @@ Deno.serve(async (req) => {
       const papeis = [...new Set((Array.isArray(b.papeis) ? b.papeis : []).filter((x: string) => OK.includes(x) && x !== papel))] as string[];
       if (papeis.includes("master") && !master) return json({ message: "Só o Master pode dar acesso de Master." }, 403);
       if (papel === "master" && !master) return json({ message: "Só o Master pode criar outro Master." }, 403);
-      const { data: atual } = await admin.from("gestores").select("papel").eq("email", email).maybeSingle();
-      if (atual?.papel === "master" && !master) return json({ message: "Só o Master pode alterar outro Master." }, 403);
+      const { data: atual } = await admin.from("gestores").select("papel,papeis").eq("email", email).maybeSingle();
+      if (ehMasterAlvo(atual) && !master) return json({ message: "Só o Master pode alterar outro Master." }, 403);
       if (email === quem && master && papel !== "master" && !papeis.includes("master")) return json({ message: "Você não pode tirar o seu próprio acesso de master." }, 400);
+      // o Administrativo não muda o próprio nível (não se promove nem se tira do cadastro por engano)
+      if (email === quem && !master) return json({ message: "Você não pode alterar o seu próprio acesso. Peça ao Master." }, 403);
       const nome = String(b.nome || "").trim().slice(0, 120);
       await garantirLogin(email, String(b.senha || ""), { nome, tipo: "equipe" });
       const { error } = await admin.from("gestores").upsert({ email, nome, papel, papeis }, { onConflict: "email" }); if (error) throw error;
