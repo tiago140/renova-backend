@@ -1096,6 +1096,59 @@ function textoLicoes(ls: Licao[]): string {
       l.trecho ? ` (texto era: "${l.trecho.slice(0, 200)}")` : ""}`).join("\n")}`;
 }
 
+// ---------------------------------------------------------------------------
+// Biblioteca da NOVA (rv_nova_biblioteca, nova_biblioteca.sql): o padrão que a equipe já aprovou em vistorias
+// anteriores. Vai junto do item como REFERÊNCIA DE FORMA (nunca de fato): textos aprovados do mesmo tipo de item e
+// trocas de escrita já aceitas que aparecem no texto. Custa poucos tokens e deixa a correção mais estável.
+interface EntradaBib { tipo: string; item_n: string; de: string; para: string; motivo: string | null; vistorias: number }
+const MAX_BIB_TEXTOS = 3;
+const MAX_BIB_TERMOS = 8;
+let bibMemo: { em: number; lista: EntradaBib[] } | null = null;
+async function bibliotecaAtiva(admin: SupabaseClient): Promise<EntradaBib[]> {
+  if (bibMemo && Date.now() - bibMemo.em < 5 * 60_000) return bibMemo.lista;
+  const { data, error } = await admin.from("rv_nova_biblioteca").select("tipo, item_n, de, para, motivo, vistorias")
+    .eq("ativa", true).order("vistorias", { ascending: false }).order("usos", { ascending: false }).limit(3000);
+  if (error) console.error("painel-ia: rv_nova_biblioteca", error.message); // sem a tabela: segue sem biblioteca
+  bibMemo = { em: Date.now(), lista: (data ?? []) as EntradaBib[] };
+  return bibMemo.lista;
+}
+function textoBiblioteca(todas: EntradaBib[], nomeItem: string, textoAtual: string): string {
+  const itemN = semAcento(nomeItem.replace(/\s+\d+$/, "").trim());
+  const textos = todas.filter((b) => b.tipo === "texto" && b.item_n === itemN).slice(0, MAX_BIB_TEXTOS);
+  // Troca só entra se o texto ainda tem o termo antigo fora do que já está no padrão ("led" não casa em "lâmpada de LED"),
+  // e uma por termo: a mais aceita (a lista vem ordenada por vistorias).
+  const vistos = new Set<string>();
+  const termos = todas.filter((b) => {
+    if (b.tipo !== "termo" || !b.de || vistos.has(b.de)) return false;
+    if (!textoAtual.split(b.para).join(" ").toLowerCase().includes(b.de)) return false;
+    vistos.add(b.de);
+    return true;
+  }).slice(0, MAX_BIB_TERMOS);
+  if (!textos.length && !termos.length) return "";
+  const partes = ["BIBLIOTECA DA NOVA (padrão já aprovado pela equipe em vistorias anteriores):"];
+  if (textos.length) partes.push(`Textos aprovados para este tipo de item. Servem só de referência de FORMA e ORDEM; os fatos (material, cor, estado, defeitos) são os que o vistoriador escreveu e os das fotos, nunca os destes exemplos:\n${textos.map((b) => `- ${b.para.slice(0, 300)}`).join("\n")}`);
+  if (termos.length) partes.push(`Trocas de escrita já aceitas pela equipe (use quando couber no contexto):\n${termos.map((b) => `- "${b.de}" → "${b.para}"${b.motivo ? ` (${b.motivo})` : ""}`).join("\n")}`);
+  partes.push("Se o texto atual já está neste padrão, devolva-o sem alterações.");
+  return partes.join("\n");
+}
+
+// Teto de gasto por vistoria (rv_ia_teto_vistoria): passou do teto, o que falta vai no modo mínimo.
+const tetoMemo = new Map<string, { em: number; estourou: boolean; teto: number }>();
+async function politicaDaVistoria(admin: SupabaseClient, pol: Politica, vistoriaId: string): Promise<Politica> {
+  if (pol.modo_efetivo === "minimo") return pol;
+  let m = tetoMemo.get(vistoriaId);
+  if (!m || Date.now() - m.em > 30_000) {
+    const { data, error } = await admin.rpc("rv_ia_teto_vistoria", { p_vistoria: vistoriaId });
+    const teto = Number((data as Json | null)?.teto), gasto = Number((data as Json | null)?.gasto);
+    m = { em: Date.now(), estourou: !error && teto > 0 && gasto >= teto, teto: teto > 0 ? teto : 0 };
+    tetoMemo.set(vistoriaId, m);
+    if (tetoMemo.size > 200) tetoMemo.delete(tetoMemo.keys().next().value as string);
+  }
+  return m.estourou
+    ? { ...pol, modo_efetivo: "minimo", motivo: `Teto de IA por vistoria atingido (R$ ${m.teto.toFixed(2).replace(".", ",")}): os itens que faltam vão no modo mínimo.` }
+    : pol;
+}
+
 /** O funil de UM item (níveis 1–4). No modo lote lança AguardandoLote quando há pedidos esperando a IA. */
 async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFunil> {
   const { admin, pol, vistoriaId, funil, gasto } = a;
@@ -1179,6 +1232,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   linhas.push(textoAtual ? `Texto atual do item:\n<texto>\n${textoAtual}\n</texto>` : "Texto atual do item: (vazio)");
   const licoes = licoesDoItem(await licoesAtivas(admin), nomeItem);
   if (licoes.length) linhas.push(textoLicoes(licoes));
+  if (textoAtual) { const bib = textoBiblioteca(await bibliotecaAtiva(admin), nomeItem, textoAtual); if (bib) linhas.push(bib); }
   // Imobiliária com padrão de escrita próprio (padrao_escrita_imob.sql): vale mais que a forma do padrão Renova.
   const padraoImob = blocoPadraoImob(await padraoEscritaImob({ vistoriaId }, tipo));
   if (padraoImob) linhas.push(padraoImob);
@@ -1362,7 +1416,7 @@ async function revisarItem(admin: SupabaseClient, email: string, vistoriaId: str
   if (exec.error || !exec.data) throw erroIniciar(exec.error);
   const execId = exec.data as string;
   try {
-    const saida = await funilItem(novoAmbiente(admin, pol, vistoriaId, itemId), c, itemId);
+    const saida = await funilItem(novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId), c, itemId);
     const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
     if (g.error) {
       console.error("painel-ia: rv_ia_gravar", g.error);
@@ -1624,7 +1678,7 @@ async function revisarGeral(admin: SupabaseClient, email: string, vistoriaId: st
   if (exec.error || !exec.data) throw erroIniciar(exec.error);
   const execId = exec.data as string;
   try {
-    const saida = await funilGeral(novoAmbiente(admin, pol, vistoriaId, null), c);
+    const saida = await funilGeral(novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, null), c);
     const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
     if (g.error) {
       console.error("painel-ia: rv_ia_gravar", g.error);
@@ -1664,7 +1718,7 @@ async function rodarLinhaLote(admin: SupabaseClient, pol: Politica, l: LinhaLote
     await admin.from("rv_ia_lote").update({ situacao: "cancelado", erro: "revisado pelo gestor antes do lote", concluido_em: new Date().toISOString() }).eq("id", l.id);
     return "concluido";
   }
-  const a = novoAmbiente(admin, pol, l.vistoria_id, l.item_id, coletor, orc);
+  const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, l.vistoria_id), l.vistoria_id, l.item_id, coletor, orc);
   try {
     const saida = l.item_id === null ? await funilGeral(a, c) : await funilItem(a, c, l.item_id);
     const { execId } = await gravarExecucao(admin, l.vistoria_id, l.item_id, "lote", saida);
@@ -2010,7 +2064,7 @@ async function revisarNoServidor(admin: SupabaseClient, pol: Politica, c: Carga,
   if (exec.error || !exec.data) return "pulado"; // já em andamento (RV001) ou revisão fechada (RV002)
   const execId = exec.data as string;
   try {
-    const a = novoAmbiente(admin, pol, vistoriaId, itemId);
+    const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId);
     const saida = itemId ? await funilItem(a, c, itemId) : await funilGeral(a, c);
     const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
     if (g.error) throw new Error(g.error.message ?? "rv_ia_gravar");

@@ -893,6 +893,9 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
     system: SYSTEM,
     esquema: ESQUEMA,
     esforco: modelo === HAIKU ? "low" : ESFORCO[pedido.modo],
+    // Corrigir só texto no Haiku: sem raciocínio longo (a resposta gastava ~5x mais tokens do que o texto corrigido).
+    // Com fotos ou nos outros modelos, o raciocínio continua. A revisão do painel confere tudo de novo depois.
+    pensamento: modelo === HAIKU && pedido.modo === "corrigir" && !pedido.fotos.length ? "desligado" : undefined,
     conteudo,
     timeoutMs: TIMEOUT_MS,
     maxTokens: 16000,
