@@ -37,6 +37,7 @@ declare
   tot_agora numeric := 0;
   tot_lote numeric := 0;
   v_quem text := public.app_meu_email();
+  v_urg boolean;
 begin
   perform public.rv_exigir_gestor();
   if p_modo not in ('previa', 'lote', 'agora') then raise exception 'Modo inválido.' using errcode = '22023'; end if;
@@ -54,7 +55,9 @@ begin
            exists (select 1 from public.rv_ia_urgentes u where u.vistoria_id = a.id) as urgente
       into vs
       from public.app_vistorias a left join public.rv_revisoes r on r.vistoria_id = a.id where a.id = v;
-    if not found then motivo := 'Vistoria não encontrada.';
+    if not found then motivo := 'Vistoria não encontrada.'; v_urg := false;
+    else v_urg := vs.urgente; end if;
+    if motivo is not null then null;
     elsif vs.situacao in ('liberada', 'encerrada', 'em_contestacao') then motivo := 'Já liberada.';
     elsif vs.status not in ('finalizadaAguardandoEnvio', 'enviada') then motivo := 'Ainda em campo (o vistoriador não finalizou).';
     elsif coalesce(vs.fotos_confirmadas, 0) < coalesce(vs.total_fotos, 0) then motivo := 'Fotos ainda chegando do app.';
@@ -102,7 +105,7 @@ begin
     end if;
     res := res || jsonb_build_object('vistoria_id', v, 'itens', n_itens, 'na_fila', n_fila, 'motivo', motivo,
                                      'custo_agora', round(est_agora, 2), 'custo_lote', round(est_lote, 2),
-                                     'urgente', coalesce(vs.urgente, false) or (motivo is null and p_modo = 'agora'));
+                                     'urgente', coalesce(v_urg, false) or (motivo is null and p_modo = 'agora'));
   end loop;
 
   if p_modo = 'agora' and tot_vist > 0 then
