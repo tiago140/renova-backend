@@ -2087,9 +2087,23 @@ async function revisarNoServidor(admin: SupabaseClient, pol: Politica, c: Carga,
 async function agoraRodar(admin: SupabaseClient): Promise<Record<string, unknown>> {
   const inicio = Date.now();
   const pol = await politicaIa(true);
-  const { data: cands, error } = await admin.rpc("rv_ia_lote_candidatas");
-  if (error) throw new ErroHttp(500, "Não foi possível ler as vistorias que chegaram.");
-  const ids = lista(cands).map((x) => texto(x)).filter((x) => UUID.test(x));
+  // "Corrigir agora" da área de Correção (rv_ia_urgentes): vêm primeiro e rodam mesmo com a revisão imediata desligada.
+  // As demais (rv_ia_lote_candidatas) só quando a revisão imediata está ligada (rv_ajustes.ia_agora.ativo).
+  const seisHoras = new Date(Date.now() - 6 * 3600_000).toISOString();
+  const [{ data: urg }, { data: cfgAgora }] = await Promise.all([
+    admin.from("rv_ia_urgentes").select("vistoria_id").gt("pedido_em", seisHoras).order("pedido_em", { ascending: true }),
+    admin.from("rv_ajustes").select("valor").eq("chave", "ia_agora").maybeSingle(),
+  ]);
+  const urgentes = (urg ?? []).map((x) => texto(x.vistoria_id)).filter((x) => UUID.test(x));
+  let cands: unknown = [];
+  if ((cfgAgora?.valor as Json | null)?.ativo === true) {
+    const r = await admin.rpc("rv_ia_lote_candidatas");
+    if (r.error) throw new ErroHttp(500, "Não foi possível ler as vistorias que chegaram.");
+    cands = r.data;
+  }
+  const ids = [...new Set([...urgentes, ...lista(cands).map((x) => texto(x)).filter((x) => UUID.test(x))])];
+  // pedidos antigos (mais de 6 h) saem da lista de urgentes
+  await admin.from("rv_ia_urgentes").delete().lte("pedido_em", seisHoras);
   const conta: Record<ResultadoAgora, number> = { ok: 0, pulado: 0, erro: 0, adiado: 0 };
   let gerais = 0;
   let trabalhadas = 0;
@@ -2105,7 +2119,10 @@ async function agoraRodar(admin: SupabaseClient): Promise<Record<string, unknown
     const nFalhas = new Map<string, number>();
     for (const f of falhas ?? []) nFalhas.set(texto(f.item_id), (nFalhas.get(texto(f.item_id)) ?? 0) + 1);
     const pendentes = lista(sit.itens_pendentes).map((x) => texto(x)).filter(Boolean);
-    const fila = pendentes.filter((i) => !rodando.has(i) && (nFalhas.get(i) ?? 0) < AGORA_MAX_FALHAS);
+    // o que já foi para a IA pelo lote espera o lote (senão seria corrigido duas vezes)
+    const { data: noLote } = await admin.from("rv_ia_lote").select("item_id").eq("vistoria_id", vid).in("situacao", ["fila", "enviado"]);
+    const doLote = new Set((noLote ?? []).map((x) => texto(x.item_id)));
+    const fila = pendentes.filter((i) => !rodando.has(i) && !doLote.has(i) && (nFalhas.get(i) ?? 0) < AGORA_MAX_FALHAS);
     if (fila.length) {
       trabalhadas++;
       const c = await carregar(admin, vid, memo);
@@ -2115,13 +2132,21 @@ async function agoraRodar(admin: SupabaseClient): Promise<Record<string, unknown
       continue; // a revisão geral fica para a rodada seguinte, já com os textos novos
     }
     // todos os itens revisados (ou parados por falha) e nada rodando: revisão geral
-    if (sit.geral_concluida !== true && !rodando.size && (nFalhas.get("") ?? 0) < AGORA_MAX_FALHAS) {
+    if (sit.geral_concluida !== true && !rodando.size && !doLote.has("") && (nFalhas.get("") ?? 0) < AGORA_MAX_FALHAS) {
       trabalhadas++;
       const c = await carregar(admin, vid, memo);
-      if (await revisarNoServidor(admin, pol, c, vid, null) === "ok") gerais++;
+      if (await revisarNoServidor(admin, pol, c, vid, null) === "ok") {
+        gerais++;
+        await admin.from("rv_ia_urgentes").delete().eq("vistoria_id", vid); // urgente atendida
+      }
+      continue;
+    }
+    // nada mais a fazer nesta vistoria (tudo revisado, ou o resto parado por falha): sai das urgentes
+    if (!rodando.size && !pendentes.some((i) => !doLote.has(i) && (nFalhas.get(i) ?? 0) < AGORA_MAX_FALHAS)) {
+      await admin.from("rv_ia_urgentes").delete().eq("vistoria_id", vid);
     }
   }
-  return { candidatas: ids.length, trabalhadas, itens: conta.ok, pulados: conta.pulado, erros: conta.erro, adiados: conta.adiado,
+  return { candidatas: ids.length, urgentes: urgentes.length, trabalhadas, itens: conta.ok, pulados: conta.pulado, erros: conta.erro, adiados: conta.adiado,
            gerais, modo: pol.modo_efetivo, ms: Date.now() - inicio };
 }
 
