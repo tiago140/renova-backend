@@ -599,9 +599,13 @@ function tipoImagem(b: Uint8Array): string | null {
   return null;
 }
 
-// Redimensionamento pelo Storage (transformação de imagem). Se o plano não tiver, cai para a original — a API
-// reduz sozinha, só que cobrando mais tokens (o log de custo mostra). Lembra a falha para não tentar a cada foto.
-let transformaDisponivel = true;
+// Versão da IA (Tiago, 20/11/2026): o app grava, ao lado de cada foto, `{foto}.ia.jpg` com ~1024 px no lado maior.
+// A NOVA lê essa versão direto e NUNCA usa a transformação de imagem do Storage: o Supabase cobra cada foto
+// transformada no mês (100 no plano Pro; em novembro foram 4.892). Foto antiga, sem a versão da IA: a original é
+// reduzida aqui mesmo, dentro do teto de tempo; sem tempo, quem pede semOriginal fica com a miniatura do app.
+const LADO_VERSAO_IA = 1024;
+const versaoIa = (caminho: string) => caminho.replace(/\.[^./]+$/, "") + ".ia.jpg";
+const miniaturaDe = (caminho: string) => caminho.replace(/\.[^./]+$/, "") + ".mini.jpg";
 
 // Sem a transformação do Storage, o nível 2 reduz a foto aqui mesmo (~0,1 s por foto de 1080 px), com teto de tempo
 // por chamada da função (o limite de CPU dela é de 2 s): estourou o teto ou deu erro, a foto vai original, como antes.
@@ -637,33 +641,33 @@ async function reduzirNoServidor(b: Uint8Array, lado: number, orc: OrcamentoCpu)
   }
 }
 
-/** Baixa a foto reduzida a ~lado px no lado maior (ou a original / miniatura). */
+/** Baixa a foto em ~lado px no lado maior: a versão da IA gravada pelo app ou, nas fotos antigas, a original reduzida
+ *  aqui. Nunca pede a transformação de imagem do Storage (cobrada por foto). */
 async function baixarFoto(admin: SupabaseClient, caminho: string, lado: number, orc?: OrcamentoCpu,
                           semOriginal = false): Promise<{ data: string; tipo: string } | null> {
-  const tentar = async (p: string, reduzir: boolean) => {
-    const { data, error } = await admin.storage.from(BUCKET).download(
-      p,
-      reduzir ? { transform: { width: lado, height: lado, resize: "contain", quality: 75 } } : undefined,
-    );
-    if (error || !data) {
-      if (reduzir) console.error("painel-ia: transformação de imagem indisponível", error?.message ?? error);
-      return null;
-    }
+  const tentar = async (p: string) => {
+    const { data, error } = await admin.storage.from(BUCKET).download(p);
+    if (error || !data) return null;
     const b = new Uint8Array(await data.arrayBuffer());
     const t = tipoImagem(b);
     return t ? { b, t } : null;
   };
-  let r = transformaDisponivel ? await tentar(caminho, true) : null;
-  if (!r && transformaDisponivel) transformaDisponivel = false;
-  if (!r) {
-    r = await tentar(caminho, false);
+  let r = await tentar(versaoIa(caminho));
+  if (r) {
+    // a versão da IA já vem com ~1024 px; pedido menor (nível 2, foto do texto: 512) reduz aqui, o que é leve
+    if (orc && lado < LADO_VERSAO_IA * 0.8) {
+      const menor = await reduzirNoServidor(r.b, lado, orc);
+      if (menor) r = { b: menor, t: "image/jpeg" };
+    }
+  } else {
+    r = await tentar(caminho);
     const menor = r && orc ? await reduzirNoServidor(r.b, lado, orc) : null;
     if (menor) r = { b: menor, t: "image/jpeg" };
-    // sem transformação e sem tempo para reduzir: a original custa caro (até ~2,4 mil tokens) e pesa na memória —
+    // sem tempo para reduzir: a original custa caro (até ~2,4 mil tokens) e pesa na memória —
     // quem pede semOriginal fica com a miniatura do app (~240 px)
-    else if (r && semOriginal) r = await tentar(caminho.replace(/\.[^./]+$/, "") + ".mini.jpg", false);
+    else if (r && semOriginal) r = await tentar(miniaturaDe(caminho));
   }
-  if (r && r.b.length > MAX_BYTES_FOTO) r = await tentar(caminho.replace(/\.[^./]+$/, "") + ".mini.jpg", false);
+  if (r && r.b.length > MAX_BYTES_FOTO) r = await tentar(miniaturaDe(caminho));
   if (!r || r.b.length > MAX_BYTES_FOTO) return null;
   return { data: base64(r.b), tipo: r.t };
 }
@@ -1804,17 +1808,19 @@ const ESQUEMA_CONTESTACAO = {
 
 const ARTIGOS_PERMITIDOS = /^art\.? ?(22, ?(I|III|IV|V)|23, ?(II|III|IV|V|VI)|35|36)$/i;
 
-/** Foto de um bucket, reduzida; sem a transformação, a original se couber. Falha = null (a análise segue sem ela). */
-async function fotoDoBucket(admin: SupabaseClient, bucket: string, caminho: string): Promise<{ data: string; tipo: string } | null> {
-  for (const reduzir of [true, false]) {
-    const { data, error } = await admin.storage.from(bucket).download(
-      caminho,
-      reduzir ? { transform: { width: LADO_FOTO_CONTESTACAO, height: LADO_FOTO_CONTESTACAO, resize: "contain", quality: 75 } } : undefined,
-    );
+/** Foto de um bucket em ~768 px: a versão da IA (fotos do app) ou a original, reduzida aqui. Sem a transformação de
+ *  imagem do Storage (cobrada por foto). Falha = null (a análise segue sem ela). */
+async function fotoDoBucket(admin: SupabaseClient, bucket: string, caminho: string,
+                            orc: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS }): Promise<{ data: string; tipo: string } | null> {
+  for (const p of bucket === BUCKET ? [versaoIa(caminho), caminho] : [caminho]) {
+    const { data, error } = await admin.storage.from(bucket).download(p);
     if (error || !data) continue;
-    const b = new Uint8Array(await data.arrayBuffer());
-    const t = tipoImagem(b);
-    if (t && b.length <= MAX_BYTES_FOTO) return { data: base64(b), tipo: t };
+    let b = new Uint8Array(await data.arrayBuffer());
+    let t = tipoImagem(b);
+    if (!t) continue;
+    const menor = await reduzirNoServidor(b, LADO_FOTO_CONTESTACAO, orc);
+    if (menor) { b = menor; t = "image/jpeg"; }
+    if (b.length <= MAX_BYTES_FOTO) return { data: base64(b), tipo: t };
   }
   return null;
 }
@@ -1835,9 +1841,10 @@ async function sugerirContestacao(admin: SupabaseClient, vistoriaId: string, apo
 
   const doLaudo = ap.item_id ? ((await fotosPorItem(admin, v)).get(ap.item_id) ?? []).filter((f) => f.caminho).slice(0, MAX_FOTOS_CONTESTACAO) : [];
   const daPessoa = (Array.isArray(ap.fotos) ? ap.fotos : []).filter((c: unknown) => typeof c === "string" && c).slice(0, MAX_FOTOS_CONTESTACAO) as string[];
+  const orcFotos: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS * 2 }; // um teto só para todas as fotos da contestação
   const [imgsLaudo, imgsPessoa] = await Promise.all([
-    Promise.all(doLaudo.map((f) => fotoDoBucket(admin, BUCKET, f.caminho as string))),
-    Promise.all(daPessoa.map((c) => fotoDoBucket(admin, BUCKET_CONTESTACOES, c))),
+    Promise.all(doLaudo.map((f) => fotoDoBucket(admin, BUCKET, f.caminho as string, orcFotos))),
+    Promise.all(daPessoa.map((c) => fotoDoBucket(admin, BUCKET_CONTESTACOES, c, orcFotos))),
   ]);
   const conteudo: unknown[] = [{
     type: "text",
