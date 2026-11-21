@@ -140,7 +140,7 @@ begin
   for v in select * from public.rv_ia_lote_candidatas() loop
     s := public.rv_ia_situacao(v);
     alvos := array(select jsonb_array_elements_text(coalesce(s -> 'itens_pendentes', '[]'::jsonb)));
-    if not coalesce((s ->> 'geral_concluida')::boolean, false) then alvos := array_append(alvos, ''::text); -- '' = a revisão geral (20/11/2026: "alvos || ''" quebrava: '' não é array) end if;
+    if not coalesce((s ->> 'geral_concluida')::boolean, false) then alvos := array_append(alvos, ''::text); end if; -- '' = revisão geral (20/11/2026: "alvos || ''" quebrava)
     foreach it in array alvos loop
       continue when exists (select 1 from jsonb_array_elements_text(coalesce(s -> 'rodando', '[]'::jsonb)) r where r = it);
       continue when exists (select 1 from public.rv_ia_lote l
