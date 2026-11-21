@@ -951,7 +951,7 @@ async function nivel3(a: Ambiente, f: FotoItem, itemNome: string, contexto: stri
     a.funil.cache++;
     return c;
   }
-  const [img, ...imgsE] = await Promise.all([f, ...ent].map((x) => baixarFoto(a.admin, x.caminho!, LADO_NIVEL3)));
+  const [img, ...imgsE] = await Promise.all([f, ...ent].map((x) => baixarFoto(a.admin, x.caminho!, LADO_NIVEL3, a.orc)));
   if (!img) return null;
   const conteudo: unknown[] = [];
   const entradaOk = imgsE.filter((x): x is { data: string; tipo: string } => !!x);
