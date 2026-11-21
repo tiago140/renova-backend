@@ -267,6 +267,41 @@ Podem vir também fotos da ENTRADA (vistoria anterior) do MESMO item, antes da f
 - "sem_entrada": não vieram fotos da entrada ou elas não mostram a mesma parte do item.
 Sem fotos da entrada, "mudanca" = "sem_entrada".`;
 
+// Autonomia da NOVA (nova_autonomia.sql): o que a análise das fotos viu com certeza e o texto não cita entra no texto.
+const SYSTEM_INCLUIR = `Você completa o texto de UM item de laudo de vistoria imobiliária com o que a análise das fotos encontrou (já com alta confiança).
+Regras:
+- Inclua só defeito ou estado do PRÓPRIO item: mancha, umidade, mofo, trinca, fissura, risco, quebrado, lascado, solto, faltando, amassado, oxidado, descascado, sujeira impregnada.
+- NÃO inclua a observação quando ela: diz que a foto mostra outro objeto ou que o item não corresponde; usa "possível", "parece", "a verificar", "confirmar", "pode ser"; contradiz o texto do vistoriador; fala de entulho, objetos soltos ou sujeira comum; fala de funcionamento.
+- Mantenha o texto atual inteiro, com as mesmas palavras. Só acrescente, no ponto certo (junto da parte a que se refere, ou no fim), no mesmo estilo: frase curta e objetiva, o quê e onde. Sem medidas, cores ou causas que a observação não diz. Nunca escreva "foto", "imagem", "IA" ou "NOVA".
+- Na SAÍDA e na REVISTORIA, cada defeito acrescentado leva o reparo no imperativo logo depois (ex.: "Refazer a pintura.").
+Responda só o JSON {incluir, texto, usados}: incluir=false e texto vazio se nada deve entrar; senão o texto COMPLETO do item e os números das observações usadas.`;
+const ESQUEMA_INCLUIR = {
+  type: "object",
+  properties: { incluir: { type: "boolean" }, texto: { type: "string" }, usados: { type: "array", items: { type: "integer" } } },
+  required: ["incluir", "texto", "usados"],
+  additionalProperties: false,
+};
+interface Autonomia { escrita: boolean; fato: boolean; fotos: boolean; escopo: "entrada" | "todas"; conf_min: number }
+let autonomiaMemo: { em: number; v: Autonomia } | null = null;
+async function autonomiaNova(admin: SupabaseClient): Promise<Autonomia> {
+  if (autonomiaMemo && Date.now() - autonomiaMemo.em < 60_000) return autonomiaMemo.v;
+  const { data } = await admin.from("rv_ajustes").select("valor").eq("chave", "nova_autonomia").maybeSingle();
+  const j = (data?.valor ?? {}) as Json;
+  const v: Autonomia = {
+    escrita: j.escrita === true, fato: j.fato === true, fotos: j.fotos === true,
+    escopo: j.escopo === "todas" ? "todas" : "entrada", conf_min: Math.min(0.99, Math.max(0.7, Number(j.conf_min) || 0.9)),
+  };
+  autonomiaMemo = { em: Date.now(), v };
+  return v;
+}
+/** O texto novo guarda o texto de antes? (as palavras de antes, quase todas, continuam lá) */
+function guardaOTexto(antes: string, depois: string): boolean {
+  const pal = (t: string) => semAcento(t).split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  const a = pal(antes), d = new Set(pal(depois));
+  if (!a.length) return true;
+  return a.filter((w) => d.has(w)).length / a.length >= 0.9 && depois.length >= antes.length;
+}
+
 const ESQUEMA_FOTO = {
   type: "object",
   properties: {
@@ -837,6 +872,8 @@ interface Funil {
   cache: number;
   sem_ia: number;
   revisao_humana: number;
+  /** achados das fotos que a NOVA escreveu no texto sozinha (autonomia) */
+  autonomia?: number;
   motivo_sem_ia?: string;
 }
 
@@ -1344,6 +1381,30 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     : [rt?.modelo ?? modeloTexto, funil.nivel2 ? `n2×${funil.nivel2}` : "", funil.nivel3 ? `n3×${funil.nivel3}` : "", a.lote ? "lote" : ""]
       .filter(Boolean).join(" ");
   let textoIa = typeof r.texto === "string" ? r.texto.trim() : "";
+  let alteracoes = alteracoesDaIa(r.alteracoes);
+  // ---- Autonomia: o que as fotos mostram com certeza e o texto não cita entra no texto (nova_autonomia.sql) ----
+  const aut = await autonomiaNova(admin);
+  if (aut.fotos && !minimo && textoAtual && (aut.escopo === "todas" || !comparar)) {
+    const certos = achados.filter((x) => (x.tipo === "foto_sem_texto" || x.tipo === "mudanca_nao_descrita")
+      && Number((x.evidencia as Json)?.confianca) >= aut.conf_min && texto((x.evidencia as Json)?.texto));
+    if (certos.length) {
+      const base = textoIa || textoAtual;
+      const ri = await nivelTexto(a, JSON.stringify({
+        tipo_vistoria: NOME_TIPO[tipo], ambiente: nomeAmb, item: nomeItem, texto_atual: base,
+        observacoes: certos.map((x, k) => ({ n: k + 1, visto: texto((x.evidencia as Json)?.texto) })),
+      }), "painel_texto", SYSTEM_INCLUIR, ESQUEMA_INCLUIR, "low", TIMEOUT_TEXTO_MS);
+      conferirLote(a); // modo lote: esta chamada entrou no lote, o item espera a próxima rodada
+      const novo = ri && ri.json?.incluir === true ? texto(ri.json.texto).trim() : "";
+      const usados = new Set(lista(ri?.json?.usados).map((n) => Number(n)));
+      if (novo && novo !== base && usados.size && guardaOTexto(base, novo)) {
+        textoIa = novo;
+        alteracoes = [...alteracoes, { de: "", para: "", motivo: "defeito na foto", tipo: "fato" as const }];
+        const fora = new Set(certos.filter((_x, k) => usados.has(k + 1)));
+        for (let k = achados.length - 1; k >= 0; k--) if (fora.has(achados[k]!)) achados.splice(k, 1);
+        funil.autonomia = fora.size;
+      }
+    }
+  }
   // Padrão que só usa "pintura nova/usada" (Miguel Imóveis): a IA não promove pintura a "nova". Sem o vistoriador ter
   // escrito que é nova, sai "pintura usada" (Tiago, 17/11/2026).
   if (textoIa && /pintura usada/i.test(padraoImob) && /\bpinturas? novas?\b/i.test(textoIa) && !/\bnov[ao]s?\b/i.test(textoAtual)) {
@@ -1353,7 +1414,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     modeloInicial: modeloTexto,
     resultado: {
       ambiente_id: texto(item.ambiente_id), ambiente: nomeAmb, item: texto(item.nome),
-      texto_original: textoAtual, texto: textoAtual ? textoIa : "", alteracoes: alteracoesDaIa(r.alteracoes),
+      texto_original: textoAtual, texto: textoAtual ? textoIa : "", alteracoes,
       avisos, achados, modelo: modeloResumo.slice(0, 120),
     },
     resposta: {
