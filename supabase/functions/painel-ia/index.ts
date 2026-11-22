@@ -294,6 +294,8 @@ async function autonomiaNova(admin: SupabaseClient): Promise<Autonomia> {
   autonomiaMemo = { em: Date.now(), v };
   return v;
 }
+/** Observação da foto em tom de dúvida (não vira apontamento em item não crítico). */
+const HESITANTE = /\b(poss[ií]vel|possivelmente|parece|aparenta|verificar|confirmar|pode ser|talvez)\b/i;
 /** O texto novo guarda o texto de antes? (as palavras de antes, quase todas, continuam lá) */
 function guardaOTexto(antes: string, depois: string): boolean {
   const pal = (t: string) => semAcento(t).split(/[^a-z0-9]+/).filter((w) => w.length > 2);
@@ -1174,20 +1176,24 @@ function textoBiblioteca(todas: EntradaBib[], nomeItem: string, textoAtual: stri
 }
 
 // Teto de gasto por vistoria (rv_ia_teto_vistoria): passou do teto, o que falta vai no modo mínimo.
-const tetoMemo = new Map<string, { em: number; estourou: boolean; teto: number }>();
+// O gasto conta também o que já foi para o lote e ainda não voltou (rv_ia_teto_vistoria). A partir de 60% do teto, o
+// item crítico deixa de usar o modelo maior (cada chamada dele custa ~R$ 0,13) e vai no modelo do texto.
+const tetoMemo = new Map<string, { em: number; estourou: boolean; apertar: boolean; teto: number }>();
 async function politicaDaVistoria(admin: SupabaseClient, pol: Politica, vistoriaId: string): Promise<Politica> {
   if (pol.modo_efetivo === "minimo") return pol;
   let m = tetoMemo.get(vistoriaId);
-  if (!m || Date.now() - m.em > 30_000) {
+  if (!m || Date.now() - m.em > 5_000) {
     const { data, error } = await admin.rpc("rv_ia_teto_vistoria", { p_vistoria: vistoriaId });
-    const teto = Number((data as Json | null)?.teto), gasto = Number((data as Json | null)?.gasto);
-    m = { em: Date.now(), estourou: !error && teto > 0 && gasto >= teto, teto: teto > 0 ? teto : 0 };
+    const teto = Number((data as Json | null)?.teto), gasto = Number((data as Json | null)?.gasto) + (Number((data as Json | null)?.em_voo) || 0);
+    m = { em: Date.now(), estourou: !error && teto > 0 && gasto >= teto, apertar: !error && teto > 0 && gasto >= teto * 0.6, teto: teto > 0 ? teto : 0 };
     tetoMemo.set(vistoriaId, m);
     if (tetoMemo.size > 200) tetoMemo.delete(tetoMemo.keys().next().value as string);
   }
-  return m.estourou
-    ? { ...pol, modo_efetivo: "minimo", motivo: `Teto de IA por vistoria atingido (R$ ${m.teto.toFixed(2).replace(".", ",")}): os itens que faltam vão no modo mínimo.` }
-    : pol;
+  if (m.estourou) {
+    return { ...pol, modo_efetivo: "minimo", motivo: `Teto de IA por vistoria atingido (R$ ${m.teto.toFixed(2).replace(".", ",")}): os itens que faltam vão no modo mínimo.` };
+  }
+  if (m.apertar) return { ...pol, modelos: { ...pol.modelos, painel_critico: modeloPara(pol, "painel_texto") } };
+  return pol;
 }
 
 /** O funil de UM item (níveis 1–4). No modo lote lança AguardandoLote quando há pedidos esperando a IA. */
@@ -1303,8 +1309,11 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   const r: Json = rt?.json ?? { texto: "", alteracoes: [], avisos: [], achados: [], conferir_na_foto: [] };
   const conferir = textosDeLista(r.conferir_na_foto);
 
-  const achados: Achado[] = [...achadosCopiloto, ...achadosDeTexto(r.achados, comparar)];
-  const avisos = textosDeLista(r.avisos);
+  // Apontamento de gravidade baixa vindo do texto (forma, padrão, detalhe) vira aviso do item: a NOVA já reescreve no
+  // padrão, e esses eram ~12% dos apontamentos que ninguém resolvia (21/11/2026).
+  const doTexto = achadosDeTexto(r.achados, comparar);
+  const achados: Achado[] = [...achadosCopiloto, ...doTexto.filter((x) => x.gravidade !== "baixa")];
+  const avisos = [...textosDeLista(r.avisos), ...doTexto.filter((x) => x.gravidade === "baixa").map((x) => x.descricao)];
   // o que a IA já escreveu no texto a partir das fotos não vira achado "a foto mostra e o texto não cita"
   const textoNovo = typeof r.texto === "string" ? r.texto.trim() : "";
 
@@ -1344,6 +1353,13 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     if (criticoAqui && (vd.status === "ilegivel" || (vd.status !== "ok" && vd.confianca < 0.6))) {
       achados.push(revisaoHumana(rotulo, vd.motivo || vd.status, i, vd.nivel));
       funil.revisao_humana++;
+      continue;
+    }
+    // Menos apontamento (21/11/2026: 200+ por vistoria): em item não crítico, só vira apontamento o que a foto mostra
+    // com confiança de 70% ou mais e sem "possível / parece / verificar"; o resto fica como aviso no item.
+    const fraco = !criticoAqui && (vd.confianca < 0.7 || HESITANTE.test(vd.motivo));
+    if (vd.status === "suspeito" && fraco && !motivoCoberto(textoAtual, vd.motivo)) {
+      avisos.push(`Foto ${i + 1}: ${vd.motivo} (conferir).`);
       continue;
     }
     if (vd.status === "suspeito" && vd.confianca >= 0.6 && !motivoCoberto(textoAtual, vd.motivo) &&
@@ -1503,6 +1519,7 @@ function regras(v: Vistoria, entrada: Vistoria | null, fotos: Map<string, FotoIt
   const tipo = semAcento(texto(v.tipo));
   const saida = tipo === "saida" || tipo === "revistoria";
   const achados: Achado[] = [];
+  const fotosEmX: string[] = []; // um apontamento só por vistoria, no fim
   const ambientes = lista(s.ambientes);
   const itens = lista(s.itens);
   const nomeAmb = (a: Json) => [texto(a?.nome), texto(a?.complemento)].filter(Boolean).join(" ");
@@ -1541,10 +1558,14 @@ function regras(v: Vistoria, entrada: Vistoria | null, fotos: Map<string, FotoIt
       if (Number(i.cantos) === 1 && fs.length) {
         const cantos = new Set(fs.map((f) => f.marcacao).filter((m) => /^canto\s*[1-4]$/i.test(m)));
         if (cantos.size < 4) {
-          achados.push({ ...base, tipo: "fotos_em_x", gravidade: "baixa", descricao: `${rot}: fotos em X incompletas (${cantos.size}/4).` });
+          fotosEmX.push(`${rot} (${cantos.size}/4)`); // vira um apontamento só, no fim (abaixo)
         }
       }
     }
+  }
+  if (fotosEmX.length) {
+    achados.push({ origem: "regra", tipo: "fotos_em_x", gravidade: "baixa", item_id: null, ambiente_id: null,
+      descricao: `Fotos em X incompletas em ${fotosEmX.length} ${fotosEmX.length === 1 ? "item" : "itens"}: ${fotosEmX.slice(0, 12).join("; ")}${fotosEmX.length > 12 ? `; e mais ${fotosEmX.length - 12}` : ""}.` });
   }
 
   // Saída: todo item da entrada precisa existir na saída.
