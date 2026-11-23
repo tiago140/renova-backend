@@ -256,7 +256,16 @@ Deno.serve(async (req) => {
       const link = criouLogin ? await linkCriarSenha(email) : null;
       const { error: ea } = await admin.from("rv_cad_vist_pedidos").update({ situacao: "aprovado", decidido_por: quem, decidido_em: new Date().toISOString() }).eq("id", p.id);
       if (ea) throw ea;
-      return json({ ok: true, email, criou_login: criouLogin, link });
+      // "Juntar ao aprovar" (Tiago, 23/11/2026): o Master indicou que este vistoriador já existia com outro cadastro
+      // (ex.: o das planilhas, sem e-mail real). Tudo do antigo passa para este, que fica como o único login.
+      let juntou: unknown = null;
+      const juntarCom = String(b.juntar_com || "").trim().toLowerCase();
+      if (juntarCom && juntarCom !== email) {
+        const { data: j, error: ej } = await admin.rpc("rv_juntar_vistoriador", { p_velho: juntarCom, p_novo: email });
+        if (ej) return json({ ok: true, email, criou_login: criouLogin, link, aviso_juntar: `Aprovado, mas não deu para juntar: ${ej.message}` });
+        juntou = j;
+      }
+      return json({ ok: true, email, criou_login: criouLogin, link, juntou });
     }
 
     // Novo link "Criar minha senha" (o anterior venceu ou a pessoa esqueceu a senha): só o Master.
