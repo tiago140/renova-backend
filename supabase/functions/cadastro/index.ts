@@ -270,6 +270,98 @@ Deno.serve(async (req) => {
       return json({ ok: true, email, link: await linkCriarSenha(email) });
     }
 
+    // Pedido do link aberto de cadastro de CLIENTE (imobiliária) — Tiago, 23/11/2026. Só o Master aprova.
+    // Cria a imobiliária com os preços padrão (ou completa a que já tem o mesmo CNPJ, sem apagar nada que já existe)
+    // e o login ADM do responsável com senha aleatória; devolve o link "Criar minha senha". Nada é enviado.
+    if (b.acao === "aprovar_cliente") {
+      if (!master) return json({ message: "Só o Master aprova cadastros de cliente." }, 403);
+      const { data: p, error: ep } = await admin.from("rv_cad_cliente_pedidos").select("*").eq("id", String(b.id || "")).maybeSingle();
+      if (ep) throw ep;
+      if (!p) return json({ message: "Pedido não encontrado." }, 404);
+      if (p.situacao !== "pendente") return json({ message: "Este pedido já foi decidido." }, 409);
+      const d: any = p.dados || {};
+      const s = (v: unknown) => String(v ?? "").trim();
+      const so = (v: unknown) => s(v).replace(/\D/g, "");
+      const email = s(p.email_admin).toLowerCase();
+      if (!EMAIL.test(email)) return json({ message: "E-mail do responsável inválido." }, 400);
+      const outra = await admin.from("portal_imob_acessos").select("imob_id").eq("user_id", (await acharConta(email))?.id || "00000000-0000-0000-0000-000000000000").maybeSingle();
+      const nome = s(d.fantasia) || s(p.razao);
+      const { data: todas } = await admin.from("portal_imobiliarias").select("*");
+      let atual: any = (todas || []).find((i: any) => so(i.cnpj) === p.cnpj) || null;
+      if (outra.data && (!atual || outra.data.imob_id !== atual.id)) return json({ message: `O e-mail ${email} já é login de outra imobiliária (${outra.data.imob_id}). Peça outro e-mail ao cliente ou ajuste o acesso antes.` }, 409);
+      let id = atual?.id as string | undefined;
+      if (!id) {
+        id = nome.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "imob";
+        if ((todas || []).some((i: any) => i.id === id)) id += "-" + Date.now().toString(36).slice(-3);
+      }
+      const vazio = (v: unknown) => v == null || s(v) === "";
+      const pega = (campo: string, novo: unknown) => (atual && !vazio(atual[campo]) ? atual[campo] : (vazio(novo) ? null : novo));
+      const logradouro = s(d.logradouro);
+      const cadastroLink = {
+        pedido_id: p.id, recebido_em: p.criado_em, aprovado_em: new Date().toISOString(), aprovado_por: quem,
+        responsavel: { nome: s(d.resp_nome), cpf: s(d.resp_cpf), cargo: s(d.resp_cargo), email, whatsapp: s(d.resp_whats) },
+        financeiro: { nome: s(d.fin_nome), email: s(d.fin_email).toLowerCase(), whatsapp: s(d.fin_whats), pagamento: s(d.pagamento) },
+        operacional: { nome: s(d.op_nome), email: s(d.op_email).toLowerCase(), whatsapp: s(d.op_whats) },
+        inscricao_municipal: s(d.im), site: s(d.site), creci: s(d.creci), volume_mes: s(d.volume), sistema: s(d.sistema),
+        cidades: s(d.cidades), obs: s(d.obs), docs: p.docs, aceite_em: p.criado_em,
+      };
+      const ex = { ...(atual?.extra || {}) };
+      if (vazio(ex.razao)) ex.razao = s(p.razao);
+      if (vazio(ex.razao_social)) ex.razao_social = s(p.razao);
+      if (vazio(ex.contato)) ex.contato = s(d.fin_nome) || s(d.resp_nome);
+      if (vazio(ex.telefone)) { ex.telefone = so(d.fin_whats); ex.telefone_fonte = "cadastro_cliente"; }
+      if (atual && vazio(atual.email_fin)) ex.email_fin_fonte = "cadastro_cliente";
+      if (!atual) ex.email_fin_fonte = "cadastro_cliente";
+      ex.cadastro_link = cadastroLink;
+      const row: any = {
+        id, nome: atual?.nome || nome, regiao: pega("regiao", s(d.regiao)), cidade: pega("cidade", s(d.cidade).toUpperCase()),
+        cnpj: pega("cnpj", p.cnpj), email_fin: pega("email_fin", s(d.fin_email).toLowerCase()),
+        cep: pega("cep", so(d.cep)), endereco: pega("endereco", logradouro.toUpperCase()), numero: pega("numero", s(d.numero)),
+        complemento: pega("complemento", s(d.complemento)), bairro: pega("bairro", s(d.bairro)),
+        quer_nota: atual?.quer_nota ?? (d.nota === "sim" ? true : d.nota === "nao" ? false : null),
+        extra: ex, atualizado: new Date().toISOString(),
+      };
+      if (!atual) Object.assign(row, { aliases: [...new Set([nome, s(p.razao)].filter(Boolean))], moveis: 50, modo_cobranca: "mensal", endereco_em: new Date().toISOString(),
+        precos: { ENTRADA: { faixas: [{ ate: 100, valor: 110 }], ajusteAcima: 0, rotulo: "" }, SAIDA: { faixas: [{ ate: 150, valor: 120 }], ajusteAcima: 0, rotulo: "" }, REVISTORIA: { valor: 80 }, FRUSTRADA: { valor: 45 } } });
+      const { error: ei } = await admin.from("portal_imobiliarias").upsert(row, { onConflict: "id" });
+      if (ei) throw ei;
+      let conta = await acharConta(email);
+      let criouLogin = false;
+      if (!conta) {
+        const aleatoria = crypto.randomUUID() + crypto.randomUUID(); // ninguém conhece; ele cria a dele pelo link
+        const { data, error } = await admin.auth.admin.createUser({ email, password: aleatoria, email_confirm: true, user_metadata: { nome: s(d.resp_nome), tipo: "imobiliaria", trocar_senha: true } });
+        if (error) throw error;
+        conta = data.user; criouLogin = true;
+      }
+      const { error: e2 } = await admin.from("portal_imob_acessos").upsert({ user_id: conta!.id, imob_id: id, papel: "admin" }, { onConflict: "user_id" });
+      if (e2) throw e2;
+      const link = criouLogin ? await linkCriarSenha(email) : null;
+      const { error: ea } = await admin.from("rv_cad_cliente_pedidos").update({ situacao: "aprovado", decidido_por: quem, decidido_em: new Date().toISOString(), imob_id: id }).eq("id", p.id);
+      if (ea) throw ea;
+      return json({ ok: true, id, ja_existia: !!atual, email, criou_login: criouLogin, link });
+    }
+
+    // Abrir um documento enviado no cadastro de cliente (link de 10 minutos). Só o Master.
+    if (b.acao === "doc_cliente") {
+      if (!master) return json({ message: "Só o Master vê os documentos do cadastro." }, 403);
+      const caminho = String(b.caminho || "");
+      if (!/^pedidos\/[0-9a-f-]{36}\/[a-z_]+\.[a-z]{3,4}$/.test(caminho)) return json({ message: "Documento inválido." }, 400);
+      const { data, error } = await admin.storage.from("cadastros").createSignedUrl(caminho, 600);
+      if (error) throw error;
+      return json({ ok: true, url: data.signedUrl });
+    }
+
+    // Link "Criar minha senha" para o login ADM de uma imobiliária. Só o Master.
+    if (b.acao === "link_senha_imob") {
+      if (!master) return json({ message: "Só o Master gera o link de criar senha." }, 403);
+      const email = String(b.email || "").trim().toLowerCase();
+      const conta = EMAIL.test(email) ? await acharConta(email) : null;
+      if (!conta) return json({ message: "Este e-mail ainda não tem login." }, 404);
+      const { data: ac } = await admin.from("portal_imob_acessos").select("imob_id").eq("user_id", conta.id).maybeSingle();
+      if (!ac) return json({ message: "Este login não é de imobiliária." }, 409);
+      return json({ ok: true, email, link: await linkCriarSenha(email) });
+    }
+
     if (b.acao === "salvar_vistoriador") {
       const nome = String(b.nome || "").trim(); if (!nome) return json({ message: "Informe o nome." }, 400);
       const antigo = String(b.email_antigo || "").trim().toLowerCase();
