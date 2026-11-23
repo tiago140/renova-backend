@@ -64,7 +64,7 @@ begin
   end if;
   -- login antigo: bloqueado (não apagado), para ficar um único login
   if uid_v is not null then
-    update auth.users set banned_until = 'infinity'::timestamptz where id = uid_v;
+    update auth.users set banned_until = '2999-12-31 00:00:00+00'::timestamptz where id = uid_v; -- data fixa: 'infinity' quebra a leitura dos logins (GoTrue)
     c := c || jsonb_build_object('login_antigo', 'bloqueado');
   end if;
 
