@@ -5,6 +5,9 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "Content-Type": "application/json" } });
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Link "Criar minha senha" do vistoriador aprovado pelo cadastro aberto (Tiago, 23/11/2026): o Master copia e manda
+// (sem e-mail nem WhatsApp automáticos). O link entra no portal e obriga a criar a senha (trocar_senha); ela vale no app.
+const PORTAL_URL = "https://portal.renovavistoria.com.br/";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -64,6 +67,14 @@ Deno.serve(async (req) => {
     return out;
   };
   const acharConta = async (email: string) => (await contas()).find((y) => (y.email || "").toLowerCase() === email) || null;
+  // Link de uso único que entra no portal e cai direto em "Crie sua senha" (trocar_senha). Não manda e-mail.
+  const linkCriarSenha = async (email: string): Promise<string> => {
+    const conta = await acharConta(email);
+    if (conta) await admin.auth.admin.updateUserById(conta.id, { user_metadata: { ...(conta.user_metadata || {}), trocar_senha: true } });
+    const { data, error } = await admin.auth.admin.generateLink({ type: "recovery", email, options: { redirectTo: PORTAL_URL } });
+    if (error) throw error;
+    return data.properties.action_link;
+  };
   // cria a conta (senha provisória, troca no 1º acesso) ou troca a senha de quem já tem
   const garantirLogin = async (email: string, senha: string, meta: Record<string, unknown>) => {
     let conta = await acharConta(email);
@@ -192,6 +203,71 @@ Deno.serve(async (req) => {
       await garantirLogin(email, String(b.senha || ""), { nome, tipo: "equipe" });
       const { error } = await admin.from("gestores").upsert({ email, nome, papel, papeis }, { onConflict: "email" }); if (error) throw error;
       return json({ ok: true });
+    }
+
+    // Pedido do link aberto de cadastro de vistoriador (Tiago, 23/11/2026): só o Master aprova. Grava os dados
+    // (portal_membros + portal_membros_dados) e, se a pessoa ainda não tem login, cria com a senha provisória
+    // padrão; no 1º acesso ao portal ela é obrigada a trocar (trocar_senha) e a nova senha vale no app.
+    if (b.acao === "aprovar_pedido") {
+      if (!master) return json({ message: "Só o Master aprova cadastros de vistoriador." }, 403);
+      const { data: p, error: ep } = await admin.from("rv_cad_vist_pedidos").select("*").eq("id", String(b.id || "")).maybeSingle();
+      if (ep) throw ep;
+      if (!p) return json({ message: "Pedido não encontrado." }, 404);
+      if (p.situacao !== "pendente") return json({ message: "Este pedido já foi decidido." }, 409);
+      const d: any = p.dados || {};
+      const s = (v: unknown) => String(v ?? "").trim();
+      const email = s(p.email).toLowerCase();
+      if (!EMAIL.test(email)) return json({ message: "E-mail do pedido inválido." }, 400);
+      const regioes: string[] = (Array.isArray(d.regioes) ? d.regioes : []).map(s).filter(Boolean);
+      const { data: atual } = await admin.from("portal_membros").select("email,nome,regiao,apelidos").eq("email", email).maybeSingle();
+      if (!atual) {
+        const { error } = await admin.from("portal_membros").insert({
+          email, nome: s(d.apelido) || s(d.nome_completo), regiao: regioes[0] || null, regioes_extra: regioes.slice(1),
+          apelidos: [], ativo: true, papel: "vistoriador", extras: {},
+        });
+        if (error) throw error;
+      } else {
+        const { error } = await admin.from("portal_membros").update({ ativo: true, ...(atual.regiao ? {} : { regiao: regioes[0] || null }) }).eq("email", email);
+        if (error) throw error;
+      }
+      const titular = d.conta_de_outro ? `${s(d.titular_nome)} (${s(d.titular_cpf)})` : null;
+      const { error: ed } = await admin.from("portal_membros_dados").upsert({
+        email, nome_completo: s(d.nome_completo), cpf: s(d.cpf), telefone: s(d.whatsapp), placa: s(d.placa) || null,
+        pix_tipo: s(d.pix_tipo), pix_chave: s(d.pix_chave), banco: s(d.banco), agencia: s(d.agencia), conta: s(d.conta),
+        tipo_conta: s(d.tipo_conta), titular,
+        extras: {
+          apelido: s(d.apelido), rg: s(d.rg), cnh: s(d.cnh), nascimento: s(d.nascimento), cnpj_mei: s(d.cnpj_mei),
+          endereco: { cep: s(d.cep), logradouro: s(d.logradouro), numero: s(d.numero), complemento: s(d.complemento), bairro: s(d.bairro), cidade: s(d.cidade), uf: s(d.uf) },
+          regioes, veiculo: s(d.veiculo), celular: s(d.celular), aceite_lgpd_em: p.criado_em, pedido_id: p.id,
+        },
+        atualizado: new Date().toISOString(), atualizado_por: quem,
+      }, { onConflict: "email" });
+      if (ed) throw ed;
+      let criouLogin = false;
+      if (!(await acharConta(email))) {
+        const aleatoria = crypto.randomUUID() + crypto.randomUUID(); // ninguém conhece; ele cria a dele pelo link
+        const { error } = await admin.auth.admin.createUser({
+          email, password: aleatoria, email_confirm: true,
+          user_metadata: { nome: s(d.apelido) || s(d.nome_completo), tipo: "vistoriador", trocar_senha: true },
+        });
+        if (error) throw error;
+        criouLogin = true;
+      }
+      const link = criouLogin ? await linkCriarSenha(email) : null;
+      const { error: ea } = await admin.from("rv_cad_vist_pedidos").update({ situacao: "aprovado", decidido_por: quem, decidido_em: new Date().toISOString() }).eq("id", p.id);
+      if (ea) throw ea;
+      return json({ ok: true, email, criou_login: criouLogin, link });
+    }
+
+    // Novo link "Criar minha senha" (o anterior venceu ou a pessoa esqueceu a senha): só o Master.
+    if (b.acao === "link_senha") {
+      if (!master) return json({ message: "Só o Master gera o link de criar senha." }, 403);
+      const email = String(b.email || "").trim().toLowerCase();
+      if (!EMAIL.test(email)) return json({ message: "E-mail inválido." }, 400);
+      const { data: m } = await admin.from("portal_membros").select("email").eq("email", email).maybeSingle();
+      if (!m) return json({ message: "Não é vistoriador cadastrado." }, 404);
+      if (!(await acharConta(email))) return json({ message: "Este vistoriador ainda não tem login. Aprove o cadastro dele primeiro." }, 409);
+      return json({ ok: true, email, link: await linkCriarSenha(email) });
     }
 
     if (b.acao === "salvar_vistoriador") {
