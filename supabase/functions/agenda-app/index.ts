@@ -167,6 +167,12 @@ function enderecoSemCodigo(s: string | null): string {
   return chaveEndereco((s ?? "").replace(/^(\s*\d{3,7}\s*-\s*)+/, ""));
 }
 
+/** Os dois endereços (sem códigos) começam igual — rua e número, ~12 caracteres. */
+function mesmoComeco(a: string, b: string): boolean {
+  const n = Math.min(12, a.length, b.length);
+  return n >= 8 && a.slice(0, n) === b.slice(0, n);
+}
+
 function acharOrigem(l: Linha, tipos: string[], candidatas: Candidata[]): Candidata | null {
   const imovel = chaveEndereco(l.imovel);
   if (imovel.length < 6) return null;
@@ -175,6 +181,8 @@ function acharOrigem(l: Linha, tipos: string[], candidatas: Candidata[]): Candid
   if (cod) {
     for (const c of candidatas) {
       if (!tipos.includes(c.tipo) || codigoImovel(c.endereco) !== cod) continue;
+      // Entrada importada da Guess (Tiago, 23/11/2026): o código se repete; só vale se a rua e o número também baterem.
+      if (c.origem_externa === "guess" && !mesmoComeco(enderecoSemCodigo(l.imovel), enderecoSemCodigo(c.endereco))) continue;
       const ce = chaveEndereco(c.empresa ?? "");
       if (!emp || !ce || ce === emp) return c;
     }
