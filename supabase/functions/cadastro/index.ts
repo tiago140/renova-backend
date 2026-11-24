@@ -350,6 +350,32 @@ Deno.serve(async (req) => {
       return json({ ok: true, id, ja_existia: !!atual, email, criou_login: criouLogin, link });
     }
 
+    // Senhas provisórias em lote (Tiago, 23/11/2026): para os vistoriadores que ainda não criaram a própria senha.
+    // Uma senha DIFERENTE e aleatória por pessoa (nunca uma senha igual para todos), com troca obrigatória no 1º acesso
+    // ao portal (trocar_senha). Devolve a lista para o Master mandar pelo WhatsApp; nada é enviado por e-mail.
+    if (b.acao === "senhas_provisorias") {
+      if (!master) return json({ message: "Só o Master gera senhas provisórias." }, 403);
+      const emails: string[] = [...new Set((Array.isArray(b.emails) ? b.emails : []).map((x: unknown) => String(x || "").trim().toLowerCase()).filter((x: string) => EMAIL.test(x)))].slice(0, 100) as string[];
+      if (!emails.length) return json({ message: "Escolha pelo menos um vistoriador." }, 400);
+      const { data: membros } = await admin.from("portal_membros").select("email,nome,papel,ativo").in("email", emails);
+      const ALF = "abcdefghjkmnpqrstuvwxyz23456789";
+      const gerar = () => { const r = new Uint32Array(6); crypto.getRandomValues(r); return "rv-" + [...r].map((x) => ALF[x % ALF.length]).join(""); };
+      const feitos: { email: string; nome: string; senha: string }[] = [];
+      const pulados: { email: string; motivo: string }[] = [];
+      for (const email of emails) {
+        const m = (membros || []).find((x: any) => x.email === email);
+        if (!m || m.papel === "gestor") { pulados.push({ email, motivo: "não é vistoriador" }); continue; }
+        const conta = await acharConta(email);
+        if (!conta) { pulados.push({ email, motivo: "ainda sem login (aprove o cadastro antes)" }); continue; }
+        if (!conta.user_metadata?.trocar_senha && !b.forcar) { pulados.push({ email, motivo: "já criou a própria senha" }); continue; }
+        const senha = gerar();
+        const { error } = await admin.auth.admin.updateUserById(conta.id, { password: senha, user_metadata: { ...(conta.user_metadata || {}), trocar_senha: true } });
+        if (error) { pulados.push({ email, motivo: error.message }); continue; }
+        feitos.push({ email, nome: m.nome, senha });
+      }
+      return json({ ok: true, feitos, pulados });
+    }
+
     // Abrir um documento enviado no cadastro de cliente (link de 10 minutos). Só o Master.
     if (b.acao === "doc_cliente") {
       if (!master) return json({ message: "Só o Master vê os documentos do cadastro." }, 403);
