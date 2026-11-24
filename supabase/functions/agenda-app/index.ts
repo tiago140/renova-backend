@@ -416,6 +416,13 @@ Deno.serve(async (req) => {
       .order("inicio", { ascending: true, nullsFirst: false })
       .limit(LIMITE);
 
+  // Vistorias de TREINO (Tiago, 23/11/2026): no 1º acesso cria a entrada e a saída de treino do vistoriador
+  // (Renova · Rua Luiza Lopes de Melo Braga, 366 · Sorocaba, fictícia) e liga a saída à entrada quando ela é concluída.
+  if (!novidades) {
+    const t = await admin.rpc("rv_treino_garantir", { p_email: email });
+    if (t.error) console.error("agenda-app: treino", t.error.message);
+  }
+
   const proprias = await consulta().ilike("vist_email", escaparLike(email));
   if (proprias.error) {
     console.error("agenda-app: erro lendo portal_agenda", proprias.error);
@@ -548,7 +555,7 @@ Deno.serve(async (req) => {
       const indicada = porId.get(texto(l.origem_id).toLowerCase());
       // PDF da vistoria inicial anexado no agendamento (sem origem indicada): vale o PDF, sem procurar pelo endereço.
       const comPdf = !indicada && texto(l.entrada_pdf_path ?? null) !== "";
-      const achada = indicada ?? (comPdf ? null : acharOrigem(l, tiposOrigem(texto(l.tipo))!, candidatas));
+      const achada = indicada ?? (comPdf || texto(l.id).startsWith("treino-") ? null : acharOrigem(l, tiposOrigem(texto(l.tipo))!, candidatas)); // treino: só a entrada de treino da própria pessoa
       if (achada) origens.set(l.id, paraOrigem(achada));
     }
   }

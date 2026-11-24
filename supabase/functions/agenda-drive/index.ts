@@ -34,7 +34,8 @@ Deno.serve(async (req) => {
       semCad.add(String(nome).trim()); return null;
     };
 
-    const { data: po } = await db.from('portal_agenda').select('*').in('dia', dias);
+    const { data: po0 } = await db.from('portal_agenda').select('*').in('dia', dias);
+    const po = (po0 || []).filter((o: any) => !String(o.id).startsWith('treino-')); // vistorias de treino do app: fora da planilha
     const rnPor = (lista: any[], kf: (x: any) => string, hf: (x: any) => string) => { const g: Record<string, any[]> = {}; lista.forEach(x => (g[kf(x)] = g[kf(x)] || []).push(x)); const out = new Map<string, any>(); Object.entries(g).forEach(([k, xs]) => xs.sort((a, c) => hf(a).localeCompare(hf(c))).forEach((x, i) => out.set(k + '#' + i, x))); return out; };
     const P = rnPor(itens, (x: any) => x.dia + '|' + chave(x.imovel), (x: any) => x.hora);
     const O = rnPor(po || [], (x: any) => x.dia + '|' + chave(x.imovel), (x: any) => String(x.inicio || ''));
@@ -62,7 +63,7 @@ Deno.serve(async (req) => {
       }
     }
     if (inserir.length) { const { error } = await db.from('portal_agenda').upsert(inserir, { onConflict: 'id', ignoreDuplicates: true }); if (error) throw error; novas = inserir.length; }
-    const tirar = (po || []).filter((o: any) => !usados.has(o.id)).map((o: any) => o.id);
+    const tirar = (po || []).filter((o: any) => !usados.has(o.id) && !String(o.id).startsWith('treino-')).map((o: any) => o.id); // treino do app nunca sai (23/11/2026)
     if (tirar.length) { const { error } = await db.from('portal_agenda').delete().in('id', tirar); if (error) throw error; }
     const r = { ok: true, dias, novas, alteradas, tiradas: tirar.length, nomes_sem_cadastro: [...semCad] };
     if (novas || alteradas || tirar.length) await db.from('portal_sync_log').insert({ origem: 'drive', destino: 'portal', assunto: 'agenda da planilha', detalhe: r, ok: true });
