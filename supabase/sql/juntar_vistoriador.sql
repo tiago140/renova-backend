@@ -78,3 +78,8 @@ begin
 end $$;
 revoke all on function public.rv_juntar_vistoriador(text, text) from public, anon;
 grant execute on function public.rv_juntar_vistoriador(text, text) to authenticated;
+
+-- 24/11/2026: a junção também leva a agenda e as demais ligações pelo e-mail (aplicado como migration
+-- juntar_vistoriador_agenda, que insere este bloco antes de "select id into uid_v ..."):
+--   portal_agenda.vist_email, rv_agenda_atribuicoes.vist_email, rv_equipe_vistoria.lider_email, portal_checkins,
+--   portal_garantias, portal_releitura, fin_nfs, app_fotos, rv_avaliacoes_vistoriador, app_vistorias_partes, portal_rescisoes.
