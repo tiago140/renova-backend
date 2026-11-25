@@ -1,5 +1,6 @@
 // financeiro: IA da Gestão financeira (só o Master). Lê notas fiscais recebidas (PDF/XML) e analisa o DRE.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { fetchIa } from "../_compartilhado/anthropic.ts"; // chave sem workspace: o servidor resolve sozinho (25/11/2026)
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "Content-Type": "application/json" } });
@@ -9,7 +10,7 @@ const db = createClient(URL_SB, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { au
 async function chave() { const e = (Deno.env.get("CORRECA0_ANTHROPIC_API_KEY") || Deno.env.get("CORRECAO_ANTHROPIC_API_KEY") || Deno.env.get("ANTHROPIC_API_KEY")); if (e) return e; const { data } = await db.from("portal_segredos").select("valor").eq("chave", "anthropic_api_key").maybeSingle(); return data?.valor || null; }
 async function claude(system: string, content: unknown, max = 2000) {
   const key = await chave(); if (!key) throw new Error("IA sem chave configurada.");
-  const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: max, system, messages: [{ role: "user", content }] }) });
+  const r = await fetchIa("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: max, system, messages: [{ role: "user", content }] }) });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error("IA: " + (j?.error?.message || r.status));
   return (j.content || []).map((c: any) => c.text || "").join("");
 }

@@ -104,6 +104,62 @@ function cabecalhos(chave: string, comFallback: boolean): Record<string, string>
   return h;
 }
 
+// ---------------------------------------------------------------------------
+// Workspace (25/11/2026). Chave criada SEM workspace: a Anthropic exige o cabeçalho anthropic-workspace-id em cada
+// pedido (400 "This API key is not scoped to a workspace…"). Em vez de depender de como a chave foi criada, o servidor
+// descobre o workspace sozinho com a própria chave (lista de workspaces da organização; fica com o padrão) e repete o
+// pedido. Quem quiser fixar outro: segredo ANTHROPIC_WORKSPACE_ID. Chave já presa a um workspace nem passa por aqui.
+let workspaceCache: string | null = null;
+let workspaceProcurado = false;
+
+function workspaceFixo(): string {
+  return (Deno.env.get("ANTHROPIC_WORKSPACE_ID") || Deno.env.get("CORRECA0_ANTHROPIC_WORKSPACE_ID") || "").trim();
+}
+
+async function descobrirWorkspace(chave: string): Promise<string | null> {
+  const fixo = workspaceFixo();
+  if (fixo) return fixo;
+  if (workspaceProcurado) return workspaceCache;
+  workspaceProcurado = true;
+  try {
+    const lista = async (comPadrao: boolean): Promise<{ id: string; nome: string }[] | null> => {
+      const r = await fetch(`https://api.anthropic.com/v1/organizations/workspaces?include_default=${comPadrao}&limit=100`, {
+        headers: { Authorization: `Bearer ${chave}`, "anthropic-version": "2026-10-21" }, signal: AbortSignal.timeout(15_000),
+      });
+      if (!r.ok) { console.error("Anthropic workspaces", r.status, (await r.text().catch(() => "")).slice(0, 300)); return null; }
+      const j = await r.json().catch(() => null);
+      // deno-lint-ignore no-explicit-any
+      return Array.isArray(j?.data) ? j.data.filter((w: any) => !w?.archived_at).map((w: any) => ({ id: String(w.id), nome: String(w.name || "") })) : null;
+    };
+    const todos = await lista(true);
+    if (!todos?.length) return null;
+    const outros = (await lista(false)) ?? [];
+    const escolhido = todos.find((w) => !outros.some((o) => o.id === w.id)) ?? todos[0]; // o padrão é o que só aparece com include_default
+    workspaceCache = escolhido.id;
+    console.log("Anthropic: workspace em uso", escolhido.id, escolhido.nome || "(padrão)", todos.length > 1 ? `(de ${todos.length})` : "");
+    return workspaceCache;
+  } catch (e) {
+    console.error("Anthropic workspaces", String(e));
+    return null;
+  }
+}
+
+/** fetch para a API da Anthropic que resolve a chave sem workspace: manda o cabeçalho quando já sabe o workspace e, na
+ *  recusa 400 que pede o anthropic-workspace-id, descobre o workspace e repete o pedido uma vez. */
+export async function fetchIa(url: string, init: RequestInit = {}): Promise<Response> {
+  const base = { ...((init.headers ?? {}) as Record<string, string>) };
+  const chave = base["x-api-key"] || (base["Authorization"] || base["authorization"] || "").replace(/^Bearer\s+/i, "");
+  const com = (ws: string | null) => (ws ? { ...init, headers: { ...base, "anthropic-workspace-id": ws } } : init);
+  const conhecido = workspaceFixo() || workspaceCache;
+  const r = await fetch(url, com(conhecido || null));
+  if (r.status !== 400 || conhecido || !chave) return r;
+  const texto = await r.clone().text().catch(() => "");
+  if (!texto.includes("anthropic-workspace-id")) return r;
+  const ws = await descobrirWorkspace(chave);
+  if (!ws) return r;
+  return await fetch(url, com(ws));
+}
+
 /** Parâmetros de um pedido à Messages API (o mesmo corpo da chamada síncrona e de cada pedido de um lote).
  * `lote` = true tira o fallback no servidor: a Batches API não aceita o parâmetro (recusa volta como recusa). */
 export function corpoAnthropic(o: Omit<OpcoesChamada, "timeoutMs" | "msgTempo" | "recusados" | "msgRecusado">, lote = false): Record<string, unknown> {
@@ -133,7 +189,7 @@ export async function chamarAnthropic(chave: string, o: OpcoesChamada): Promise<
   const corpo = corpoAnthropic(o);
   let resp: Response;
   try {
-    resp = await fetch(URL_API, {
+    resp = await fetchIa(URL_API, {
       method: "POST",
       signal: controle.signal,
       headers,
@@ -188,7 +244,7 @@ export async function criarLote(chave: string, pedidos: PedidoLote[]): Promise<E
   if (!pedidos.length) return falha(400, "Lote vazio.");
   let resp: Response;
   try {
-    resp = await fetch(URL_LOTES, {
+    resp = await fetchIa(URL_LOTES, {
       method: "POST",
       headers: cabecalhos(chave, false),
       body: JSON.stringify({ requests: pedidos }),
@@ -212,7 +268,7 @@ export async function criarLote(chave: string, pedidos: PedidoLote[]): Promise<E
 export async function lerLote(chave: string, id: string): Promise<EstadoLote | FalhaIa> {
   let resp: Response;
   try {
-    resp = await fetch(`${URL_LOTES}/${encodeURIComponent(id)}`, { headers: cabecalhos(chave, false), signal: AbortSignal.timeout(30_000) });
+    resp = await fetchIa(`${URL_LOTES}/${encodeURIComponent(id)}`, { headers: cabecalhos(chave, false), signal: AbortSignal.timeout(30_000) });
   } catch {
     return falha(504, "Não foi possível consultar o lote.");
   }
@@ -233,7 +289,7 @@ export async function resultadosLote(chave: string, lote: EstadoLote): Promise<R
   const url = lote.results_url || `${URL_LOTES}/${encodeURIComponent(lote.id)}/results`;
   let resp: Response;
   try {
-    resp = await fetch(url, { headers: cabecalhos(chave, false), signal: AbortSignal.timeout(90_000) });
+    resp = await fetchIa(url, { headers: cabecalhos(chave, false), signal: AbortSignal.timeout(90_000) });
   } catch {
     return falha(504, "Não foi possível baixar os resultados do lote.");
   }
