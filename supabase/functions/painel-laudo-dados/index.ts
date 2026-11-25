@@ -358,8 +358,9 @@ async function vistoriadoresDoLaudo(linha: Json, rev: Json): Promise<{ quem: Jso
 /** Mesma regra do app (miniaturaNoServidor): `{vistoria}/{foto}.mini.jpg`. */
 const mini = (c: string) => c.replace(/\.[^./]*$/, "") + ".mini.jpg";
 
-/** Código do cliente (ex.: CA0028) do agendamento — vai no laudo no lugar do REVIST (Tiago 06/11/2026).
- *  rv_codigo_cliente_agenda: o do agendamento → o do cadastro do imóvel → o escrito no endereço. null = usa o REVIST. */
+/** Código do contrato (o código da imobiliária, ex.: CA0028) do agendamento. Desde 25/11/2026 o laudo mostra os DOIS:
+ *  o da Renova (REVIST) no título e no rodapé, e este no cartão ("Código do contrato"). Antes ele substituía o REVIST.
+ *  rv_codigo_cliente_agenda: o do agendamento → o do cadastro do imóvel → o escrito no endereço. null = sem código. */
 async function codigoCliente(agendaId: string | null | undefined): Promise<string | null> {
   if (!agendaId) return null;
   const r = await admin.rpc("rv_codigo_cliente_agenda", { p_agenda: agendaId });
@@ -382,7 +383,7 @@ async function carregarOrigem(oid: string): Promise<Json> {
   ]);
   return {
     agenda_id: ol.agenda_id, agenda: oag,
-    entrada: { snapshot: ol.snapshot, codigo_rv: ocli ?? orv?.codigo_rv ?? oag?.codigo_rv ?? null, fotos_servidor: ofotos,
+    entrada: { snapshot: ol.snapshot, codigo_rv: orv?.codigo_rv ?? oag?.codigo_rv ?? ocli ?? null, fotos_servidor: ofotos,
                correcoes: ocorr },
   };
 }
@@ -421,8 +422,8 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     codigoCliente(linha.agenda_id),
     vistoriadoresDoLaudo(linha, rev),
   ]);
-  // No laudo vai o código do cliente (ex.: CA0028); sem ele, o REVIST de antes.
-  const codigo = cli ?? rev.codigo_rv ?? ag?.codigo_rv ?? null;
+  // Código do laudo = o da Renova (REVIST). O da imobiliária (cli) vai à parte, como "código do contrato".
+  const codigo = rev.codigo_rv ?? ag?.codigo_rv ?? null;
   const imobId = rev.imob_id ?? ag?.imob_id ?? null;
   const nomes: Record<string, string> = {};
   for (const m of (msr as Json)?.data ?? []) if (m.nome && m.email) nomes[String(m.email).toLowerCase()] = m.nome;
@@ -439,6 +440,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     ult?.caminho ? assinar(BUCKET_LAUDOS, ult.caminho, VALIDADE_WEB_S) : Promise.resolve(null),
   ]);
   if (ult?.caminho) ult.url = ultUrl;
+  agendamento.codigo_contrato = cli ?? null; // código da imobiliária: cartão "Código do contrato" do laudo
   // saída/revistoria sem garantia no próprio agendamento: a do contrato da vistoria de origem
   if (!agendamento.garantia && origem?.agenda_id) agendamento.garantia = (await dadosAgendamento(origem.agenda)).garantia;
   // vistoria sem agendamento (ou com o agendamento apagado): a garantia gravada no próprio laudo
