@@ -335,15 +335,19 @@ Deno.serve(async (req) => {
         const { data: rr } = await db.from("portal_rescisoes").select("*").eq("id", s.rescisao_id).maybeSingle();
         if (b.acao === "sinistro_analisar") { const { data: ds } = await db.from("portal_resc_docs").select("id").eq("rescisao_id", s.rescisao_id); const s2 = { ...s, docs: (ds || []).map((d: any) => d.id) }; const risco = await iaSinistro(s2, rr); await db.from("portal_sinistros").update({ risco, atualizado: new Date().toISOString() }).eq("id", s.id); return json({ ok: true, risco }); }
         if (b.acao === "sinistro_zip") { const zz = await montarZip(s, rr); const { data: su } = await db.storage.from("rescisoes").createSignedUrl(zz.path, 3600, { download: `sinistro-${s.numero}.zip` }); return json({ ok: true, url: su?.signedUrl, zip_path: zz.path, bytes: zz.bytes, arquivos: zz.arquivos }); }
-        if (!s.corretora_id || !s.contato_id) return json({ ok: false, motivo: "Escolha a corretora e o contato antes de enviar." }, 400);
+        // Sem corretora cadastrada no portal (Tiago, 25/11/2026): o fluxo não trava. O portal monta o ZIP, devolve o link para
+        // baixar e marca como enviado "por fora"; a imobiliária manda à seguradora pelo canal dela.
+        const fora = (!s.corretora_id || !s.contato_id) && b.sem_corretora === true;
+        if ((!s.corretora_id || !s.contato_id) && !fora) return json({ ok: false, motivo: "Escolha a corretora e o contato antes de enviar." }, 400);
         const zz = await montarZip(s, rr); s.docs = zz.docs;
         if (!zz.arquivos) return json({ ok: false, motivo: "Nenhum documento no processo." }, 400);
         await db.from("portal_sinistros").update({ status: "enviado", enviado_em: new Date().toISOString(), atualizado: new Date().toISOString() }).eq("id", s.id);
-        await db.from("portal_sinistro_eventos").insert({ sinistro_id: s.id, tipo: "status", autor_tipo: gest ? "renova" : "imobiliaria", autor_nome: eu.user.email, texto: `Sinistro enviado à corretora com ${zz.arquivos} arquivo(s) num ZIP único, organizado item a item.` });
-        await db.from("portal_rescisao_eventos").insert({ rescisao_id: s.rescisao_id, tipo: "sistema", autor_tipo: "sistema", texto: `Sinistro nº ${s.numero} enviado à corretora.`, interno: true });
+        await db.from("portal_sinistro_eventos").insert({ sinistro_id: s.id, tipo: "status", autor_tipo: gest ? "renova" : "imobiliaria", autor_nome: eu.user.email, texto: fora ? `ZIP com ${zz.arquivos} arquivo(s) baixado para envio por fora do portal (sem corretora cadastrada). Sinistro marcado como enviado.` : `Sinistro enviado à corretora com ${zz.arquivos} arquivo(s) num ZIP único, organizado item a item.` });
+        await db.from("portal_rescisao_eventos").insert({ rescisao_id: s.rescisao_id, tipo: "sistema", autor_tipo: "sistema", texto: fora ? `Sinistro nº ${s.numero}: ZIP baixado e enviado por fora do portal.` : `Sinistro nº ${s.numero} enviado à corretora.`, interno: true });
         const { data: im } = await db.from("portal_imobiliarias").select("nome").eq("id", s.imob_id).maybeSingle();
-        await notificarCorretora(s, rr, `Sinistro nº ${s.numero} · ${im?.nome || ""}`, `${im?.nome || "A imobiliária"} enviou o sinistro nº ${s.numero} do imóvel ${rr?.imovel || ""}, com ${zz.arquivos} arquivo(s) num ZIP único.`);
+        if (!fora) await notificarCorretora(s, rr, `Sinistro nº ${s.numero} · ${im?.nome || ""}`, `${im?.nome || "A imobiliária"} enviou o sinistro nº ${s.numero} do imóvel ${rr?.imovel || ""}, com ${zz.arquivos} arquivo(s) num ZIP único.`);
         await db.rpc("portal_notificar", { p_para: "equipe", p_titulo: `Sinistro nº ${s.numero} enviado`, p_texto: `${im?.nome || ""} · ${rr?.imovel || ""}`, p_tab: "rescisoes", p_ref: s.rescisao_id });
+        if (fora) { const { data: su } = await db.storage.from("rescisoes").createSignedUrl(zz.path, 3600, { download: `sinistro-${s.numero}.zip` }); return json({ ok: true, url: su?.signedUrl, fora: true }); }
         return json({ ok: true });
       }
       const { data: r } = await u.from("portal_rescisoes").select("*").eq("id", b.id).maybeSingle(); // RLS: só quem pode ver
