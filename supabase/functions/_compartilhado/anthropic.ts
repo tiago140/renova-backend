@@ -153,20 +153,40 @@ async function descobrirWorkspace(chave: string): Promise<string | null> {
   }
 }
 
-/** fetch para a API da Anthropic que resolve a chave sem workspace: manda o cabeçalho quando já sabe o workspace e, na
- *  recusa 400 que pede o anthropic-workspace-id, descobre o workspace e repete o pedido uma vez. */
+/** Chaves novas (pessoais, "sk-ant-usr…") são recusadas no cabeçalho antigo x-api-key e aceitas como Authorization: Bearer,
+ *  que é a forma indicada hoje pela Anthropic. Depois da primeira vez que só o Bearer passa, fica nele. */
+let usarBearer = false;
+
+/** fetch para a API da Anthropic que se ajusta sozinho à chave cadastrada:
+ *  1) 401 com x-api-key → repete como Authorization: Bearer (chave nova);
+ *  2) 400 pedindo o anthropic-workspace-id (chave sem workspace) → descobre o workspace e repete com o cabeçalho. */
 export async function fetchIa(url: string, init: RequestInit = {}): Promise<Response> {
   const base = { ...((init.headers ?? {}) as Record<string, string>) };
   const chave = base["x-api-key"] || (base["Authorization"] || base["authorization"] || "").replace(/^Bearer\s+/i, "");
-  const com = (ws: string | null) => (ws ? { ...init, headers: { ...base, "anthropic-workspace-id": ws } } : init);
-  const conhecido = workspaceFixo() || workspaceCache;
-  const r = await fetch(url, com(conhecido || null));
-  if (r.status !== 400 || conhecido || !chave) return r;
-  const texto = await r.clone().text().catch(() => "");
-  if (!texto.includes("anthropic-workspace-id")) return r;
-  const ws = await descobrirWorkspace(chave);
-  if (!ws) return r;
-  return await fetch(url, com(ws));
+  const montar = (ws: string | null, bearer: boolean): RequestInit => {
+    const h = { ...base };
+    if (bearer && h["x-api-key"]) { delete h["x-api-key"]; h["Authorization"] = `Bearer ${chave}`; }
+    if (ws) h["anthropic-workspace-id"] = ws;
+    return { ...init, headers: h };
+  };
+  let ws: string | null = workspaceFixo() || workspaceCache || null;
+  let r = await fetch(url, montar(ws, usarBearer));
+  if (r.status === 401 && !usarBearer && base["x-api-key"]) {
+    const r2 = await fetch(url, montar(ws, true));
+    if (r2.status === 401) { await r2.body?.cancel().catch(() => {}); return r; }
+    usarBearer = true;
+    console.log("Anthropic: chave aceita como Authorization: Bearer (recusada em x-api-key)");
+    await r.body?.cancel().catch(() => {});
+    r = r2;
+  }
+  if (r.status === 400 && !ws && chave) {
+    const texto = await r.clone().text().catch(() => "");
+    if (texto.includes("anthropic-workspace-id")) {
+      ws = await descobrirWorkspace(chave);
+      if (ws) { await r.body?.cancel().catch(() => {}); return await fetch(url, montar(ws, usarBearer)); }
+    }
+  }
+  return r;
 }
 
 /** Parâmetros de um pedido à Messages API (o mesmo corpo da chamada síncrona e de cada pedido de um lote).
