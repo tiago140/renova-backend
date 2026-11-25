@@ -79,6 +79,7 @@ declare
   v_gar text;
   v_partes jsonb;
   v_cod text;
+  v_extras text[];
   v_mud text[] := '{}';
   v_eu text := public.app_meu_email();
 begin
@@ -172,6 +173,12 @@ begin
            else a.obs end;
   v_gar := case when p_dados ? 'garantia' then public.rv_garantia_codigo(p_dados ->> 'garantia') else a.garantia end;
   v_partes := case when p_dados ? 'partes' then nullif(public.rv_partes_validas(p_dados -> 'partes'), '[]'::jsonb) else a.partes end;
+  -- Entrada não fica sem garantia (Tiago, 25/11/2026). Com manter_quando a validação geral não roda: confere aqui.
+  if (case when v_proprio then val ->> 'tipo' else a.tipo end) = 'ENTRADA' and v_gar is null then
+    raise exception 'Vistoria de entrada: informe a garantia locatícia (ou "Sem garantia").' using errcode = '22023';
+  end if;
+  -- Serviços extras do agendamento (telhado, drone): agenda_extras.sql.
+  v_extras := case when p_dados ? 'extras' then public.rv_agenda_extras_validos(p_dados -> 'extras') else a.extras end;
 
   if (val ->> 'dia')::date is distinct from a.dia or val ->> 'inicio' is distinct from a.inicio then
     perform public.rv_conferir_capacidade((val ->> 'dia')::date, a.grupo, val ->> 'inicio', a.id);
@@ -183,7 +190,7 @@ begin
     m2 = v_m2, mobilia = v_mob, mobiliado = case when v_mob is null then x.mobiliado else v_mob <> 'sem' end, planejados = v_plan,
     chaves_local = case when p_dados ? 'chaves_local' then nullif(p_dados ->> 'chaves_local', '') else x.chaves_local end,
     chaves_contato = case when p_dados ? 'chaves_contato' then nullif(btrim(coalesce(p_dados ->> 'chaves_contato', '')), '') else x.chaves_contato end,
-    garantia = v_gar, partes = v_partes, obs = v_obs,
+    garantia = v_gar, partes = v_partes, obs = v_obs, extras = v_extras,
     imovel_id = case when v_troca then case when v_alheio then null else im.id end else x.imovel_id end,
     imovel = case when v_troca then public.rv_endereco_texto(im.id) else x.imovel end,
     bairro = case when not v_troca then x.bairro
@@ -219,6 +226,9 @@ begin
   if n.garantia is distinct from a.garantia then v_mud := v_mud || 'garantia'::text; end if;
   if n.partes is distinct from a.partes then v_mud := v_mud || 'partes do contrato'::text; end if;
   if n.obs is distinct from a.obs then v_mud := v_mud || 'observações'::text; end if;
+  if n.extras is distinct from a.extras then
+    v_mud := v_mud || ('extras: ' || coalesce(nullif(public.rv_agenda_extras_texto(n.extras), ''), 'nenhum'));
+  end if;
   if coalesce(array_length(v_mud, 1), 0) = 0 then return a.id; end if;
 
   perform public.rv_atrib_evento(a.id, 'editada_imob', 'Imobiliária alterou: ' || array_to_string(v_mud, '; '), nullif(v_eu, ''));

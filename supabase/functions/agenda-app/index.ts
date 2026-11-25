@@ -61,7 +61,16 @@ const LIMITE_ORIGENS = 3000;
 const PREFIXO_ENDERECO = 20;
 
 const COLUNAS =
-  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path";
+  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path, extras";
+
+// Serviços extras do agendamento (portal_agenda.extras — Tiago, 25/11/2026): o vistoriador vê no começo da observação,
+// sem precisar de versão nova do app ("TEM VISTORIA DE TELHADO + DRONE · Chaves na portaria").
+const ROTULO_EXTRA: Record<string, string> = { telhado: "VISTORIA DE TELHADO", drone: "DRONE" };
+function obsComExtras(obs: unknown, extras: unknown): string {
+  const ex = (Array.isArray(extras) ? extras : []).map((e) => ROTULO_EXTRA[String(e)]).filter(Boolean);
+  const o = texto(obs);
+  return ex.length ? [`TEM ${ex.join(" + ")}`, o].filter(Boolean).join(" · ") : o;
+}
 
 interface EquipeLinha {
   agenda_id: string;
@@ -94,6 +103,7 @@ interface Linha {
   geo_lng: number | null;
   origem_id: string | null;
   entrada_pdf_path?: string | null;
+  extras?: string[] | null;
   codigo_rv: string | null;
   garantia: string | null;
 }
@@ -571,7 +581,7 @@ Deno.serve(async (req) => {
     endereco: texto(l.imovel),
     bairro: texto(l.bairro),
     cidade: texto(l.cidade),
-    obs: texto(l.obs),
+    obs: obsComExtras(l.obs, l.extras),
     m2: numero(l.m2),
     mobiliado: l.mobiliado === true,
     vistoriador: texto(l.vist_nome) || nomes.get(texto(l.vist_email).toLowerCase()) || "",
