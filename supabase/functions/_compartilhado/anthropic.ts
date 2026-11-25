@@ -23,7 +23,8 @@ const SEGREDOS_CHAVE = ["CORRECA0_ANTHROPIC_API_KEY", "CORRECAO_ANTHROPIC_API_KE
 /** Só o FORMATO do valor guardado (tamanho e sinais de colagem errada), nunca a chave: para dizer a quem cadastrou o que
  *  está errado quando a Anthropic responde "invalid x-api-key". */
 function formatoChave(v: string): string {
-  return `formato: ${v.length} caracteres, começa com sk-ant-: ${v.startsWith("sk-ant-") ? "sim" : "não"}` +
+  // o "tipo" é o prefixo público da chave (sk-ant-api03 = chave comum; sk-ant-admin01 = chave de administração, que não serve para a IA)
+  return `formato: ${v.length} caracteres, tipo: ${(v.match(/^sk-ant-[a-z]+[0-9]*/) || ["desconhecido"])[0]}, começa com sk-ant-: ${v.startsWith("sk-ant-") ? "sim" : "não"}` +
     `, tem espaço ou quebra de linha: ${/\s/.test(v) ? "sim" : "não"}, tem aspas: ${/["'`]/.test(v) ? "sim" : "não"}` +
     `, tem reticências ou asterisco (valor cortado): ${/\.\.\.|…|\*/.test(v) ? "sim" : "não"}`;
 }
