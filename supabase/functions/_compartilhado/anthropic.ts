@@ -1,6 +1,6 @@
 // Chamada à Messages API da Anthropic (fetch direto, sem SDK) e chave da IA no servidor.
 // Usado por descrever-item, ler-laudo e nova-api (API pública). A chave nunca sai do servidor:
-// secret ANTHROPIC_API_KEY ou, sem ele, o cofre (Vault) do Supabase pela função
+// secret CORRECA0_ANTHROPIC_API_KEY (chave de 25/11/2026) ou ANTHROPIC_API_KEY ou, sem eles, o cofre (Vault) do Supabase pela função
 // public.chave_ia_vistoria() — só a chave de serviço acessa.
 //
 // Nada aqui grava o conteúdo dos pedidos: o único log é o uso (tokens e tempo), sem texto nem foto.
@@ -13,10 +13,18 @@ export const URL_API = "https://api.anthropic.com/v1/messages";
 const COM_FALLBACK = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
 
 let chaveCache: string | null = null;
+/** De onde veio a chave em uso (só o NOME do segredo, nunca o valor): sai no log quando a Anthropic recusa. */
+let origemChave = "nenhuma";
+
+// Segredos de Edge Functions aceitos, na ordem. O primeiro é a chave criada pelo Tiago em 25/11/2026 para a correção
+// (ele gravou com esse nome; aceitamos com zero e com a letra O). ANTHROPIC_API_KEY é o nome antigo. Sem nenhum, o cofre.
+const SEGREDOS_CHAVE = ["CORRECA0_ANTHROPIC_API_KEY", "CORRECAO_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"];
 
 export async function chaveIa(): Promise<string | null> {
-  const doAmbiente = Deno.env.get("ANTHROPIC_API_KEY");
-  if (doAmbiente) return doAmbiente;
+  for (const nome of SEGREDOS_CHAVE) {
+    const v = (Deno.env.get(nome) || "").trim();
+    if (v) { origemChave = nome; return v; }
+  }
   if (chaveCache) return chaveCache;
   const url = Deno.env.get("SUPABASE_URL");
   const servico = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -30,6 +38,7 @@ export async function chaveIa(): Promise<string | null> {
     if (!r.ok) return null;
     const v = await r.json();
     chaveCache = typeof v === "string" && v ? v : null;
+    if (chaveCache) origemChave = "cofre (anthropic_api_key)";
     return chaveCache;
   } catch {
     return null;
@@ -139,7 +148,7 @@ export async function chamarAnthropic(chave: string, o: OpcoesChamada): Promise<
 
   if (!resp.ok) {
     const detalhe = await resp.text().catch(() => "");
-    console.error("Anthropic", resp.status, detalhe.slice(0, 500));
+    console.error("Anthropic", resp.status, detalhe.slice(0, 500), "| chave de:", origemChave);
     if (resp.status === 401 || resp.status === 403) {
       chaveCache = null; // chave trocada no cofre: lê de novo no próximo pedido
       return falha(500, "Chave da IA inválida ou expirada no servidor.");
@@ -190,7 +199,7 @@ export async function criarLote(chave: string, pedidos: PedidoLote[]): Promise<E
   }
   if (!resp.ok) {
     const detalhe = await resp.text().catch(() => "");
-    console.error("Anthropic lote", resp.status, detalhe.slice(0, 500));
+    console.error("Anthropic lote", resp.status, detalhe.slice(0, 500), "| chave de:", origemChave);
     if (resp.status === 401 || resp.status === 403) chaveCache = null;
     return falha(502, `A IA não aceitou o lote (HTTP ${resp.status}).`);
   }

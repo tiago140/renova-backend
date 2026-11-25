@@ -60,7 +60,7 @@ async function contexto(r: any) {
     avaliacoes: avs || [], linha_do_tempo: (evs || []).map((e: any) => ({ em: e.criado_em, tipo: e.tipo, autor: e.autor_tipo, interno: e.interno, texto: semPii(String(e.texto || ""), r).slice(0, 500), fixin: e.dados?.fixin ? { status: e.dados.fixin.status_txt, total: e.dados.fixin.total } : undefined })) };
 }
 async function claudeDocs(system: string, blocos: any[], max = 4000) {
-  const key = Deno.env.get("ANTHROPIC_API_KEY") || await segredo("anthropic_api_key"); if (!key) throw new Error("IA sem chave configurada.");
+  const key = (Deno.env.get("CORRECA0_ANTHROPIC_API_KEY") || Deno.env.get("CORRECAO_ANTHROPIC_API_KEY") || Deno.env.get("ANTHROPIC_API_KEY")) || await segredo("anthropic_api_key"); if (!key) throw new Error("IA sem chave configurada.");
   const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: max, system, messages: [{ role: "user", content: blocos }] }) });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error("IA: " + (j?.error?.message || r.status));
   const txt = (j.content || []).map((c: any) => c.text || "").join(""); const i = txt.indexOf("{"), f = txt.lastIndexOf("}");
@@ -284,7 +284,7 @@ const ETAPAS_TXT = "aviso (aviso prévio) → agendamento (agendar vistoria de s
 async function segredo(k: string) { const { data } = await db.from("portal_segredos").select("valor").eq("chave", k).maybeSingle(); return data?.valor || null; }
 async function licoes() { try { return JSON.parse(await segredo("resc_playbook") || "[]"); } catch { return []; } }
 async function claude(system: string, user: string, max = 2500) {
-  const key = Deno.env.get("ANTHROPIC_API_KEY") || await segredo("anthropic_api_key"); if (!key) throw new Error("IA sem chave configurada.");
+  const key = (Deno.env.get("CORRECA0_ANTHROPIC_API_KEY") || Deno.env.get("CORRECAO_ANTHROPIC_API_KEY") || Deno.env.get("ANTHROPIC_API_KEY")) || await segredo("anthropic_api_key"); if (!key) throw new Error("IA sem chave configurada.");
   const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: max, system, messages: [{ role: "user", content: user }] }) });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error("IA: " + (j?.error?.message || r.status));
   return (j.content || []).map((c: any) => c.text || "").join("");
