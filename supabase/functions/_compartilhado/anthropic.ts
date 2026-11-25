@@ -20,6 +20,14 @@ let origemChave = "nenhuma";
 // (ele gravou com esse nome; aceitamos com zero e com a letra O). ANTHROPIC_API_KEY é o nome antigo. Sem nenhum, o cofre.
 const SEGREDOS_CHAVE = ["CORRECA0_ANTHROPIC_API_KEY", "CORRECAO_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"];
 
+/** Só o FORMATO do valor guardado (tamanho e sinais de colagem errada), nunca a chave: para dizer a quem cadastrou o que
+ *  está errado quando a Anthropic responde "invalid x-api-key". */
+function formatoChave(v: string): string {
+  return `formato: ${v.length} caracteres, começa com sk-ant-: ${v.startsWith("sk-ant-") ? "sim" : "não"}` +
+    `, tem espaço ou quebra de linha: ${/\s/.test(v) ? "sim" : "não"}, tem aspas: ${/["'`]/.test(v) ? "sim" : "não"}` +
+    `, tem reticências ou asterisco (valor cortado): ${/\.\.\.|…|\*/.test(v) ? "sim" : "não"}`;
+}
+
 export async function chaveIa(): Promise<string | null> {
   for (const nome of SEGREDOS_CHAVE) {
     const v = (Deno.env.get(nome) || "").trim();
@@ -204,7 +212,7 @@ export async function chamarAnthropic(chave: string, o: OpcoesChamada): Promise<
 
   if (!resp.ok) {
     const detalhe = await resp.text().catch(() => "");
-    console.error("Anthropic", resp.status, detalhe.slice(0, 500), "| chave de:", origemChave);
+    console.error("Anthropic", resp.status, detalhe.slice(0, 500), "| chave de:", origemChave, resp.status === 401 ? "| " + formatoChave(chave) : "");
     if (resp.status === 401 || resp.status === 403) {
       chaveCache = null; // chave trocada no cofre: lê de novo no próximo pedido
       return falha(500, "Chave da IA inválida ou expirada no servidor.");
