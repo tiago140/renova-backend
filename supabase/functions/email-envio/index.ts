@@ -42,7 +42,8 @@ async function sha256hex(t: string) {
 }
 
 /** Manda um e-mail de texto pela caixa do setor. Devolve só o resultado, nunca a senha. */
-export async function enviarTitan(setor: string, para: string, assunto: string, texto: string, html?: string) {
+export interface Anexo { filename: string; content: Uint8Array; contentType: string }
+export async function enviarTitan(setor: string, para: string, assunto: string, texto: string, html?: string, anexos?: Anexo[]) {
   const s = SETORES[setor];
   if (!s) throw new ErroHttp(400, `Setor desconhecido: ${setor}`);
   const senha = Deno.env.get(s.segredo) ?? "";
@@ -51,7 +52,8 @@ export async function enviarTitan(setor: string, para: string, assunto: string, 
     connection: { hostname: "smtp.titan.email", port: 465, tls: true, auth: { username: s.email, password: senha } },
   });
   try {
-    await cliente.send({ from: `${s.nome} <${s.email}>`, to: para, subject: assunto, content: texto, ...(html ? { html } : {}) });
+    await cliente.send({ from: `${s.nome} <${s.email}>`, to: para, subject: assunto, content: texto, ...(html ? { html } : {}),
+      ...(anexos?.length ? { attachments: anexos.map((a) => ({ ...a, encoding: "binary" as const })) } : {}) });
   } finally {
     try { await cliente.close(); } catch { /* conexão já caiu */ }
   }
@@ -97,7 +99,15 @@ Deno.serve(async (req) => {
       for (const e of (data ?? []) as DadosEmail[]) {
         try {
           const m = montarEmail(e);
-          await enviarTitan(e.setor || "suporte", e.para, m.assunto, m.texto, m.html);
+          let anexos: Anexo[] | undefined;
+          if (e.tipo === "contest_laudo") {
+            if (!e.laudo_caminho) throw new Error("Laudo de contestação não encontrado.");
+            const dl = await admin.storage.from("laudos").download(e.laudo_caminho);
+            if (dl.error || !dl.data) throw new Error(`Não deu para ler o PDF: ${dl.error?.message ?? "vazio"}`);
+            anexos = [{ filename: `Laudo de contestação ${e.codigo ?? ""}`.trim().replace(/[^\w .-]+/g, "-") + ".pdf",
+                        content: new Uint8Array(await dl.data.arrayBuffer()), contentType: "application/pdf" }];
+          }
+          await enviarTitan(e.setor || "suporte", e.para, m.assunto, m.texto, m.html, anexos);
           await admin.rpc("rv_emails_feito", { p_id: e.id, p_ok: true });
           ok++;
         } catch (err) {
@@ -142,6 +152,7 @@ interface DadosEmail {
   id: number; tipo: string; para: string; setor: string; nome: string | null; papel: string | null; enviada_em: string | null;
   codigo: string | null; tipo_vistoria: string; endereco: string; imob_nome: string | null; imob_whats: string | null;
   imob_email: string | null; itens: number; mantidos: number; corrigidos: number; nps_token: string | null; vistoria_id: string | null;
+  laudo_caminho?: string | null; laudo_versao?: number | null;
 }
 
 const PORTAL = "https://portal.renovavistoria.com.br";
@@ -253,6 +264,15 @@ export function montarEmail(e: DadosEmail): { assunto: string; html: string; tex
           + botao("Ver a análise da Renova", `${PORTAL}/#painelv=/contestacoes`)),
       };
     }
+    case "contest_laudo":
+      return {
+        assunto: `Laudo de contestação · ${e.codigo ?? "vistoria"}`,
+        texto: `Olá. Segue em anexo o laudo de contestação da vistoria ${vist}${e.endereco ? ` (${e.endereco})` : ""}, com os itens contestados e a análise da Renova Vistorias.\n\nDúvidas? Responda este e-mail.`,
+        html: casca("Segue em anexo o laudo de contestação.",
+          bloco(`${selo("LAUDO DE CONTESTAÇÃO", MAR)}${titulo("Laudo de contestação em anexo")}Olá. Segue <b>em anexo (PDF)</b> o laudo de contestação desta vistoria, com cada item contestado e a análise da Renova Vistorias.`)
+          + ficha([...base, ["Itens analisados", itens], ["Versão do laudo", e.laudo_versao ? String(e.laudo_versao) : ""]])
+          + bloco(`Dúvidas? É só responder este e-mail ou escrever para <a href="mailto:suporte@renovavistoria.com.br" style="color:${LAR};font-weight:bold">suporte@renovavistoria.com.br</a>.`)),
+      };
     default:
       throw new Error(`Tipo de e-mail desconhecido: ${e.tipo}`);
   }
