@@ -317,7 +317,7 @@ export function montarAviso(e: AvisoPortal): { assunto: string; html: string; te
 // Campanha "A nova Renova" (aprovada pelo Tiago em 25/11/2026): 30/11, 01/12 e 02/12 às 9h, pela suporte@, para o
 // grupo "todos" de cada imobiliária. origem = "campanha:<dia>:<imob>"; a arte fica no portal (img/campanha).
 
-const CAMPANHA: Record<string, { pre: string; paragrafos: string[]; antesAgora?: [string, string][]; fecho?: string[] }> = {
+const CAMPANHA: Record<string, { pre: string; paragrafos: string[]; antesAgora?: [string, string][]; guia?: string[]; fecho?: string[] }> = {
   "1": {
     pre: "Algo novo está chegando…",
     paragrafos: [
@@ -336,17 +336,20 @@ const CAMPANHA: Record<string, { pre: string; paragrafos: string[]; antesAgora?:
     pre: "Chegou a nova Renova.",
     paragrafos: ["Hoje apresentamos o resultado. Veja o que mudou:"],
     antesAgora: [
-      ["O agendamento era feito por mensagem, e qualquer ajuste exigia ligar para a gente.", "A sua imobiliária agenda e edita a vistoria direto pelo novo painel, com tudo registrado."],
-      ["O laudo podia levar dias para chegar.", "A inteligência artificial revisa cada laudo, e a maioria é liberada no mesmo dia."],
+      ["O laudo podia levar dias para chegar.", "A inteligência artificial revisa cada laudo, e a vistoria é liberada em até 40 minutos depois de realizada."],
       ["Acompanhar uma vistoria era perguntar “e aí, já foi?”.", "Você acompanha o status no painel, do agendamento ao laudo pronto."],
       ["A contestação ia e voltava por WhatsApp.", "Locador, locatário e imobiliária recebem por e-mail cada etapa da contestação e a avaliação final."],
       ["Os detalhes do imóvel (telhado, drone, chaves) se perdiam no caminho.", "Os detalhes ficam registrados no agendamento, e as chaves são fotografadas em todo laudo."],
       ["Os avisos chegavam para qualquer pessoa da equipe.", "O financeiro recebe o que é do financeiro, e o operacional recebe o que é do operacional."],
     ],
-    fecho: [
-      "E ainda tem o <b>Guia da Rescisão</b>, que orienta o inquilino na saída do imóvel e evita retrabalho para todo mundo.",
-      "Qualquer dúvida, é só responder este e-mail.",
+    guia: [
+      "Na rescisão, a sua imobiliária envia um link para o inquilino, que acompanha tudo pelo celular:",
+      "• a data final e o prazo de cada etapa, sempre à vista;",
+      "• um checklist de devolução montado a partir da vistoria de entrada;",
+      "• o pedido de orçamento de reparo e a contestação do laudo, no mesmo lugar.",
+      "Menos ligação, menos dúvida e menos retrabalho para a sua equipe. O link é gerado no painel, na própria rescisão.",
     ],
+    fecho: ["Qualquer dúvida, é só responder este e-mail."],
   },
 };
 
@@ -366,6 +369,13 @@ export function montarCampanha(e: AvisoPortal): { assunto: string; html: string;
 <div style="font-size:12px;color:${LAR};font-weight:bold;letter-spacing:.5px">AGORA</div><div style="font-size:15px;color:${TXT};line-height:22px;font-weight:bold">${esc(b)}</div></td></tr>`).join("");
     corpo += `<tr><td style="padding:0 28px"><table width="100%" cellpadding="0" cellspacing="0">${linhas}</table></td></tr>`;
     txt += "\n\n" + c.antesAgora.map(([a, b]) => `Antes: ${a}\nAgora: ${b}`).join("\n\n");
+  }
+  if (c.guia) {
+    corpo += `<tr><td style="padding:26px 28px 6px"><div style="font-size:12px;font-weight:bold;color:${LAR};letter-spacing:2px">NOVIDADE</div>
+<h2 style="font-size:22px;color:${MAR};margin:6px 0 0">Guia da Rescisão</h2></td></tr>
+<tr><td style="padding:12px 28px 0"><a href="${PORTAL}"><img src="${PORTAL}/img/campanha/guia-rescisao.jpg" width="544" alt="Guia da Rescisão no celular do inquilino" style="display:block;width:100%;max-width:544px;height:auto;border:0;border-radius:12px"></a></td></tr>`;
+    corpo += bloco(c.guia.map(p).join(""));
+    txt += "\n\nNOVIDADE: Guia da Rescisão\n" + c.guia.join("\n");
   }
   if (c.fecho) {
     corpo += bloco(c.fecho.map(p).join(""));
