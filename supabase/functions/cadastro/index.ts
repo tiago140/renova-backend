@@ -322,6 +322,9 @@ Deno.serve(async (req) => {
       if (atual && vazio(atual.email_fin)) ex.email_fin_fonte = "cadastro_cliente";
       if (!atual) ex.email_fin_fonte = "cadastro_cliente";
       ex.cadastro_link = cadastroLink;
+      // Quem recebe os e-mails (emails_por_setor.sql): o cadastro de cliente já separa financeiro e operacional.
+      if (vazio(ex.avisos_fin) && s(d.fin_email)) ex.avisos_fin = s(d.fin_email).toLowerCase();
+      if (vazio(ex.avisos_op) && s(d.op_email)) ex.avisos_op = s(d.op_email).toLowerCase();
       const row: any = {
         id, nome: atual?.nome || nome, regiao: pega("regiao", s(d.regiao)), cidade: pega("cidade", s(d.cidade).toUpperCase()),
         cnpj: pega("cnpj", p.cnpj), email_fin: pega("email_fin", s(d.fin_email).toLowerCase()),

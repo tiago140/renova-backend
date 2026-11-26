@@ -107,6 +107,22 @@ Deno.serve(async (req) => {
           console.error("email-envio: falhou o e-mail", e.id, e.tipo, msg);
         }
       }
+      // Avisos do portal (portal_emails: fechamento, cobrança, laudo liberado, rescisão, aviso geral…), por setor.
+      const { data: dp, error: ep } = await admin.rpc("rv_portal_emails_pegar", { p_limite: 30 });
+      if (ep) console.error("email-envio: fila do portal:", ep.message);
+      for (const e of (dp ?? []) as AvisoPortal[]) {
+        try {
+          const m = montarAviso(e);
+          await enviarTitan(e.setor === "financeiro" ? "financeiro" : "suporte", e.para, m.assunto, m.texto, m.html);
+          await admin.rpc("rv_portal_emails_feito", { p_id: e.id, p_ok: true });
+          ok++;
+        } catch (err) {
+          falhas++;
+          const msg = err instanceof Error ? err.message : String(err);
+          await admin.rpc("rv_portal_emails_feito", { p_id: e.id, p_ok: false, p_erro: msg });
+          console.error("email-envio: falhou o aviso", e.id, msg);
+        }
+      }
       return json({ ok: true, enviados: ok, falhas });
     }
     throw new ErroHttp(400, "Ação desconhecida.");
@@ -129,6 +145,7 @@ interface DadosEmail {
 }
 
 const PORTAL = "https://portal.renovavistoria.com.br";
+const PETROLEO = "#0f6e6e";
 const MAR = "#1b2e4f", LAR = "#F26B1D", FUNDO = "#f2f4f8", TXT = "#26324a", SUAVE = "#6b7486";
 const CUIDADOS: [string, string][] = [
   ["Ar-condicionado", "limpe os filtros a cada 30 dias e faça a higienização completa com técnico habilitado ao menos uma vez por ano."],
@@ -146,15 +163,17 @@ const esc = (t: unknown) => String(t ?? "").replace(/&/g, "&amp;").replace(/</g,
 const primeiroNome = (n: string | null) => (n ?? "").trim().split(/\s+/)[0] ?? "";
 const dataHora = (iso: string | null) => (iso ? new Date(iso).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", " às") : "");
 
-function casca(pre: string, corpo: string) {
+function casca(pre: string, corpo: string, fin = false) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:${FUNDO}">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${FUNDO};padding:24px 0;font-family:Arial,Helvetica,sans-serif"><tr><td align="center">
 <div style="display:none;max-height:0;overflow:hidden">${esc(pre)}</div>
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:14px;overflow:hidden">
-<tr><td style="background:${MAR};padding:22px 28px"><span style="font-size:22px;font-weight:bold;color:#ffffff;letter-spacing:.5px">Renova</span><span style="font-size:11px;color:#c9d2e3;letter-spacing:2px;margin-left:8px">VISTORIAS</span></td></tr>
-<tr><td style="height:4px;background:${LAR}"></td></tr>
+<tr><td style="background:${MAR};padding:22px 28px"><span style="font-size:22px;font-weight:bold;color:#ffffff;letter-spacing:.5px">Renova</span><span style="font-size:11px;color:#c9d2e3;letter-spacing:2px;margin-left:8px">${fin ? "VISTORIAS · FINANCEIRO" : "VISTORIAS"}</span></td></tr>
+<tr><td style="height:4px;background:${fin ? PETROLEO : LAR}"></td></tr>
 ${corpo}
-<tr><td style="padding:18px 28px 24px;border-top:1px solid #e6e9ef;font-size:12px;color:${SUAVE};line-height:18px">Renova Vistorias · suporte@renovavistoria.com.br<br>Este e-mail foi enviado automaticamente sobre a vistoria do seu contrato de locação.</td></tr>
+<tr><td style="padding:18px 28px 24px;border-top:1px solid #e6e9ef;font-size:12px;color:${SUAVE};line-height:18px">${fin
+  ? "Renova Vistorias · Financeiro · financeiro@renovavistoria.com.br<br>Dúvidas sobre valores? Responda este e-mail."
+  : "Renova Vistorias · suporte@renovavistoria.com.br<br>Este e-mail foi enviado automaticamente pelo portal da Renova."}</td></tr>
 </table></td></tr></table></body></html>`;
 }
 const bloco = (t: string) => `<tr><td style="padding:26px 28px 6px;color:${TXT};font-size:15px;line-height:23px">${t}</td></tr>`;
@@ -237,4 +256,59 @@ export function montarEmail(e: DadosEmail): { assunto: string; html: string; tex
     default:
       throw new Error(`Tipo de e-mail desconhecido: ${e.tipo}`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Avisos do portal (portal_emails). Só há assunto e texto: o modelo escolhe selo, cor e botão pelo assunto e destaca
+// o valor ("R$ …") e o vencimento ("vencimento dd/mm/aaaa") quando o texto traz.
+
+interface AvisoPortal {
+  id: number; para: string; assunto: string; texto: string | null; tab: string | null; ref: string | null;
+  origem: string | null; setor: string; imob_nome: string | null;
+}
+
+function seloAviso(assunto: string): [string, string] {
+  const a = assunto.toLowerCase();
+  if (a.startsWith("lembrete")) return ["LEMBRETE", LAR];
+  if (a.includes("vence hoje")) return ["VENCE HOJE", "#c0392b"];
+  if (a.includes("pagamento") && a.includes("recebido")) return ["PAGAMENTO RECEBIDO", "#2e9e5b"];
+  if (a.includes("repasse") && a.includes("pago")) return ["REPASSE PAGO", "#2e9e5b"];
+  if (a.includes("cobrança") || a.includes("boleto")) return ["COBRANÇA", PETROLEO];
+  if (a.includes("demonstrativo")) return ["DEMONSTRATIVO", PETROLEO];
+  if (a.includes("fechamento")) return ["FECHAMENTO DO MÊS", PETROLEO];
+  if (a.includes("laudo liberado")) return ["LAUDO LIBERADO", "#2e9e5b"];
+  if (a.includes("contesta")) return ["CONTESTAÇÃO", MAR];
+  if (a.includes("rescis")) return ["RESCISÃO", MAR];
+  return ["AVISO DA RENOVA", MAR];
+}
+function botaoAviso(assunto: string, fin: boolean): string {
+  const a = assunto.toLowerCase();
+  if (a.includes("aguardando") || a.includes("disponível") && a.includes("fechamento")) return "Conferir e aprovar";
+  if (a.includes("vence hoje")) return "Pagar agora";
+  if (a.includes("cobrança")) return "Abrir boleto e Pix";
+  if (a.includes("confira o seu fechamento") || a.includes("demonstrativo")) return "Conferir e dar OK";
+  return fin ? "Ver no portal" : "Abrir o portal";
+}
+
+export function montarAviso(e: AvisoPortal): { assunto: string; html: string; texto: string } {
+  const fin = e.setor === "financeiro";
+  const geral = (e.origem ?? "").startsWith("aviso:");
+  const texto = (e.texto ?? "").trim();
+  const [rot, cor] = geral ? ["AVISO DA RENOVA", MAR] : seloAviso(e.assunto);
+  const valor = texto.match(/R\$\s?[\d.,]+/)?.[0]?.replace(/\s/, " ");
+  const venc = texto.match(/vencimento\s+(\d{2}\/\d{2}\/\d{4})/i)?.[1];
+  const ola = e.imob_nome ? `Olá, equipe da <b>${esc(e.imob_nome)}</b>.<br>` : "";
+  const corpoTexto = esc(texto).replace(/\n/g, "<br>");
+  const caixaValor = valor
+    ? `<tr><td style="padding:10px 28px"><table width="100%" cellpadding="0" cellspacing="0" style="background:#eef7f7;border:1px solid #cfe7e7;border-radius:12px;padding:16px 18px">
+<tr><td style="font-size:12px;color:${SUAVE};letter-spacing:.5px">VALOR</td><td align="right" style="font-size:12px;color:${SUAVE};letter-spacing:.5px">${venc ? "VENCIMENTO" : ""}</td></tr>
+<tr><td style="font-size:28px;font-weight:bold;color:${PETROLEO}">${esc(valor)}</td><td align="right" style="font-size:18px;font-weight:bold;color:${MAR}">${esc(venc ?? "")}</td></tr></table></td></tr>`
+    : "";
+  return {
+    assunto: e.assunto,
+    texto: `${e.imob_nome ? `Olá, equipe da ${e.imob_nome}.\n` : ""}${texto}\n\nPortal Renova: ${PORTAL}`,
+    html: casca(e.assunto,
+      bloco(`${selo(rot, cor)}${titulo(esc(e.assunto))}${ola}${corpoTexto}`) + caixaValor
+      + botao(geral ? "Abrir o portal" : botaoAviso(e.assunto, fin), PORTAL, fin ? LAR : MAR), fin),
+  };
 }
