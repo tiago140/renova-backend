@@ -112,7 +112,7 @@ Deno.serve(async (req) => {
       if (ep) console.error("email-envio: fila do portal:", ep.message);
       for (const e of (dp ?? []) as AvisoPortal[]) {
         try {
-          const m = montarAviso(e);
+          const m = (e.origem ?? "").startsWith("campanha:") ? montarCampanha(e) : montarAviso(e);
           await enviarTitan(e.setor === "financeiro" ? "financeiro" : "suporte", e.para, m.assunto, m.texto, m.html);
           await admin.rpc("rv_portal_emails_feito", { p_id: e.id, p_ok: true });
           ok++;
@@ -311,4 +311,68 @@ export function montarAviso(e: AvisoPortal): { assunto: string; html: string; te
       bloco(`${selo(rot, cor)}${titulo(esc(e.assunto))}${ola}${corpoTexto}`) + caixaValor
       + botao(geral ? "Abrir o portal" : botaoAviso(e.assunto, fin), PORTAL, fin ? LAR : MAR), fin),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Campanha "A nova Renova" (aprovada pelo Tiago em 25/11/2026): 30/11, 01/12 e 02/12 às 9h, pela suporte@, para o
+// grupo "todos" de cada imobiliária. origem = "campanha:<dia>:<imob>"; a arte fica no portal (img/campanha).
+
+const CAMPANHA: Record<string, { pre: string; paragrafos: string[]; antesAgora?: [string, string][]; fecho?: string[] }> = {
+  "1": {
+    pre: "Algo novo está chegando…",
+    paragrafos: [
+      "Estamos preparando uma mudança grande na forma como a sua imobiliária trabalha com a Renova. Nada de manual novo, nada de complicação. Só mais agilidade.",
+      "Fique de olho no seu e-mail nos próximos dias.",
+    ],
+  },
+  "2": {
+    pre: "Falta pouco.",
+    paragrafos: [
+      "Passamos os últimos meses refazendo tudo por dentro: o app, o painel, a forma como o laudo é produzido e entregue. Tudo para que a sua equipe gaste menos tempo esperando e mais tempo fechando contrato.",
+      "Amanhã, você vai ver.",
+    ],
+  },
+  "3": {
+    pre: "Chegou a nova Renova.",
+    paragrafos: ["Hoje apresentamos o resultado. Veja o que mudou:"],
+    antesAgora: [
+      ["O agendamento era feito por mensagem, e qualquer ajuste exigia ligar para a gente.", "A sua imobiliária agenda e edita a vistoria direto pelo novo painel, com tudo registrado."],
+      ["O laudo podia levar dias para chegar.", "A inteligência artificial revisa cada laudo, e a maioria é liberada no mesmo dia."],
+      ["Acompanhar uma vistoria era perguntar “e aí, já foi?”.", "Você acompanha o status no painel, do agendamento ao laudo pronto."],
+      ["A contestação ia e voltava por WhatsApp.", "Locador, locatário e imobiliária recebem por e-mail cada etapa da contestação e a avaliação final."],
+      ["Os detalhes do imóvel (telhado, drone, chaves) se perdiam no caminho.", "Os detalhes ficam registrados no agendamento, e as chaves são fotografadas em todo laudo."],
+      ["Os avisos chegavam para qualquer pessoa da equipe.", "O financeiro recebe o que é do financeiro, e o operacional recebe o que é do operacional."],
+    ],
+    fecho: [
+      "E ainda tem o <b>Guia da Rescisão</b>, que orienta o inquilino na saída do imóvel e evita retrabalho para todo mundo.",
+      "Qualquer dúvida, é só responder este e-mail.",
+    ],
+  },
+};
+
+export function montarCampanha(e: AvisoPortal): { assunto: string; html: string; texto: string } {
+  const dia = (e.origem ?? "").split(":")[1] ?? "";
+  const c = CAMPANHA[dia];
+  if (!c) throw new Error(`Campanha desconhecida: ${e.origem}`);
+  const img = `${PORTAL}/img/campanha/nova-renova-${dia}.jpg`;
+  const ola = e.imob_nome ? `Olá, equipe da <b>${esc(e.imob_nome)}</b>.` : "Olá!";
+  const p = (t: string) => `<p style="margin:0 0 14px">${t}</p>`;
+  let corpo = `<tr><td style="padding:0;line-height:0"><a href="${PORTAL}"><img src="${img}" width="600" alt="${esc(c.pre)}" style="display:block;width:100%;max-width:600px;height:auto;border:0"></a></td></tr>`;
+  corpo += bloco(p(ola) + c.paragrafos.map(p).join(""));
+  let txt = `${e.imob_nome ? `Olá, equipe da ${e.imob_nome}.` : "Olá!"}\n\n${c.paragrafos.join("\n\n")}`;
+  if (c.antesAgora) {
+    const linhas = c.antesAgora.map(([a, b]) => `<tr><td style="padding:12px 0;border-bottom:1px solid #e6e9ef">
+<div style="font-size:12px;color:${SUAVE};letter-spacing:.5px">ANTES</div><div style="font-size:14px;color:${SUAVE};line-height:20px;margin-bottom:8px">${esc(a)}</div>
+<div style="font-size:12px;color:${LAR};font-weight:bold;letter-spacing:.5px">AGORA</div><div style="font-size:15px;color:${TXT};line-height:22px;font-weight:bold">${esc(b)}</div></td></tr>`).join("");
+    corpo += `<tr><td style="padding:0 28px"><table width="100%" cellpadding="0" cellspacing="0">${linhas}</table></td></tr>`;
+    txt += "\n\n" + c.antesAgora.map(([a, b]) => `Antes: ${a}\nAgora: ${b}`).join("\n\n");
+  }
+  if (c.fecho) {
+    corpo += bloco(c.fecho.map(p).join(""));
+    txt += "\n\n" + c.fecho.map((t) => t.replace(/<[^>]+>/g, "")).join("\n\n");
+  }
+  if (dia === "3") corpo += botao("Acessar o novo painel", PORTAL, LAR);
+  corpo += `<tr><td style="height:14px"></td></tr>`;
+  txt += `\n\nPortal Renova: ${PORTAL}\n\nEquipe Renova Vistorias`;
+  return { assunto: e.assunto, texto: txt, html: casca(c.pre, corpo) };
 }
