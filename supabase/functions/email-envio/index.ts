@@ -10,6 +10,8 @@
 //
 // Ações (POST JSON):
 //   {acao:"teste", setor?}  → manda um e-mail de teste da caixa do setor para ela mesma.
+//   {acao:"fila"}           → manda os e-mails pendentes de rv_emails (contestação em HTML; contestacao_emails.sql).
+//                             Chamada pelo pg_cron a cada minuto (rv_emails_disparar), só quando há pendente.
 // Quem pode chamar: servidor→servidor (header x-ia-segredo, mesmo segredo da IA) ou gestor logado.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
@@ -40,7 +42,7 @@ async function sha256hex(t: string) {
 }
 
 /** Manda um e-mail de texto pela caixa do setor. Devolve só o resultado, nunca a senha. */
-export async function enviarTitan(setor: string, para: string, assunto: string, texto: string) {
+export async function enviarTitan(setor: string, para: string, assunto: string, texto: string, html?: string) {
   const s = SETORES[setor];
   if (!s) throw new ErroHttp(400, `Setor desconhecido: ${setor}`);
   const senha = Deno.env.get(s.segredo) ?? "";
@@ -49,7 +51,7 @@ export async function enviarTitan(setor: string, para: string, assunto: string, 
     connection: { hostname: "smtp.titan.email", port: 465, tls: true, auth: { username: s.email, password: senha } },
   });
   try {
-    await cliente.send({ from: `${s.nome} <${s.email}>`, to: para, subject: assunto, content: texto });
+    await cliente.send({ from: `${s.nome} <${s.email}>`, to: para, subject: assunto, content: texto, ...(html ? { html } : {}) });
   } finally {
     try { await cliente.close(); } catch { /* conexão já caiu */ }
   }
@@ -88,6 +90,25 @@ Deno.serve(async (req) => {
         `Teste automático do portal Renova (${quando}).\n\nSe este e-mail chegou, o portal já consegue enviar pela caixa ${s.email}.`);
       return json({ ok: true, ...r });
     }
+    if (acao === "fila") {
+      const { data, error } = await admin.rpc("rv_emails_pegar", { p_limite: 20 });
+      if (error) throw new ErroHttp(500, `Fila: ${error.message}`);
+      let ok = 0, falhas = 0;
+      for (const e of (data ?? []) as DadosEmail[]) {
+        try {
+          const m = montarEmail(e);
+          await enviarTitan(e.setor || "suporte", e.para, m.assunto, m.texto, m.html);
+          await admin.rpc("rv_emails_feito", { p_id: e.id, p_ok: true });
+          ok++;
+        } catch (err) {
+          falhas++;
+          const msg = err instanceof Error ? err.message : String(err);
+          await admin.rpc("rv_emails_feito", { p_id: e.id, p_ok: false, p_erro: msg });
+          console.error("email-envio: falhou o e-mail", e.id, e.tipo, msg);
+        }
+      }
+      return json({ ok: true, enviados: ok, falhas });
+    }
     throw new ErroHttp(400, "Ação desconhecida.");
   } catch (e) {
     const status = e instanceof ErroHttp ? e.status : 500;
@@ -96,3 +117,124 @@ Deno.serve(async (req) => {
     return json({ ok: false, erro: msg }, status);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Modelos em HTML (arte aprovada pelo Tiago em 25/11/2026). Tabelas e estilo na linha: é o que os leitores de
+// e-mail (Gmail, Outlook, celular) mostram igual.
+
+interface DadosEmail {
+  id: number; tipo: string; para: string; setor: string; nome: string | null; papel: string | null; enviada_em: string | null;
+  codigo: string | null; tipo_vistoria: string; endereco: string; imob_nome: string | null; imob_whats: string | null;
+  imob_email: string | null; itens: number; mantidos: number; corrigidos: number; nps_token: string | null; vistoria_id: string | null;
+}
+
+const PORTAL = "https://portal.renovavistoria.com.br";
+const MAR = "#1b2e4f", LAR = "#F26B1D", FUNDO = "#f2f4f8", TXT = "#26324a", SUAVE = "#6b7486";
+const CUIDADOS: [string, string][] = [
+  ["Ar-condicionado", "limpe os filtros a cada 30 dias e faça a higienização completa com técnico habilitado ao menos uma vez por ano."],
+  ["Banheiros", "ventile o ambiente após o banho para evitar mofo e não descarte papel, absorventes ou outros objetos no vaso sanitário."],
+  ["Calhas, ralos e sifões", "limpe periodicamente para evitar entupimentos, infiltrações e mau cheiro, principalmente antes da época de chuvas."],
+  ["Pisos e mobília", "use protetores nos pés dos móveis, evite arrastá-los e limpe com produtos neutros, sem materiais abrasivos."],
+  ["Portas, azulejos e rejunte", "evite pregos e fitas adesivas, limpe o rejunte com produto adequado e não deixe as portas baterem com o vento."],
+  ["Teto", "observe sinais de umidade, manchas ou trincas e comunique a administradora assim que surgirem, evitando danos maiores."],
+  ["Tela de proteção", "verifique periodicamente a fixação e o estado da tela; não apoie objetos nela nem permita que crianças ou animais se pendurem."],
+  ["Aquecedor", "faça a manutenção preventiva anual com técnico habilitado e mantenha o ambiente ventilado."],
+];
+const TIPO_VIST: Record<string, string> = { entrada: "Entrada", saida: "Saída", revistoria: "Revistoria", constatacao: "Constatação" };
+
+const esc = (t: unknown) => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const primeiroNome = (n: string | null) => (n ?? "").trim().split(/\s+/)[0] ?? "";
+const dataHora = (iso: string | null) => (iso ? new Date(iso).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", " às") : "");
+
+function casca(pre: string, corpo: string) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:${FUNDO}">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${FUNDO};padding:24px 0;font-family:Arial,Helvetica,sans-serif"><tr><td align="center">
+<div style="display:none;max-height:0;overflow:hidden">${esc(pre)}</div>
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:14px;overflow:hidden">
+<tr><td style="background:${MAR};padding:22px 28px"><span style="font-size:22px;font-weight:bold;color:#ffffff;letter-spacing:.5px">Renova</span><span style="font-size:11px;color:#c9d2e3;letter-spacing:2px;margin-left:8px">VISTORIAS</span></td></tr>
+<tr><td style="height:4px;background:${LAR}"></td></tr>
+${corpo}
+<tr><td style="padding:18px 28px 24px;border-top:1px solid #e6e9ef;font-size:12px;color:${SUAVE};line-height:18px">Renova Vistorias · suporte@renovavistoria.com.br<br>Este e-mail foi enviado automaticamente sobre a vistoria do seu contrato de locação.</td></tr>
+</table></td></tr></table></body></html>`;
+}
+const bloco = (t: string) => `<tr><td style="padding:26px 28px 6px;color:${TXT};font-size:15px;line-height:23px">${t}</td></tr>`;
+const selo = (t: string, cor: string) => `<span style="display:inline-block;background:${cor};color:#fff;font-size:12px;font-weight:bold;padding:5px 11px;border-radius:999px;letter-spacing:.3px">${t}</span>`;
+const titulo = (t: string) => `<h1 style="font-size:23px;color:${MAR};margin:16px 0 10px">${t}</h1>`;
+function ficha(linhas: [string, string][]) {
+  const tr = linhas.filter(([, b]) => b).map(([a, b]) => `<tr><td style="padding:6px 0;color:${SUAVE};font-size:13px;width:130px">${esc(a)}</td><td style="padding:6px 0;color:${TXT};font-size:13px;font-weight:bold">${esc(b)}</td></tr>`).join("");
+  return `<tr><td style="padding:10px 28px"><table width="100%" cellpadding="0" cellspacing="0" style="background:#f6f8fb;border-radius:10px;padding:8px 16px">${tr}</table></td></tr>`;
+}
+const botao = (t: string, href: string, cor = LAR) => `<tr><td style="padding:14px 28px 8px"><a href="${esc(href)}" style="display:inline-block;background:${cor};color:#fff;text-decoration:none;font-weight:bold;font-size:15px;padding:13px 24px;border-radius:10px">${t}</a></td></tr>`;
+function guia() {
+  const itens = CUIDADOS.map(([a, b]) => `<tr><td style="padding:7px 0;border-bottom:1px solid #f0e3d8;font-size:13.5px;line-height:20px;color:${TXT}"><b style="color:${LAR}">${a}:</b> ${b}</td></tr>`).join("");
+  return `<tr><td style="padding:18px 28px 8px"><table width="100%" cellpadding="0" cellspacing="0" style="background:#fff7f1;border:1px solid #f6d6bf;border-radius:12px;padding:16px 18px">
+<tr><td style="font-size:17px;font-weight:bold;color:${LAR};padding-bottom:4px">CUIDE COMO SE FOSSE SEU!</td></tr>
+<tr><td style="font-size:13px;color:${SUAVE};padding-bottom:8px">Guia prático de uso do imóvel · as mesmas orientações do laudo de entrada</td></tr>${itens}</table></td></tr>`;
+}
+function nps(token: string) {
+  const cel = Array.from({ length: 11 }, (_, n) => `<td align="center" style="padding:2px"><a href="${PORTAL}/avaliar.html?t=${encodeURIComponent(token)}&amp;n=${n}" style="display:block;width:38px;line-height:38px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px;color:#fff;background:${n <= 6 ? "#d9534f" : n <= 8 ? "#f0ad4e" : "#2e9e5b"}">${n}</a></td>`).join("");
+  return `<tr><td style="padding:22px 28px 6px"><table width="100%" cellpadding="0" cellspacing="0" style="background:#f6f8fb;border-radius:12px;padding:16px 14px">
+<tr><td style="font-size:16px;font-weight:bold;color:${MAR};padding:0 4px 4px">Avalie nosso serviço</td></tr>
+<tr><td style="font-size:13px;color:${SUAVE};padding:0 4px 10px">De 0 a 10, quanto você recomendaria a Renova Vistorias? É só tocar na nota.</td></tr>
+<tr><td><table cellpadding="0" cellspacing="0" align="center"><tr>${cel}</tr></table></td></tr>
+<tr><td style="font-size:11px;color:${SUAVE};padding:6px 4px 0"><span style="float:left">Nada provável</span><span style="float:right">Muito provável</span></td></tr></table></td></tr>`;
+}
+
+export function montarEmail(e: DadosEmail): { assunto: string; html: string; texto: string } {
+  const nome = primeiroNome(e.nome);
+  const vist = [TIPO_VIST[e.tipo_vistoria] ?? "", e.codigo ?? ""].filter(Boolean).join(" · ");
+  const base: [string, string][] = [["Imóvel", e.endereco], ["Vistoria", vist], ["Administradora", e.imob_nome ?? ""]];
+  const itens = `${e.itens} ${e.itens === 1 ? "item" : "itens"}`;
+  const contatoImob = [e.imob_nome, e.imob_whats, e.imob_email].filter(Boolean).join(" · ");
+  switch (e.tipo) {
+    case "contest_recebida_loc":
+      return {
+        assunto: "Recebemos sua contestação",
+        texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação foi recebida e está em análise pela Renova Vistorias. Assim que terminarmos, você recebe um novo e-mail.`,
+        html: casca("Sua contestação foi recebida e está em análise.",
+          bloco(`${selo("CONTESTAÇÃO RECEBIDA", MAR)}${titulo(`Obrigado por entrar em contato${nome ? `, ${esc(nome)}` : ""}!`)}Sua contestação foi <b>recebida</b> e já está <b>em análise</b> pela equipe da Renova Vistorias. Conferimos cada item com as fotos e os registros da vistoria e, assim que terminarmos, você recebe um novo e-mail.`)
+          + ficha([...base, ["Itens contestados", `${itens} · enviada em ${dataHora(e.enviada_em)}`]]) + guia()),
+      };
+    case "contest_recebida_prop":
+      return {
+        assunto: "Recebemos sua contestação · atendimento exclusivo",
+        texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação já está com um especialista da Renova. Fale direto com a Renova: suporte@renovavistoria.com.br.`,
+        html: casca("Atendimento exclusivo da Renova para o proprietário.",
+          bloco(`${selo("ATENDIMENTO EXCLUSIVO", LAR)}${titulo(`${nome ? `${esc(nome)}, recebemos` : "Recebemos"} sua contestação`)}Como proprietário, você tem um <b>canal direto</b> com a nossa equipe. Sua contestação já está com um especialista da Renova, que acompanha pessoalmente cada item e retorna assim que concluir a análise.`)
+          + ficha([...base, ["Itens contestados", `${itens} · enviada em ${dataHora(e.enviada_em)}`]])
+          + bloco(`<b style="color:${MAR}">Fale direto com a Renova</b><br>Responda este e-mail ou escreva para <a href="mailto:suporte@renovavistoria.com.br" style="color:${LAR};font-weight:bold">suporte@renovavistoria.com.br</a>. Seu atendimento tem prioridade.`)
+          + botao("Falar com a Renova", "mailto:suporte@renovavistoria.com.br", MAR)),
+      };
+    case "contest_avaliada_loc":
+      return {
+        assunto: "Sua contestação foi avaliada",
+        texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação foi avaliada com sucesso. Entre em contato com a administradora do seu contrato${e.imob_nome ? ` (${e.imob_nome})` : ""} para mais informações.`,
+        html: casca("Sua contestação foi avaliada.",
+          bloco(`${selo("CONTESTAÇÃO AVALIADA", "#2e9e5b")}${titulo("Sua contestação foi avaliada com sucesso")}Olá${nome ? `, ${esc(nome)}` : ""}. Concluímos a análise da sua contestação. Para saber o resultado e os próximos passos, <b>entre em contato com a administradora do seu contrato</b>.`)
+          + ficha([...base, ["Contato", contatoImob]]) + (e.nps_token ? nps(e.nps_token) : "")),
+      };
+    case "contest_avaliada_prop":
+      return {
+        assunto: "Sua contestação foi analisada · atendimento exclusivo",
+        texto: `Olá${nome ? `, ${nome}` : ""}. Concluímos a análise da sua contestação. Fale direto com a Renova: suporte@renovavistoria.com.br.`,
+        html: casca("A Renova concluiu a análise da sua contestação.",
+          bloco(`${selo("ATENDIMENTO EXCLUSIVO", LAR)}${titulo("Concluímos a análise da sua contestação")}Olá${nome ? `, ${esc(nome)}` : ""}. Nosso especialista concluiu a análise de cada item. Para o resultado e os próximos passos, fale com a administradora do contrato ou direto com a Renova, pelo seu canal exclusivo.`)
+          + ficha([...base, ["Itens analisados", itens]])
+          + botao("Falar com a Renova", "mailto:suporte@renovavistoria.com.br", MAR)),
+      };
+    case "contest_avaliada_imob": {
+      const quem = e.papel === "locador" ? "pelo proprietário" : "pela locatária ou locatário";
+      const resumo = [itens, e.mantidos ? `${e.mantidos} mantido${e.mantidos === 1 ? "" : "s"}` : "", e.corrigidos ? `${e.corrigidos} corrigido${e.corrigidos === 1 ? "" : "s"} no laudo` : ""].filter(Boolean).join(" · ");
+      return {
+        assunto: `Contestação analisada · ${e.codigo ?? "vistoria"}`,
+        texto: `A Renova concluiu a análise da contestação enviada ${quem}${e.nome ? ` (${e.nome})` : ""}. Veja a análise no portal: ${PORTAL}/#painelv=/contestacoes`,
+        html: casca("A Renova concluiu a análise de uma contestação do seu contrato.",
+          bloco(`${selo("CÓPIA PARA A ADMINISTRADORA", MAR)}${titulo("Contestação analisada pela Renova")}A Renova concluiu a análise da contestação enviada ${quem}${e.nome ? ` <b>${esc(e.nome)}</b>` : ""}. ${e.papel === "locador" ? "" : "O locatário foi orientado a falar com a administradora para saber o resultado."}`)
+          + ficha([...base, ["Itens analisados", resumo]])
+          + botao("Ver a análise da Renova", `${PORTAL}/#painelv=/contestacoes`)),
+      };
+    }
+    default:
+      throw new Error(`Tipo de e-mail desconhecido: ${e.tipo}`);
+  }
+}
