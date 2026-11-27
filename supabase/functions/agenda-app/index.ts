@@ -47,6 +47,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
+import { coresDoAgendamento, textoCores } from "../_compartilhado/cores.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -62,7 +63,7 @@ const LIMITE_ORIGENS = 3000;
 const PREFIXO_ENDERECO = 20;
 
 const COLUNAS =
-  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path, extras, chaves_local, chaves_contato";
+  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path, extras, chaves_local, chaves_contato, cores_pintura";
 
 // Serviços extras do agendamento (portal_agenda.extras — Tiago, 25/11/2026): o vistoriador vê no começo da observação,
 // sem precisar de versão nova do app ("TEM VISTORIA DE TELHADO + DRONE · Chaves na portaria").
@@ -74,6 +75,12 @@ function obsComExtras(obs: unknown, extras: unknown, chavesLocal?: unknown, chav
   const o = texto(obs).replace(/\s*Pedido pela imobiliária \([^)]*\)\.?/g, "").trim();
   const ch = [ROTULO_CHAVES[texto(chavesLocal)] ?? "", texto(chavesContato)].filter(Boolean).join(", ");
   return [ex.length ? `TEM ${ex.join(" + ")}` : "", ch ? `CHAVES: ${ch}` : "", o].filter(Boolean).join(" · ");
+}
+/** Cores definidas pelo locador (caixa do agendamento; o que faltar, lido da observação) — entrada e constatação. */
+function obsComCores(obs: string, tipo: unknown, cores: unknown, obsOriginal: unknown): string {
+  if (/^(SAI|REV)/i.test(texto(tipo))) return obs;
+  const t = textoCores(coresDoAgendamento(cores, obsOriginal));
+  return t ? [`CORES DO LOCADOR: ${t}`, obs].filter(Boolean).join(" · ") : obs;
 }
 
 interface EquipeLinha {
@@ -110,6 +117,7 @@ interface Linha {
   extras?: string[] | null;
   chaves_local?: string | null;
   chaves_contato?: string | null;
+  cores_pintura?: Record<string, unknown> | null;
   codigo_rv: string | null;
   garantia: string | null;
 }
@@ -626,7 +634,7 @@ Deno.serve(async (req) => {
     endereco: texto(l.imovel),
     bairro: texto(l.bairro),
     cidade: texto(l.cidade),
-    obs: obsComExtras(l.obs, l.extras, l.chaves_local, l.chaves_contato),
+    obs: obsComCores(obsComExtras(l.obs, l.extras, l.chaves_local, l.chaves_contato), l.tipo, l.cores_pintura, l.obs),
     m2: numero(l.m2),
     mobiliado: l.mobiliado === true,
     vistoriador: texto(l.vist_nome) || nomes.get(texto(l.vist_email).toLowerCase()) || "",

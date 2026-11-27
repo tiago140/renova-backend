@@ -1,0 +1,99 @@
+// Cores da pintura definidas pelo locador (Tiago, 27/11/2026): quem agenda informa (caixa "Cores da pintura") ou escreve
+// na observação ("paredes branco gelo, teto branco, portas e janelas brancas"). Vale principalmente para a ENTRADA:
+// o app mostra ao vistoriador e a NOVA usa a cor definida no texto do laudo.
+// Mesma lógica em painel/src/dados/coresPintura.ts (manter as duas iguais).
+
+export type ParteCor = "teto" | "paredes" | "portas" | "janelas";
+export type CoresPintura = Partial<Record<ParteCor | "outros", string>>;
+
+export const PARTES_COR: [ParteCor, string][] = [["teto", "Teto"], ["paredes", "Paredes"], ["portas", "Portas"], ["janelas", "Janelas"]];
+
+const sem = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+const PALAVRA_PARTE: [RegExp, ParteCor][] = [
+  [/^(teto|tetos|forro|forros)$/, "teto"],
+  [/^(parede|paredes)$/, "paredes"],
+  [/^(porta|portas|batente|batentes)$/, "portas"],
+  [/^(janela|janelas|esquadria|esquadrias|veneziana|venezianas)$/, "janelas"],
+];
+const parteDe = (w: string): ParteCor | null => PALAVRA_PARTE.find(([r]) => r.test(w))?.[1] ?? null;
+
+// Início de cor reconhecível (lista oficial do app + marcas de tinta + variações comuns).
+const INICIO_COR =
+  /^(branc|gelo|off|creme|beg|palha|areia|cinza|grafite|pret|marrom|amadeirad|azul|verde|amarel|vermelh|marmoriz|terracota|bronze|inox|crom|laca|suvinil|coral|glasu|sherwin|lukscolor|eucatex|renner|rosa|lilas|roxo|laranja|salmao|perola|champanhe|camurca|nude|marfim|chumbo|concreto|petroleo|vinho|mostarda|turquesa)/;
+
+/** Lê as cores na observação. Só devolve o que der para ler com segurança (cor reconhecível ou depois de "cor"/":"). */
+export function coresDaObs(obs: unknown): CoresPintura {
+  const texto = String(obs ?? "");
+  const out: CoresPintura = {};
+  // trechos separados por ponto, ponto e vírgula, quebra de linha ou " · "
+  for (const trecho of texto.split(/[.;\n·|]+/)) {
+    const palavras = trecho.split(/(\s+|,)/).filter((p) => p.trim() && p !== ",").map((p) => p.trim());
+    let i = 0;
+    while (i < palavras.length) {
+      // junta "teto e paredes", "portas/janelas"
+      const partes: ParteCor[] = [];
+      let j = i, doisPontos = false;
+      while (j < palavras.length) {
+        const ws = sem(palavras[j]).replace(/:$/, "").split("/");
+        const ps = ws.map(parteDe);
+        if (ps.every(Boolean)) { partes.push(...(ps as ParteCor[])); doisPontos = palavras[j].endsWith(":"); j++; if (doisPontos) break; continue; }
+        if (partes.length && /^(e|,|&|\+)$/.test(sem(palavras[j])) && j + 1 < palavras.length && parteDe(sem(palavras[j + 1]))) { j++; continue; }
+        break;
+      }
+      if (!partes.length) { i++; continue; }
+      // pula ligações: "na cor", "cor", "em", "de", "pintado(s) de", ":", "-", "="
+      let k = j, explicito = doisPontos;
+      while (k < palavras.length && /^(na|no|da|do|cor|cores|em|de|tinta|pintad[oa]s?|pintura|:|-|=|com|sera|serao|devem|deve|ser|ficar|fica|ficam)$/.test(sem(palavras[k]).replace(/:$/, ""))) {
+        if (/^(cor|cores|:|tinta)$/.test(sem(palavras[k]).replace(/:$/, "")) || palavras[k].endsWith(":")) explicito = true;
+        k++;
+      }
+      if (k < palavras.length && palavras[k - 1]?.endsWith(":")) explicito = true;
+      // a cor: até 4 palavras, para antes de outra parte ou de "e <parte>"
+      const cor: string[] = [];
+      while (k < palavras.length && cor.length < 4) {
+        const w = sem(palavras[k]);
+        if (parteDe(w) || (w === "e" && k + 1 < palavras.length && parteDe(sem(palavras[k + 1])))) break;
+        if (/^(e|com|mas|porem|exceto|menos|todas?|todos?)$/.test(w) && cor.length) break;
+        cor.push(palavras[k]);
+        k++;
+      }
+      const valor = cor.join(" ").replace(/^[\s:–-]+|[\s:–-]+$/g, "");
+      if (valor && (explicito || INICIO_COR.test(sem(valor)))) {
+        for (const p of partes) if (!out[p]) out[p] = valor.slice(0, 60);
+      }
+      i = Math.max(k, i + 1);
+    }
+  }
+  return out;
+}
+
+/** Cores do agendamento: a caixa manda; o que estiver vazio vem da observação. */
+export function coresDoAgendamento(cores: unknown, obs: unknown): CoresPintura {
+  const lido = coresDaObs(obs);
+  const c = (cores && typeof cores === "object" ? cores : {}) as Record<string, unknown>;
+  const out: CoresPintura = {};
+  for (const [p] of PARTES_COR) {
+    const v = String(c[p] ?? "").trim() || lido[p] || "";
+    if (v) out[p] = v;
+  }
+  const outros = String(c.outros ?? "").trim();
+  if (outros) out.outros = outros;
+  return out;
+}
+
+export function textoCores(c: CoresPintura): string {
+  const partes = PARTES_COR.filter(([p]) => c[p]).map(([p, r]) => `${r.toLowerCase()} ${c[p]}`);
+  if (c.outros) partes.push(c.outros);
+  return partes.join(", ");
+}
+
+/** Parte da pintura a que o item do laudo se refere (pelo nome do item). */
+export function parteDoItem(nomeItem: string): ParteCor | null {
+  const n = sem(nomeItem);
+  if (/\b(teto|forro)\b/.test(n)) return "teto";
+  if (/\bparede/.test(n)) return "paredes";
+  if (/\bporta\b|\bportas\b/.test(n) && !/armario|guarda|gabinete|planejad|box|geladeira|forno/.test(n)) return "portas";
+  if (/\bjanela|\bvenezian|\bbasculante|\besquadria/.test(n)) return "janelas";
+  return null;
+}

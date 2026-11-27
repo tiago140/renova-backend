@@ -60,6 +60,7 @@ import { MOTIVOS, REPAROS_PERMITIDOS, SYSTEM, TERMOS_OFICIAIS } from "../_compar
 import { blocoPadraoImob, padraoEscritaImob } from "../_compartilhado/padrao_imob.ts";
 // Marcas: dicionário da vistoria (aparelhos e elétricos exigem marca no texto ou no campo marca).
 import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/marcas.ts";
+import { type CoresPintura, coresDoAgendamento, parteDoItem } from "../_compartilhado/cores.ts";
 // "No mesmo padrão" e validação de estado/funcionamento: no BANCO (rv_ia_gravar, backend/supabase/sql/ia_validar_estado.sql),
 // por onde passa todo resultado — mesmas regras de _compartilhado/estado_item.ts (que tem os testes). Não repetir aqui.
 
@@ -102,7 +103,7 @@ type Json = any;
 
 // Motivos das trocas no painel: os do padrão (iguais aos do app) + os que vêm das fotos. Só "defeito na foto" espera o
 // Aceitar do revisor (rv_ia_gravar grava a correção como 'fato'); o resto entra direto (o revisor só desfaz se quiser).
-const MOTIVOS_PAINEL = [...MOTIVOS, "foto", "defeito na foto", "corrigido pela foto"] as const;
+const MOTIVOS_PAINEL = [...MOTIVOS, "foto", "defeito na foto", "corrigido pela foto", "cor do locador"] as const;
 const TIPOS_ACHADO_TEXTO = ["divergencia", "faltou_descrever", "estado", "quantidade", "padrao", "reparo_ausente"] as const;
 const TIPOS_ACHADO_GERAL = ["contradicao", "padrao", "divergencia"] as const;
 const GRAVIDADES = ["alta", "media", "baixa"] as const;
@@ -1080,6 +1081,21 @@ interface Carga {
   vigentes: Map<string, string>;
   fotos: Map<string, FotoItem[]>;
   entrada: { v: Vistoria; vigentes: Map<string, string>; fotos: Map<string, FotoItem[]> } | null;
+  /** Cores da pintura definidas pelo locador no agendamento (caixa + observação). */
+  cores: CoresPintura;
+}
+
+async function coresDaVistoria(admin: SupabaseClient, vistoriaId: string): Promise<CoresPintura> {
+  try {
+    const { data: v } = await admin.from("app_vistorias").select("agenda_id").eq("id", vistoriaId).maybeSingle();
+    const ag = texto(v?.agenda_id);
+    if (!ag) return {};
+    const { data: a, error } = await admin.from("portal_agenda").select("cores_pintura, obs").eq("id", ag).maybeSingle();
+    if (error || !a) return {};
+    return coresDoAgendamento(a.cores_pintura, a.obs);
+  } catch {
+    return {};
+  }
 }
 
 type Memo = Map<string, Promise<Carga>>;
@@ -1087,7 +1103,7 @@ type Memo = Map<string, Promise<Carga>>;
 async function carregar(admin: SupabaseClient, vistoriaId: string, memo?: Memo): Promise<Carga> {
   const f = async (): Promise<Carga> => {
     const v = await carregarVistoria(admin, vistoriaId);
-    const [vigentes, fotos] = await Promise.all([textosVigentes(admin, vistoriaId), fotosPorItem(admin, v)]);
+    const [vigentes, fotos, cores] = await Promise.all([textosVigentes(admin, vistoriaId), fotosPorItem(admin, v), coresDaVistoria(admin, vistoriaId)]);
     let entrada: Carga["entrada"] = null;
     const eid = idEntrada(v);
     if (eid) {
@@ -1099,7 +1115,7 @@ async function carregar(admin: SupabaseClient, vistoriaId: string, memo?: Memo):
         console.error("painel-ia: entrada", e instanceof Error ? e.message : e);
       }
     }
-    return { v, vigentes, fotos, entrada };
+    return { v, vigentes, fotos, entrada, cores };
   };
   if (!memo) return f();
   let p = memo.get(vistoriaId);
@@ -1293,6 +1309,18 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   if (licoes.length) linhas.push(textoLicoes(licoes));
   if (textoAtual) { const bib = textoBiblioteca(await bibliotecaAtiva(admin), nomeItem, textoAtual); if (bib) linhas.push(bib); }
   // Imobiliária com padrão de escrita próprio (padrao_escrita_imob.sql): vale mais que a forma do padrão Renova.
+  // Cor definida pelo locador no agendamento (Tiago, 27/11/2026): na ENTRADA e na CONSTATAÇÃO a NOVA põe esta cor no texto.
+  const parteCor = !comparar ? parteDoItem(nomeItem) : null;
+  const corLocador = parteCor ? (c.cores ?? {})[parteCor] ?? "" : "";
+  if (corLocador) {
+    linhas.push(`COR DEFINIDA PELO LOCADOR no agendamento para ${parteCor}: "${corLocador}". Esta cor é a oficial da pintura deste item: ` +
+      `o "texto" final precisa trazê-la na pintura do item principal (escrita como veio; se for cor da lista oficial, no termo oficial). ` +
+      `Se o texto traz outra cor de pintura (ou nenhuma), troque/acrescente — vale mais que o campo "Cor" e que a regra de não escolher entre texto e campo; ` +
+      `cada troca vai em "alteracoes" com tipo "fato" e motivo "cor do locador". Componentes (rodapé, batente de outro material, puxador, vidro, ` +
+      `plafon) mantêm a cor própria. NÃO troque — ponha em "avisos" ("Cor do locador: ${corLocador}, mas …") — quando o item não tem pintura ` +
+      `(azulejo, cerâmica, madeira natural envernizada, alumínio ou PVC sem pintura, laminado, vidro) ou quando as fotos mostram, sem dúvida possível, ` +
+      `uma cor completamente diferente (ex.: locador "branca" e a parede é azul).`);
+  }
   const padraoImob = blocoPadraoImob(await padraoEscritaImob({ vistoriaId }, tipo));
   if (padraoImob) linhas.push(padraoImob);
   linhas.push(padraoImob ? "Revise no padrão da imobiliária (acima) e responda só com o JSON." : "Revise no padrão Renova e responda só com o JSON.");
