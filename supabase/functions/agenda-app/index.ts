@@ -68,7 +68,7 @@ const COLUNAS =
 // Serviços extras do agendamento (portal_agenda.extras — Tiago, 25/11/2026): o vistoriador vê no começo da observação,
 // sem precisar de versão nova do app ("TEM VISTORIA DE TELHADO + DRONE · Chaves na portaria").
 const ROTULO_EXTRA: Record<string, string> = { telhado: "VISTORIA DE TELHADO", drone: "DRONE" };
-const ROTULO_CHAVES: Record<string, string> = { imobiliaria: "na imobiliária", portaria: "na portaria", inquilino: "com o inquilino", cofre: "no cofre", outro: "outro lugar" };
+const ROTULO_CHAVES: Record<string, string> = { imobiliaria: "na imobiliária", portaria: "na portaria", inquilino: "com o inquilino", cofre: "no cofre", condominio: "no condomínio", outro: "outro lugar" };
 /** Obs. para o app (Tiago 26/11/2026): extras, onde estão as chaves e a observação, sem a marca "Pedido pela imobiliária (…)". */
 function obsComExtras(obs: unknown, extras: unknown, chavesLocal?: unknown, chavesContato?: unknown): string {
   const ex = (Array.isArray(extras) ? extras : []).map((e) => ROTULO_EXTRA[String(e)]).filter(Boolean);

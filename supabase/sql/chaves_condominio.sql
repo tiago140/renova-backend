@@ -1,0 +1,3 @@
+-- Chaves "No condomínio" (Tiago, 27/11/2026): opção nova em chaves_local (aplicado pela migração chaves_condominio,
+-- que troca a lista em rv_validar_agendamento e rv_imob_editar_agendamento e o rótulo em rv_agenda_obs_vistoriador).
+-- Lista válida: imobiliaria, portaria, inquilino, cofre, condominio, outro.
