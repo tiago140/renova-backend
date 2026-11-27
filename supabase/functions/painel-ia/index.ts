@@ -61,6 +61,7 @@ import { blocoPadraoImob, padraoEscritaImob } from "../_compartilhado/padrao_imo
 // Marcas: dicionário da vistoria (aparelhos e elétricos exigem marca no texto ou no campo marca).
 import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/marcas.ts";
 import { type CoresPintura, coresDoAgendamento, parteDoItem } from "../_compartilhado/cores.ts";
+import { executarItem, validar } from "../_compartilhado/vistoria.ts";
 // "No mesmo padrão" e validação de estado/funcionamento: no BANCO (rv_ia_gravar, backend/supabase/sql/ia_validar_estado.sql),
 // por onde passa todo resultado — mesmas regras de _compartilhado/estado_item.ts (que tem os testes). Não repetir aqui.
 
@@ -2295,6 +2296,42 @@ async function sha256hexTexto(t: string): Promise<string> {
   return await sha256Hex(t);
 }
 
+/** "Descrever com IA" na correção (Tiago, 27/11/2026): escreve o texto do item do zero pelas fotos e pelos campos, como o
+ *  "Descrever" do app (mesmo núcleo, _compartilhado/vistoria.ts). Só devolve o texto: quem revisa confere e salva. */
+async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, itemId: string): Promise<Json> {
+  const c = await carregar(admin, vistoriaId);
+  const s = c.v.snapshot;
+  const item = lista(s.itens).find((i) => texto(i?.id) === itemId);
+  if (!item) throw new ErroHttp(404, "Item não encontrado nesta vistoria.");
+  const amb = lista(s.ambientes).find((x) => texto(x?.id) === texto(item.ambiente_id)) ?? {};
+  const nomeAmb = [texto(amb.nome), texto(amb.complemento)].filter(Boolean).join(" ") || "Ambiente";
+  const nomeItem = texto(item.nome) || "Item";
+  const tipo = semAcento(texto(c.v.tipo)) in NOME_TIPO ? semAcento(texto(c.v.tipo)) : "entrada";
+  const fotos = (c.fotos.get(itemId) ?? []).filter((f) => f.caminho).slice(0, 8);
+  const imgs = (await Promise.all(fotos.map((f) => baixarFoto(admin, f.caminho!, 1024, undefined, true))))
+    .filter((x): x is { data: string; tipo: string } => !!x);
+  if (!imgs.length) throw new ErroHttp(400, "Este item ainda não tem fotos no servidor para a IA descrever.");
+  let ficha: Json | null = null;
+  try { ficha = texto(item.ficha) ? JSON.parse(texto(item.ficha)) : null; } catch { ficha = null; }
+  const parte = !/^(saida|revistoria)$/.test(tipo) ? parteDoItem(nomeItem) : null;
+  const corLocador = parte ? (c.cores ?? {})[parte] ?? "" : "";
+  const pedido = validar({
+    modo: "descrever", tipoVistoria: tipo, ambiente: nomeAmb.slice(0, 200), item: nomeItem.slice(0, 200),
+    quantidade: Math.max(1, Math.min(9999, Math.round(Number(item.quantidade) || 1))),
+    material: texto(item.material).slice(0, 200), pintura: texto(item.pintura).slice(0, 200),
+    cor: (corLocador || texto(item.cor)).slice(0, 200), estado: texto(item.estado).slice(0, 200),
+    ficha: ficha && typeof ficha === "object" && !Array.isArray(ficha) ? ficha : null,
+    fotos: imgs.map((x) => x.data), legendas: fotos.slice(0, imgs.length).map((f) => f.marcacao || ""),
+  });
+  if (typeof pedido === "string") throw new ErroHttp(400, pedido);
+  const chave = await chaveIa();
+  if (!chave) throw new ErroHttp(500, "Servidor sem a chave da IA.");
+  const r = await executarItem(chave, pedido);
+  if (ehFalha(r)) throw new ErroHttp(r.status, r.mensagem);
+  const corpo = r.corpo as Json;
+  return { ok: true, texto: texto(corpo.texto), avisos: textosDeLista(corpo.avisos), cor_locador: corLocador || null, fotos: imgs.length };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ erro: "Use POST." }, 405);
@@ -2361,6 +2398,12 @@ Deno.serve(async (req) => {
         if (!UUID.test(apId)) throw new ErroHttp(400, "Informe o item contestado (apontamento_id).");
         await conferirLimiteGestor(admin, email);
         return await sugerirContestacao(admin, vistoriaId, apId);
+      }
+      case "descrever_item": {
+        const itemId = texto(b.item_id);
+        if (!itemId || itemId.length > 200) throw new ErroHttp(400, "Informe o item (item_id).");
+        await conferirLimiteGestor(admin, email);
+        return json(await descreverItemPainel(admin, vistoriaId, itemId));
       }
       case "pendentes": {
         const { data, error } = await admin.rpc("rv_ia_situacao", { p_vistoria_id: vistoriaId });
