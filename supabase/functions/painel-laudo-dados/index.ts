@@ -212,8 +212,12 @@ function idOrigem(linha: Json): string | null {
 
 async function agenda(agendaId: string | null): Promise<Json> {
   if (!agendaId) return null;
-  return await sel(admin.from("portal_agenda").select("codigo_rv,empresa,imob_id,garantia,m2,locacao_id,cidade,imovel_id").eq("id", agendaId)
+  const r = await admin.from("portal_agenda").select("codigo_rv,empresa,imob_id,garantia,m2,locacao_id,cidade,imovel_id,entrada_fotos")
+    .eq("id", agendaId).maybeSingle();
+  // banco sem a coluna entrada_fotos (zip_entrada.sql): segue sem as fotos do ZIP
+  if (r.error) return await sel(admin.from("portal_agenda").select("codigo_rv,empresa,imob_id,garantia,m2,locacao_id,cidade,imovel_id").eq("id", agendaId)
     .maybeSingle());
+  return r.data;
 }
 
 /** Garantia locatícia + m² do agendamento (o snapshot do app não traz a garantia): a do agendamento ou, sem ela, a
@@ -445,6 +449,14 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     ult?.caminho ? assinar(BUCKET_LAUDOS, ult.caminho, VALIDADE_WEB_S) : Promise.resolve(null),
   ]);
   if (ult?.caminho) ult.url = ultUrl;
+  // Saída montada pelo PDF (sem vistoria de origem no sistema): fotos da entrada do ZIP da Guess, no bucket rescisoes.
+  const entradaZip: Json = !oid && linha.tipo !== "revistoria" && ag?.entrada_fotos && typeof ag.entrada_fotos === "object" ? ag.entrada_fotos : null;
+  if (entradaZip) {
+    const cz: string[] = [];
+    for (const a of entradaZip.ambientes ?? []) for (const i of a.itens ?? []) for (const f of i.fotos ?? []) if (f?.caminho) cz.push(String(f.caminho));
+    const uz = await assinarVarios("rescisoes", cz, validade);
+    Object.assign(urlsFotos as Json, uz);
+  }
   agendamento.codigo_contrato = cli ?? null; // código da imobiliária: cartão "Código do contrato" do laudo
   // saída/revistoria sem garantia no próprio agendamento: a do contrato da vistoria de origem
   if (!agendamento.garantia && origem?.agenda_id) agendamento.garantia = (await dadosAgendamento(origem.agenda)).garantia;
@@ -498,7 +510,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   return {
     vistoria_id: vid, usuario: { email: acesso.email, papel: acesso.papel }, master: acesso.master === true,
     linha, revisao: rev, correcoes, fotos, codigo_rv: codigo, imobiliaria, nomes, entrada, agendamento, partes,
-    vistoriadores: vq.quem, assinatura_renova: vq.renova,
+    vistoriadores: vq.quem, assinatura_renova: vq.renova, entrada_zip: entradaZip,
     painel_url: painelUrl, links_tokens: linksTokens, links,
     personalizacao, personalizacao_versao: Number(personalizacao?.versao ?? 0),
     ultimo_pdf: ult, urls_fotos: urlsFotos, logo_url: logoUrl, validade_urls_s: validade,
