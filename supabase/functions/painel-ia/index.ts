@@ -102,7 +102,7 @@ type Json = any;
 
 // Motivos das trocas no painel: os do padrão (iguais aos do app) + os que vêm das fotos. Só "defeito na foto" espera o
 // Aceitar do revisor (rv_ia_gravar grava a correção como 'fato'); o resto entra direto (o revisor só desfaz se quiser).
-const MOTIVOS_PAINEL = [...MOTIVOS, "foto", "defeito na foto"] as const;
+const MOTIVOS_PAINEL = [...MOTIVOS, "foto", "defeito na foto", "corrigido pela foto"] as const;
 const TIPOS_ACHADO_TEXTO = ["divergencia", "faltou_descrever", "estado", "quantidade", "padrao", "reparo_ausente"] as const;
 const TIPOS_ACHADO_GERAL = ["contradicao", "padrao", "divergencia"] as const;
 const GRAVIDADES = ["alta", "media", "baixa"] as const;
@@ -199,7 +199,19 @@ Agora você VÊ o item. Vale mais que os LIMITES da seção 15 sobre fotos (os o
 - Funcionamento (acende, liga, vaza, abre e fecha) não se vê em foto parada: não escreva funcionamento pela foto. Vazamento também não (sifão, flexível, engate): se o texto não diz, deixe — o sistema cobra do vistoriador.
 - Só escreva o que se vê com certeza. Foto escura, desfocada, longe, com reflexo ou ângulo que não deixa ter certeza: não escreva — ponha em "avisos" (ex.: "Foto 2: parece haver mancha no canto inferior, conferir").
 - Marcações das fotos (setas, círculos, legendas do vistoriador) mostram o que ele quis apontar: o texto precisa citar cada uma.
-- "conferir_na_foto": só o que você NÃO conseguiu confirmar nas fotos deste pedido.`;
+- "conferir_na_foto": só o que você NÃO conseguiu confirmar nas fotos deste pedido.
+
+=== 17. CONTRADIÇÃO ABSURDA TEXTO × FOTO: INTERVENHA (Tiago, 27/11/2026: "a NOVA pode intervir") ===
+Quando o texto afirma algo que as fotos desmentem de forma evidente, CORRIJA o texto pelo que as fotos mostram — não deixe o erro e não vire só aviso. Exemplos:
+- "sem pintura", "envernizada", "madeira natural/aparente" e a foto mostra o item pintado (ex.: porta branca) → "com pintura na cor branca" (com o estado da pintura que a foto mostra);
+- o contrário: "pintura na cor branca" e a foto mostra madeira envernizada/natural, sem tinta;
+- cor oficial errada e sem dúvida possível (texto "branca", foto claramente azul, verde, preta, marrom…);
+- material ou tipo trocado e evidente: "piso cerâmico" × taco/laminado de madeira; "porta de madeira" × porta de alumínio/vidro; "box de vidro" × cortina; "torneira cromada" × torneira de plástico branco; "pia de granito" × pia de inox.
+Regras (inegociáveis):
+- Só quando TODAS as fotos que mostram o item concordam entre si e a contradição é óbvia a qualquer pessoa. Luz amarelada, sombra, reflexo, foto escura ou longe, tom parecido (branco × gelo × areia), ou foto que talvez mostre outra peça: NÃO troque — ponha em "avisos" ("Foto 2: o texto diz X, a foto parece Y, conferir").
+- Só troca de material, acabamento (pintura × verniz × sem pintura), cor e tipo. NUNCA tire ou suavize defeito, dano, reparo, quantidade, veredito ou funcionamento por causa da foto; NUNCA melhore o estado de conservação.
+- Na SAÍDA e na REVISTORIA, se o TEXTO DA ENTRADA diz o mesmo que o texto atual, a foto da saída mostrando outra coisa é MUDANÇA no imóvel: não troque — descreva a mudança com o reparo no imperativo (motivo "defeito na foto").
+- Cada troca vai em "alteracoes" com tipo "fato", motivo "corrigido pela foto", "de" = trecho exato que saiu, "para" = como ficou. Nunca escreva "foto", "imagem", "IA" ou "NOVA" no texto do laudo.`;
 
 const ESQUEMA_TEXTO = {
   type: "object",
