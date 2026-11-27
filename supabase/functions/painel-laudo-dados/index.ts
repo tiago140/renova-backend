@@ -336,7 +336,12 @@ async function vistoriadoresDoLaudo(linha: Json, rev: Json): Promise<{ quem: Jso
     const r = await admin.rpc("rv_assinaturas_da_vistoria", { p_vistoria: vid, p_liberada_em: liberada });
     if (!r.error && r.data && typeof r.data === "object") ass = r.data;
   } catch { /* segue sem o desenho */ }
-  const renova = ass.renova ? { assinado_em: ass.renova.assinado_em, tracos: ass.renova.tracos } : null;
+  let renova: Json = ass.renova ? { assinado_em: ass.renova.assinado_em, tracos: ass.renova.tracos } : null;
+  // Quem assina pela Renova (assinatura_renova_signatario.sql): nome e cargo em todos os laudos. Sem a tabela: só a empresa.
+  try {
+    const { data: sig } = await admin.from("rv_assinatura_renova_cfg").select("nome,cargo").eq("id", 1).maybeSingle();
+    if (sig && String(sig.nome ?? "").trim()) renova = { ...(renova ?? {}), nome: String(sig.nome).trim(), cargo: String(sig.cargo ?? "").trim() };
+  } catch { /* segue sem o nome */ }
   // Vistoria feita pelo web (vistoria_web.sql): não tem vistoriador; no laudo aparece a Renova e só ela assina.
   if (String(linha?.snapshot?.vistoria?.origem ?? "") === "painel") {
     return { quem: [{ nome: "Renova Vistorias", lider: false, concluiu_em: null, tracos: null }], renova };
