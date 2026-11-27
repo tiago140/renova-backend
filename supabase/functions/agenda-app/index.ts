@@ -61,15 +61,18 @@ const LIMITE_ORIGENS = 3000;
 const PREFIXO_ENDERECO = 20;
 
 const COLUNAS =
-  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path, extras";
+  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path, extras, chaves_local, chaves_contato";
 
 // Serviços extras do agendamento (portal_agenda.extras — Tiago, 25/11/2026): o vistoriador vê no começo da observação,
 // sem precisar de versão nova do app ("TEM VISTORIA DE TELHADO + DRONE · Chaves na portaria").
 const ROTULO_EXTRA: Record<string, string> = { telhado: "VISTORIA DE TELHADO", drone: "DRONE" };
-function obsComExtras(obs: unknown, extras: unknown): string {
+const ROTULO_CHAVES: Record<string, string> = { imobiliaria: "na imobiliária", portaria: "na portaria", inquilino: "com o inquilino", cofre: "no cofre", outro: "outro lugar" };
+/** Obs. para o app (Tiago 26/11/2026): extras, onde estão as chaves e a observação, sem a marca "Pedido pela imobiliária (…)". */
+function obsComExtras(obs: unknown, extras: unknown, chavesLocal?: unknown, chavesContato?: unknown): string {
   const ex = (Array.isArray(extras) ? extras : []).map((e) => ROTULO_EXTRA[String(e)]).filter(Boolean);
-  const o = texto(obs);
-  return ex.length ? [`TEM ${ex.join(" + ")}`, o].filter(Boolean).join(" · ") : o;
+  const o = texto(obs).replace(/\s*Pedido pela imobiliária \([^)]*\)\.?/g, "").trim();
+  const ch = [ROTULO_CHAVES[texto(chavesLocal)] ?? "", texto(chavesContato)].filter(Boolean).join(", ");
+  return [ex.length ? `TEM ${ex.join(" + ")}` : "", ch ? `CHAVES: ${ch}` : "", o].filter(Boolean).join(" · ");
 }
 
 interface EquipeLinha {
@@ -104,6 +107,8 @@ interface Linha {
   origem_id: string | null;
   entrada_pdf_path?: string | null;
   extras?: string[] | null;
+  chaves_local?: string | null;
+  chaves_contato?: string | null;
   codigo_rv: string | null;
   garantia: string | null;
 }
@@ -584,7 +589,7 @@ Deno.serve(async (req) => {
     endereco: texto(l.imovel),
     bairro: texto(l.bairro),
     cidade: texto(l.cidade),
-    obs: obsComExtras(l.obs, l.extras),
+    obs: obsComExtras(l.obs, l.extras, l.chaves_local, l.chaves_contato),
     m2: numero(l.m2),
     mobiliado: l.mobiliado === true,
     vistoriador: texto(l.vist_nome) || nomes.get(texto(l.vist_email).toLowerCase()) || "",
