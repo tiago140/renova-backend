@@ -411,6 +411,41 @@ Deno.serve(async (req) => {
     return json({ tem: !!(laudo || url), laudo_lido_id: ag.entrada_laudo_lido, laudo, url });
   }
 
+  // Fotos da entrada vindas do ZIP da Guess (Tiago 26/11/2026): o índice ambiente → item → fotos, com link (24 h) de
+  // cada foto, para o app mostrar a ENTRADA em cada item da saída e o vistoriador fotografar no mesmo ângulo.
+  if (corpoPost?.modo === "entrada_fotos") {
+    const agId = texto(String(corpoPost.agenda_id ?? ""));
+    if (!agId) return json({ tem: false });
+    const a = await admin.from("portal_agenda").select("id, vist_email, entrada_fotos").eq("id", agId).maybeSingle();
+    if (a.error || !a.data) return json({ tem: false });
+    const ag = a.data as { vist_email: string | null; entrada_fotos: Record<string, unknown> | null };
+    let pode = texto(ag.vist_email).toLowerCase() === email;
+    if (!pode) {
+      const g1 = await admin.from("gestores").select("email").ilike("email", escaparLike(email)).limit(1);
+      const g2 = await admin.from("rv_masters").select("email").eq("ativo", true).ilike("email", escaparLike(email)).limit(1);
+      pode = (g1.data ?? []).length > 0 || (g2.data ?? []).length > 0;
+    }
+    if (!pode) return erro("Esta vistoria não é sua.", 403);
+    const idx = ag.entrada_fotos as { ambientes?: { nome?: string; numero?: number; itens?: { nome?: string; numero?: string; fotos?: { caminho?: string; data?: string | null }[] }[] }[] } | null;
+    if (!idx?.ambientes?.length) return json({ tem: false });
+    const caminhos = idx.ambientes.flatMap((x) => (x.itens ?? []).flatMap((i) => (i.fotos ?? []).map((f) => texto(f.caminho ?? null)))).filter(Boolean);
+    const urls = new Map<string, string>();
+    for (let i = 0; i < caminhos.length; i += 500) {
+      const u = await admin.storage.from("rescisoes").createSignedUrls(caminhos.slice(i, i + 500), 60 * 60 * 24);
+      for (const x of u.data ?? []) if (x.path && x.signedUrl) urls.set(x.path, x.signedUrl);
+    }
+    return json({
+      tem: true,
+      ambientes: idx.ambientes.map((x) => ({
+        nome: texto(x.nome ?? null), numero: x.numero ?? 0,
+        itens: (x.itens ?? []).map((i) => ({
+          nome: texto(i.nome ?? null), numero: texto(i.numero ?? null),
+          fotos: (i.fotos ?? []).map((f) => ({ caminho: texto(f.caminho ?? null), data: f.data ?? null, url: urls.get(texto(f.caminho ?? null)) ?? null })),
+        })),
+      })),
+    });
+  }
+
   let novidades = params.get("novidades") === "1";
   let geral = params.get("geral") === "1";
   if (corpoPost) {
