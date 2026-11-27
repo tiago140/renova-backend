@@ -4,6 +4,7 @@
 // - O portal (equipe) usa: estado, salvar (Master), desconectar (Master), criar_modelos, teste, avulsa, reenviar.
 // Os dados da conta da Meta ficam só em portal_segredos (tabela que o navegador não lê).
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
 
 const GRAPH = "https://graph.facebook.com/v23.0";
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
@@ -160,6 +161,7 @@ Deno.serve(async (req) => {
   const meus: string[] = eu ? [eu.papel, ...((eu as any).papeis || [])] : [];
   const master = meus.includes("master"), fin = meus.some((n) => ["master", "adm", "financeiro"].includes(n));
   if (!fin) return json({ ok: false, motivo: "Só o Master, o Adm e o Financeiro mexem no WhatsApp." }, 403);
+  if (!(await mfaOk(db, tok, quem))) return json({ ok: false, motivo: MSG_MFA }, 403);
   try {
     const s = await segredos();
     if (b.acao === "estado") {

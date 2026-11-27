@@ -2,6 +2,7 @@
 // para gravar na AGENDA SEMANAL em segundos. Se falhar, o gatilho de 1 minuto do script grava do mesmo jeito.
 // modo "ler" (botão Atualizar da planilha): o script lê a AGENDA SEMANAL na hora e atualiza o portal.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "Content-Type": "application/json" } });
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
@@ -14,6 +15,7 @@ Deno.serve(async (req) => {
   if (!quem) return json({ ok: false, motivo: "Faça login." }, 401);
   const { data: eu } = await db.from("gestores").select("email").eq("email", quem).maybeSingle();
   if (!eu) return json({ ok: false, motivo: "Só a equipe Renova." }, 403);
+  if (!(await mfaOk(db, tok, quem))) return json({ ok: false, motivo: MSG_MFA }, 403);
   const [{ data: s }, { data: integ }] = await Promise.all([
     db.from("portal_segredos").select("valor").eq("chave", "gas_webapp_url").maybeSingle(),
     db.from("portal_integracao").select("token").limit(1).maybeSingle(),

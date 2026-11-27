@@ -5,6 +5,7 @@
 //   acao "entrar": { token }            -> sessão da imobiliária
 //   acao "status": { id, ativo } (gestor) -> ativa ou desativa o link
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -62,6 +63,7 @@ Deno.serve(async (req) => {
     const email = (u?.user?.email || "").toLowerCase();
     const { data: g } = await admin.from("gestores").select("email").eq("email", email).maybeSingle();
     if (!g) return json({ code: "not_granted", message: "somente a Renova" }, 403);
+    if (!(await mfaOk(admin, token, email))) return json({ code: "mfa", message: MSG_MFA }, 403);
     const { data: l } = await admin.from("imob_links").select("*").eq("id", String(b.id || "")).maybeSingle();
     if (!l) return json({ code: "not_found", message: "link não encontrado" }, 404);
     const ativo = !!b.ativo;

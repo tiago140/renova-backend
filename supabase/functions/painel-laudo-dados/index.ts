@@ -400,6 +400,8 @@ async function carregarOrigem(oid: string): Promise<Json> {
 // Consultas em paralelo (29/10/2026): antes eram ~14 idas ao banco em fila (1–6 s por laudo); agora são 3 rodadas.
 async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   const vid = acesso.vistoria_id;
+  // Alerta de cópia em massa (seguranca_2.sql): mais de 120 laudos na hora pela mesma conta/link avisa os masters.
+  admin.rpc("rv_seguranca_volume", { p_email: acesso.email ?? "link", p_tipo: "laudo", p_limite: 120 }).then(() => {}, () => {});
   const web = finalidade === "web";
   const validade = web ? VALIDADE_WEB_S : VALIDADE_PDF_S;
   // rodada 1. Regra definitiva (29/10/2026): todo laudo liberado sai com o link/QR de fotos e o de contestação, para

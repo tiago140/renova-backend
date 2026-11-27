@@ -46,6 +46,7 @@
 // — o celular cria a vistoria com esse id (o mesmo nos 3 aparelhos).
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -540,6 +541,7 @@ Deno.serve(async (req) => {
     const m = await admin.from("rv_masters").select("email").eq("ativo", true).ilike("email", escaparLike(email)).limit(1);
     gestor = !m.error && (m.data ?? []).length > 0;
   }
+  if (gestor && !(await mfaOk(admin, (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, ""), email))) gestor = false;
   if (geral) {
     if (gestor) {
       const todas = await consulta();

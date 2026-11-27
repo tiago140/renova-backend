@@ -3,6 +3,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { fetchIa } from "../_compartilhado/anthropic.ts"; // chave sem workspace: o servidor resolve sozinho (25/11/2026)
 import JSZip from "npm:jszip@3.10.1";
+import { mfaOk } from "../_compartilhado/mfa.ts";
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "Content-Type": "application/json" } });
@@ -322,7 +323,8 @@ Deno.serve(async (req) => {
       const auth = req.headers.get("Authorization") || "";
       const u = createClient(URL_SB, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } }, auth: { persistSession: false } });
       const { data: eu } = await u.auth.getUser(); if (!eu?.user) return json({ ok: false, motivo: "Faça login." }, 401);
-      const { data: gest } = await db.from("gestores").select("email").eq("email", String(eu.user.email || "").toLowerCase()).maybeSingle();
+      const { data: gest0 } = await db.from("gestores").select("email").eq("email", String(eu.user.email || "").toLowerCase()).maybeSingle();
+      const gest = gest0 && (await mfaOk(db, auth.replace(/^Bearer\s+/i, ""), String(eu.user.email || ""))) ? gest0 : null;
       if (b.acao === "corretora_chave") { // só o Master gera a chave da API da corretora (mostrada uma única vez)
         const { data: master } = await u.rpc("portal_nivel_em", { p: ["master"] }); if (!master) return json({ ok: false, motivo: "Só o Master." }, 403);
         const { data: c } = await db.from("portal_corretoras").select("id,nome").eq("id", b.corretora_id).maybeSingle(); if (!c) return json({ ok: false, motivo: "Corretora não encontrada." }, 404);

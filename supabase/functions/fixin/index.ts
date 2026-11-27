@@ -1,6 +1,7 @@
 // Portal Gestão Renova · função "fixin": pede à Fixin o orçamento do reparo de uma ocorrência (garantia Renova)
 // e traz de volta o andamento e o valor. Só a equipe Renova usa. O token da integração fica em portal_segredos (só service role).
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
 
 const FIXIN = "https://nizpjlxgxrrmakoxdlkb.supabase.co/functions/v1/renova-garantia";
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
@@ -13,6 +14,7 @@ Deno.serve(async (req) => {
   const quem = (u?.user?.email || "").toLowerCase();
   const { data: eu } = quem ? await db.from("gestores").select("papel,nome").eq("email", quem).maybeSingle() : { data: null };
   if (!eu) return json({ message: "Só a equipe Renova." }, 403);
+  if (!(await mfaOk(db, (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, ""), quem))) return json({ message: MSG_MFA }, 403);
   const { data: seg } = await db.from("portal_segredos").select("valor").eq("chave", "fixin_token").maybeSingle();
   const chamar = async (corpo: unknown) => {
     const r = await fetch(FIXIN, { method: "POST", headers: { "Content-Type": "application/json", "x-renova-token": seg?.valor || "" }, body: JSON.stringify(corpo) });

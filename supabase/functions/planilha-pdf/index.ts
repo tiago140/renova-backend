@@ -2,6 +2,7 @@
 // e devolve as linhas no mesmo formato da leitura de Excel, para o portal comparar.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { fetchIa } from "../_compartilhado/anthropic.ts"; // chave sem workspace: o servidor resolve sozinho (25/11/2026)
+import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "Content-Type": "application/json" } });
@@ -52,6 +53,7 @@ Deno.serve(async (req) => {
       db.from("portal_membros").select("email").eq("email", email).maybeSingle(),
       db.from("gestores").select("email").eq("email", email).maybeSingle()]);
     if (!m && !g) return json({ ok: false, motivo: "Sem permissão." }, 403);
+    if (!(await mfaOk(db, (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, ""), email))) return json({ ok: false, motivo: MSG_MFA }, 403);
     const b = await req.json().catch(() => ({}));
     if (b.acao === "conciliar") return json(await conciliar(b));
     const pdf = String(b.pdf || "");

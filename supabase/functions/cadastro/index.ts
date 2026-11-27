@@ -1,6 +1,7 @@
 // Renova · função "cadastro": a equipe cadastra imobiliárias, vistoriadores e equipe, com login (e-mail + senha provisória).
 // A pessoa troca a senha no primeiro acesso. Master faz tudo; Administrativo cadastra imobiliárias e vistoriadores; o Comercial só cadastra a imobiliária nova fechada no CRM.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "Content-Type": "application/json" } });
@@ -19,6 +20,7 @@ Deno.serve(async (req) => {
   if (!quem) return json({ message: "Faça login." }, 401);
   const { data: eu } = await admin.from("gestores").select("papel,papeis").eq("email", quem).maybeSingle();
   if (!eu) return json({ message: "Só a equipe Renova pode cadastrar." }, 403);
+  if (!(await mfaOk(admin, tok, quem))) return json({ message: MSG_MFA }, 403);
   const meus: string[] = [eu.papel, ...((eu as any).papeis || [])];
   const master = meus.includes("master");
   let b: any = {}; try { b = await req.json(); } catch { /* vazio */ }
