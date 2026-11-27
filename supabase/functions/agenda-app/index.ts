@@ -529,7 +529,9 @@ Deno.serve(async (req) => {
 
   // Origem das saídas/revistorias: uma consulta para as candidatas por endereço
   // e outra (só se preciso) para as indicadas pelo painel.
-  const comOrigem = linhas.filter((l) => tiposOrigem(texto(l.tipo)) !== null);
+  // Entrada com entrada anterior indicada pelo painel (replicação entrada → entrada, Tiago 26/11/2026): só a indicada.
+  const ehReplicacao = (l: Linha) => chaveEndereco(texto(l.tipo)).startsWith("entr") && UUID.test(texto(l.origem_id).toLowerCase());
+  const comOrigem = linhas.filter((l) => tiposOrigem(texto(l.tipo)) !== null || ehReplicacao(l));
   const origens = new Map<string, Origem>();
   if (comOrigem.length > 0) {
     const cand = await admin
@@ -565,7 +567,8 @@ Deno.serve(async (req) => {
       const indicada = porId.get(texto(l.origem_id).toLowerCase());
       // PDF da vistoria inicial anexado no agendamento (sem origem indicada): vale o PDF, sem procurar pelo endereço.
       const comPdf = !indicada && texto(l.entrada_pdf_path ?? null) !== "";
-      const achada = indicada ?? (comPdf || texto(l.id).startsWith("treino-") ? null : acharOrigem(l, tiposOrigem(texto(l.tipo))!, candidatas)); // treino: só a entrada de treino da própria pessoa
+      const tiposL = tiposOrigem(texto(l.tipo));
+      const achada = indicada ?? (!tiposL || comPdf || texto(l.id).startsWith("treino-") ? null : acharOrigem(l, tiposL, candidatas)); // treino: só a entrada de treino da própria pessoa
       if (achada) origens.set(l.id, paraOrigem(achada));
     }
   }
