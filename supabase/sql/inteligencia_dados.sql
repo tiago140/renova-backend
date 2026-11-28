@@ -365,6 +365,8 @@ begin
     'serie', (select coalesce(jsonb_agg(jsonb_build_object('mes', to_char(m, 'YYYY-MM'),
                 'vistorias', (select count(*) from cur where date_trunc('month', data) = m),
                 'com_problema', (select count(distinct vistoria_id) from icur where date_trunc('month', data) = m),
+                'itens', (select count(*) from icur where date_trunc('month', data) = m),
+                'danificados', (select count(*) from icur where date_trunc('month', data) = m and gravidade = 'danificado'),
                 'cats', (select coalesce(jsonb_object_agg(categoria, n), '{}'::jsonb) from (
                            select categoria, count(distinct vistoria_id) n from icur where date_trunc('month', data) = m group by 1) z))
                 order by m), '[]'::jsonb)
@@ -378,7 +380,7 @@ begin
                   (select count(*) from icur i where i.vistoria_id = any (array_agg(g.vistoria_id))) as itens,
                   (select coalesce(jsonb_agg(jsonb_build_object('categoria', categoria, 'n', n) order by n desc), '[]'::jsonb)
                      from (select i.categoria, count(distinct i.vistoria_id) n from icur i
-                            where i.vistoria_id = any (array_agg(g.vistoria_id)) group by 1 order by 2 desc limit 3) tc) as top,
+                            where i.vistoria_id = any (array_agg(g.vistoria_id)) group by 1 order by 2 desc limit 20) tc) as top,
                   max(g.cidade) as cidade, avg(g.lat) as lat, avg(g.lng) as lng
              from (select c.*, case d.dim when 'cidade' then c.cidade when 'regiao' then c.regiao
                                           when 'bairro' then concat_ws(' · ', c.bairro, c.cidade)

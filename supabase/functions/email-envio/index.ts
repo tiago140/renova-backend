@@ -198,7 +198,7 @@ const botao = (t: string, href: string, cor = LAR) => `<tr><td style="padding:14
 function guia() {
   const itens = CUIDADOS.map(([a, b]) => `<tr><td style="padding:7px 0;border-bottom:1px solid #f0e3d8;font-size:13.5px;line-height:20px;color:${TXT}"><b style="color:${LAR}">${a}:</b> ${b}</td></tr>`).join("");
   return `<tr><td style="padding:18px 28px 8px"><table width="100%" cellpadding="0" cellspacing="0" style="background:#fff7f1;border:1px solid #f6d6bf;border-radius:12px;padding:16px 18px">
-<tr><td style="font-size:17px;font-weight:bold;color:${LAR};padding-bottom:4px">CUIDE COMO SE FOSSE SEU!</td></tr>
+<tr><td style="font-size:17px;font-weight:bold;color:${LAR};padding-bottom:4px">DICAS PARA UMA LOCAÇÃO TRANQUILA</td></tr>
 <tr><td style="font-size:13px;color:${SUAVE};padding-bottom:8px">Guia prático de uso do imóvel · as mesmas orientações do laudo de entrada</td></tr>${itens}</table></td></tr>`;
 }
 function nps(token: string) {
