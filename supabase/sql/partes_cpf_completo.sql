@@ -58,6 +58,8 @@ begin
           'nome', left(regexp_replace(btrim(s ->> 'nome'), '\s+', ' ', 'g'), 200),
           'documento', nullif(left(regexp_replace(coalesce(s ->> 'documento', ''), '\D', '', 'g'), 14), ''),
           'cargo', nullif(left(btrim(coalesce(s ->> 'cargo', '')), 60), ''),
+          -- assina por procuração (p.p.) pela empresa (Tiago, 28/11/2026)
+          'pp', case when s ->> 'pp' = 'true' then true end,
           'cpf_completo', case when (s -> 'cpf_completo') = 'true'::jsonb
                                 and length(regexp_replace(coalesce(s ->> 'documento', ''), '\D', '', 'g')) = 11
                                then true end)));

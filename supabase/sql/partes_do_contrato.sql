@@ -7,7 +7,7 @@
 --   [{papel: 'locador'|'locatario'|'fiador'|'caucionante'|'procurador'|'testemunha'|'administradora'|'outro',
 --     papel_livre?: texto (papel 'outro'), tipo: 'pf'|'pj', nome (obrigatório), documento?: só dígitos (CPF/CNPJ),
 --     email?, whats?: só dígitos, procurador_de?: nome de quem o procurador representa,
---     socios?: [{nome, documento?, cargo?}] (pj: sócios / representantes)}]
+--     socios?: [{nome, documento?, cargo?, pp?}] (pj: sócios / representantes; pp = assina por procuração)}]
 --
 -- Funções:
 --   rv_partes_validas(jsonb)                  normaliza (trim, dígitos, até 40 partes e 20 sócios; sem nome = descartada)
@@ -82,7 +82,9 @@ begin
         socios := socios || jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
           'nome', left(regexp_replace(btrim(s ->> 'nome'), '\s+', ' ', 'g'), 200),
           'documento', nullif(left(regexp_replace(coalesce(s ->> 'documento', ''), '\D', '', 'g'), 14), ''),
-          'cargo', nullif(left(btrim(coalesce(s ->> 'cargo', '')), 60), ''))));
+          'cargo', nullif(left(btrim(coalesce(s ->> 'cargo', '')), 60), ''),
+          -- assina por procuração (p.p.) pela empresa — ex.: a imobiliária pelo locador (Tiago, 28/11/2026)
+          'pp', case when s ->> 'pp' = 'true' then true end)));
         ns := ns + 1;
       end loop;
       if ns > 0 then v_item := v_item || jsonb_build_object('socios', socios); end if;
