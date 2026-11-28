@@ -63,7 +63,7 @@ const LIMITE_ORIGENS = 3000;
 const PREFIXO_ENDERECO = 20;
 
 const COLUNAS =
-  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path, extras, chaves_local, chaves_contato, cores_pintura";
+  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path, extras, chaves_local, chaves_contato, cores_pintura, imovel_id";
 
 // Serviços extras do agendamento (portal_agenda.extras — Tiago, 25/11/2026): o vistoriador vê no começo da observação,
 // sem precisar de versão nova do app ("TEM VISTORIA DE TELHADO + DRONE · Chaves na portaria").
@@ -120,6 +120,7 @@ interface Linha {
   cores_pintura?: Record<string, unknown> | null;
   codigo_rv: string | null;
   garantia: string | null;
+  imovel_id?: string | null;
 }
 
 /** Vistoria guardada pelo app que pode servir de origem (sem o snapshot inteiro). */
@@ -644,6 +645,18 @@ Deno.serve(async (req) => {
     console.error("agenda-app: dicas", e instanceof Error ? e.message : e);
   }
 
+  // Tipo do imóvel do cadastro (rv_imoveis.tipo) para o app já abrir preenchido (Tiago, 28/11/2026: tipo obrigatório).
+  const tipos = new Map<string, string>();
+  try {
+    const ids = [...new Set(linhas.map((l) => texto(l.imovel_id)).filter(Boolean))];
+    for (let i = 0; i < ids.length; i += 300) {
+      const r = await admin.from("rv_imoveis").select("id, tipo").in("id", ids.slice(i, i + 300));
+      for (const x of (r.data ?? []) as { id: string; tipo: string | null }[]) if (x.tipo) tipos.set(String(x.id), String(x.tipo));
+    }
+  } catch (e) {
+    console.error("agenda-app: tipo do imóvel", e instanceof Error ? e.message : e);
+  }
+
   const saida = linhas.map((l) => ({
     id: l.id,
     dia: l.dia,
@@ -657,6 +670,7 @@ Deno.serve(async (req) => {
       .filter(Boolean).join(" · "),
     m2: numero(l.m2),
     mobiliado: l.mobiliado === true,
+    tipo_imovel: tipos.get(texto(l.imovel_id)) ?? null,
     vistoriador: texto(l.vist_nome) || nomes.get(texto(l.vist_email).toLowerCase()) || "",
     lat: numero(l.geo_lat),
     lng: numero(l.geo_lng),

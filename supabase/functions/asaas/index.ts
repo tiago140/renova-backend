@@ -117,6 +117,15 @@ async function pagarPendencia(c: any, imobId: string, valor: number, forma: stri
   return { id: reg.id, ...up };
 }
 
+/** Vencimento do fechamento do mês (Tiago, 28/11/2026): dia 12 (portal_cobranca_cfg.dia_vencimento) do mês em que a
+ *  imobiliária aprova; aprovado no dia 12 ou depois, 5 dias após aprovar (dias_vencimento). Data de Brasília. */
+export function vencimentoFechamento(c: any, agora = new Date()): Date {
+  const br = new Date(agora.getTime() - 3 * 3600e3);
+  const diaFixo = Math.min(28, Math.max(1, Number(c.dia_vencimento || 12)));
+  if (br.getUTCDate() < diaFixo) return new Date(Date.UTC(br.getUTCFullYear(), br.getUTCMonth(), diaFixo, 15));
+  return new Date(agora.getTime() + (Number(c.dias_vencimento) || 5) * 864e5);
+}
+
 async function cobrarLote(c: any, mes: string, imobId: string, totalCliente?: number) {
   const [{ data: lote }, { data: im }] = await Promise.all([
     db.from('portal_lotes').select('*').eq('mes', mes).eq('imob_id', imobId).maybeSingle(),
@@ -128,7 +137,7 @@ async function cobrarLote(c: any, mes: string, imobId: string, totalCliente?: nu
   const total = Number(totalCliente ?? (Number(lote.total) - Number(lote.desconto_portal || 0))); if (!(total > 0)) throw new Error('Fechamento sem valor total');
   const cliente = await clienteAsaas(c, im);
   const comNota = !!(c.nf_ativo && lote.quer_nota);
-  const taxa = Number(c.taxa_emissao || 0) + (comNota ? Number(c.taxa_nota || 0) : 0); const venc = new Date(Date.now() + (c.dias_vencimento || 5) * 864e5);
+  const taxa = Number(c.taxa_emissao || 0) + (comNota ? Number(c.taxa_nota || 0) : 0); const venc = vencimentoFechamento(c);
   const p = await asaas(c, 'POST', '/payments', {
     customer: cliente, billingType: c.forma || 'UNDEFINED', value: Math.round((total + taxa) * 100) / 100, dueDate: dia(venc),
     description: String(c.descricao || 'Vistorias · {mes}').replace('{mes}', mesTxt(mes)) + (taxa ? ` (inclui ${c.taxa_rotulo}: R$ ${taxa.toFixed(2).replace('.', ',')})` : '') + (Number(lote.desconto_portal) > 0 ? ` · desconto${lote.desconto_pct ? ' de ' + String(lote.desconto_pct).replace('.', ',') + '%' : ''} já aplicado: R$ ${Number(lote.desconto_portal).toFixed(2).replace('.', ',')}${lote.desconto_motivo ? ' (' + lote.desconto_motivo + ')' : ''}` : ''),

@@ -433,6 +433,17 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     admin.rpc("rv_garantir_links_laudo", { p_vistoria: vid }),
   ]);
   if (!linha || !linha.snapshot) throw new ErroHttp(404, "Vistoria não encontrada (ou ainda sem dados do app).");
+  // Saída: a classificação conferida pelo revisor contra a entrada (rv_classificacoes, 28/11/2026) vale no laudo.
+  if (linha.tipo === "saida") {
+    const { data: cls } = await admin.from("rv_classificacoes").select("item_id,classificacao").eq("vistoria_id", vid);
+    if (cls?.length) {
+      const mapa = new Map((cls as Json[]).map((c) => [String(c.item_id), String(c.classificacao)]));
+      for (const it of ((linha.snapshot?.itens ?? []) as Json[])) {
+        const c = mapa.get(String(it?.id));
+        if (c) it.classificacao = c;
+      }
+    }
+  }
   if (garantia.error) console.error("painel-laudo-dados: rv_garantir_links_laudo", garantia.error.message.slice(0, 160));
   const emails = [...new Set([rev.revisor_email, linha.vistoriador_email]
     .filter((e) => typeof e === "string" && e.includes("@")).map((e: string) => e.toLowerCase()))];
