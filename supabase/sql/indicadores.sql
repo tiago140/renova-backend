@@ -8,3 +8,7 @@
 -- não frustradas com valor. Piso: rv_ajustes 'ticket_minimo' {"valor": 120}.
 -- Para ver o texto atual: select pg_get_functiondef('public.rv_ind_fechamentos(text,text)'::regprocedure);
 insert into public.rv_ajustes (chave, valor) values ('ticket_minimo', '{"valor": 120}'::jsonb) on conflict (chave) do nothing;
+-- Regra do Tiago (28/11/2026, migração indicadores_fechamentos_base_es): entrada e saída são a BASE — o ticket médio e
+-- o piso valem só para elas (coluna valor_manual). Móveis e planejados são ADICIONAIS cobrados à parte (coluna moveis).
+-- Revistoria é complemento (a saída anterior já foi cobrada) e constatação é serviço extra (50% do valor): entram no
+-- faturado e na 'composicao', nunca no ticket médio.
