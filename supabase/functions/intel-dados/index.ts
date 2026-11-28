@@ -39,19 +39,30 @@ Categorias (use o código):
 ${cats.map((c) => `- ${c.codigo}: ${c.nome} — ${c.descricao}`).join("\n")}
 
 Regras:
-1. Problema real = defeito, dano, desgaste além do normal, mau funcionamento ou sinal de problema (mancha de umidade,
-   trinca, "não funciona", "quebrado", "faltando", "solto", "com vazamento", "pintura velha", "com falhas", "descascando").
-2. NÃO é problema: "em bom estado", "novo", "funcionando", "sem vazamento", "sem trincas", "não foi possível testar",
-   "sem energia para teste", sujeira leve de uso normal, "pintura em bom estado", ausência de item que o imóvel não tem.
-   Negação ("sem infiltração", "não apresenta trincas") nunca conta.
-3. Um item pode ter mais de um problema (ex.: parede com infiltração E trinca): um registro por categoria.
-4. gravidade: "danificado" quando quebrado, sem funcionar, sem condições de uso, com vazamento ativo, infiltração com
-   mofo/estrago, cupim; "atencao" para o resto (desgaste, pintura velha, pequenas trincas, riscos, manchas leves).
-5. trecho: a parte do texto que mostra o problema, curta (até 120 caracteres), copiada do texto.
-6. Se o problema não couber em nenhuma categoria específica, use "outros" E proponha em "sugestoes" um nome curto de
+1. O objetivo é mapear PROBLEMAS QUE PEDEM REPARO ou mostram uma patologia do imóvel, para guiar vistoriadores e
+   imobiliárias. Conta como problema:
+   - infiltração, umidade, mofo, bolor, goteira, mancha de água, bolhas/descascado POR umidade;
+   - algo que NÃO FUNCIONA ou está QUEBRADO, FALTANDO, SOLTO, EMPERRADO, TRINCADO, RACHADO, com VAZAMENTO,
+     ENTUPIDO, com CURTO, com FIAÇÃO EXPOSTA, SEM ESPELHO, com FERRUGEM AVANÇADA que compromete;
+   - trinca/rachadura/fissura em parede, teto, piso, revestimento ou calçada;
+   - pintura VELHA, DESCASCANDO, com FALHAS de cobertura, MANCHADA de forma relevante (precisa repintar);
+   - piso/azulejo QUEBRADO, TRINCADO, SOLTO, OCO, faltando peça ou rejunte;
+   - cupim, broca, sinais de pragas.
+2. NÃO é problema (ignore SEMPRE): "em bom estado", "novo", "pintura nova", "funcionando", "sem vazamento", "sem
+   trincas", "não foi possível testar", "sem energia/água para teste"; e o DESGASTE NORMAL DE USO: lascas, riscos,
+   pequenos desgastes, desgaste climático, marcas de uso, sujeira, manchas de uso, pó, lixo, "detalhes", "pontos
+   isolados" de desgaste. Móveis soltos e planejados (armário, gabinete, MDF) com lascas/desgaste também NÃO contam.
+   Negação ("sem infiltração", "não apresenta trincas") nunca conta. Na dúvida, NÃO conte.
+3. Classifique pelo QUE é o problema, não pelo cômodo: armário com lasca não é hidráulica; ralo com ferrugem forte é
+   hidráulica; mancha escura de umidade no teto é infiltração; tomada sem funcionar é elétrica.
+4. Um item pode ter mais de um problema (ex.: parede com infiltração E trinca): um registro por categoria.
+5. gravidade: "danificado" quando quebrado, sem funcionar, sem condições de uso, com vazamento ativo, infiltração com
+   mofo/estrago, rachadura, cupim; "atencao" para o resto (pintura velha, fissura pequena, peça solta, ferrugem).
+6. trecho: a parte do texto que mostra o problema, curta (até 120 caracteres), copiada do texto.
+7. Se o problema não couber em nenhuma categoria específica, use "outros" E proponha em "sugestoes" um nome curto de
    categoria nova (2 a 4 palavras, ex.: "Telhado e calhas", "Gás e aquecedor") com o trecho. Não sugira algo que já
-   é uma categoria acima.
-7. Use o item_id exatamente como veio. Nada de inventar: só o que está escrito.`;
+   é uma categoria acima nem desgaste normal.
+8. Use o item_id exatamente como veio. Nada de inventar: só o que está escrito.`;
 }
 
 const ESQUEMA = {

@@ -156,6 +156,12 @@ begin
                             'cidade', case when n >= 3 then btrim(a[n]) else '' end);
 end $$;
 
+-- "01869 - 2229 - RUA HEITOR POMPERMAYER" → "Rua Heitor Pompermayer"; tira vírgulas sobrando no fim
+create or replace function public.rv_intel_logradouro(p text)
+returns text language sql immutable set search_path = '' as $$
+  select nullif(initcap(lower(btrim(regexp_replace(regexp_replace(coalesce(p, ''), '^\s*[0-9]+(\s*-\s*[0-9]+)*\s*-\s*', ''), '[,\s]+$', '')))), '')
+$$;
+
 create or replace function public.rv_intel_norm(p text)
 returns text language sql immutable set search_path = '' as $$
   select btrim(regexp_replace(upper(public.app_sem_acento(coalesce(p, ''))), '[^A-Z0-9]+', ' ', 'g'))
@@ -225,7 +231,7 @@ begin
   select * into im from public.rv_imoveis i where i.id = coalesce(v.imovel_id, ag.imovel_id);
   select * into ib from public.portal_imobiliarias b where b.id = coalesce(v.r_imob, ag.imob_id, im.imob_id);
   pe := public.rv_intel_partes_endereco(coalesce(v.endereco, v.snapshot -> 'vistoria' ->> 'endereco', ag.imovel));
-  v_log := coalesce(nullif(btrim(im.logradouro), ''), pe ->> 'logradouro');
+  v_log := public.rv_intel_logradouro(coalesce(nullif(btrim(im.logradouro), ''), pe ->> 'logradouro'));
   v_num := coalesce(nullif(btrim(im.numero), ''), pe ->> 'numero');
   v_comp := coalesce(nullif(btrim(im.complemento), ''), pe ->> 'complemento');
   v_bairro := coalesce(nullif(btrim(im.bairro), ''), nullif(btrim(ag.bairro), ''), nullif(pe ->> 'bairro', ''));
@@ -524,9 +530,9 @@ begin
   select * into im from public.rv_imoveis i where i.id = ag.imovel_id;
   pe := public.rv_intel_partes_endereco(ag.imovel);
   v_comp := coalesce(nullif(btrim(im.complemento), ''), pe ->> 'complemento');
-  v_pre := nullif(concat_ws('|', public.rv_intel_norm(coalesce(nullif(im.logradouro, ''), pe ->> 'logradouro')),
+  v_pre := nullif(concat_ws('|', public.rv_intel_norm(public.rv_intel_logradouro(coalesce(nullif(im.logradouro, ''), pe ->> 'logradouro'))),
                                  public.rv_intel_norm(coalesce(nullif(im.numero, ''), pe ->> 'numero'))), '|');
-  v_end := nullif(concat_ws('|', public.rv_intel_norm(coalesce(nullif(im.logradouro, ''), pe ->> 'logradouro')),
+  v_end := nullif(concat_ws('|', public.rv_intel_norm(public.rv_intel_logradouro(coalesce(nullif(im.logradouro, ''), pe ->> 'logradouro'))),
                                  public.rv_intel_norm(coalesce(nullif(im.numero, ''), pe ->> 'numero')), public.rv_intel_norm(v_comp)), '||');
   v_bai := nullif(initcap(lower(coalesce(nullif(btrim(im.bairro), ''), nullif(btrim(ag.bairro), ''), pe ->> 'bairro'))), '');
   v_cid := nullif(initcap(lower(coalesce(nullif(btrim(im.cidade), ''), nullif(btrim(ag.cidade), ''), pe ->> 'cidade'))), '');
