@@ -13,3 +13,10 @@ insert into public.rv_ajustes (chave, valor) values ('ticket_minimo', '{"valor":
 -- Revistoria é complemento (a saída anterior já foi cobrada) e constatação é serviço extra (50% do valor): entram no
 -- faturado e na 'composicao', nunca no ticket médio.
 -- Constatação (Tiago, 28/11/2026): cobra R$ 100 e paga R$ 50 ao vistoriador; serviço extra, fora da média. A tela mostra a metade que fica.
+-- Financeiro e Comercial (migração indicadores_financeiro_comercial):
+--   rv_ind_financeiro(): a receber = portal_lotes fechados (fechado_em), com total e ainda não recebidos; vencimento =
+--     o do lote, o da cobrança ou fechado_em + dias_vencimento. A pagar = portal_financeiro tipo 'pagar' em aberto +
+--     repasses pendentes. Devolve resumo, faixas de atraso, devedores, contas a pagar, gastos por categoria e 8 semanas.
+--   rv_ind_comercial(p_de, p_ate): funil do CRM (crm_contas), visitas = atividades 'reuniao', propostas, contratos,
+--     desempenho por vendedor contra crm_metas, motivos de perda, origens; e a carteira pelas vistorias (clientes novos e
+--     clientes que pararam de pedir há 3 meses).
