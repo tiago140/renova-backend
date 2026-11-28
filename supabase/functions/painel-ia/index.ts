@@ -2329,8 +2329,6 @@ async function descreverUmaVez(admin: SupabaseClient, email: string, vistoriaId:
   const c = await carregar(admin, vistoriaId);
   const item = lista(c.v.snapshot.itens).find((i) => texto(i?.id) === itemId);
   if (!item) throw new ErroHttp(404, "Item não encontrado nesta vistoria.");
-  const atual = c.vigentes.get(itemId) ?? texto(item.descricao);
-  if (!descricaoForaDoPadrao(atual)) throw new ErroHttp(409, "A descrição deste item já está no padrão: corrija à mão.");
   const { error: er } = await admin.from("rv_ia_descricoes").insert({ vistoria_id: vistoriaId, item_id: itemId, por: email || null });
   if (er) throw new ErroHttp(409, "A IA já descreveu ou está descrevendo este item.");
   try {
