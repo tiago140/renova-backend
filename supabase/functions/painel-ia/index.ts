@@ -2297,6 +2297,48 @@ async function sha256hexTexto(t: string): Promise<string> {
   return await sha256Hex(t);
 }
 
+// Regra do "Descrever com IA" do painel (Tiago, 28/11/2026): só com a descrição vazia ou muito fora do padrão.
+// A MESMA regra está em painel/src/dados/descricaoForaDoPadrao.ts — manter as duas iguais.
+const ENCHIMENTO_DESC = /^(ok|okay|item ok|normal|n\/?a|nada|sem obs\.?|sem observa[cç](ao|oes|ão|ões)|conforme fotos?|ver fotos?|idem|-+|\.+|x+)$/i;
+const ESTADO_DESC = /(bom|boa|[oó]tim|regular|ruim|nov[oa]s?\b|conservad|desgast|avari|danific|trinc|quebrad|rachad|manchad|riscad|amassad|descascad|oxidad|enferruj|solt[oa]|faltand|ausente|funcionand|funcional|perfeit|[ií]ntegr|limp|suj|defeito|vazament|infiltr|mofo|bolor|desbotad|lascad|empenad|furad|estufad)/i;
+export function descricaoForaDoPadrao(t0: string | null | undefined): boolean {
+  const t = (t0 ?? "").replace(/\s+/g, " ").trim();
+  if (!t) return true;
+  if (ENCHIMENTO_DESC.test(t.replace(/[.!]+$/, "").trim())) return true;
+  const palavras = t.split(" ").filter((w) => /[a-zà-ú]/i.test(w));
+  if (palavras.length < 6) return true;
+  if (!ESTADO_DESC.test(t.normalize("NFC"))) return true;
+  return false;
+}
+
+/** Uma descrição por item, uma vez só (Tiago, 28/11/2026: "não deixe corrigir duas vezes … para não gastar"). A primeira
+ *  chamada grava o texto em rv_ia_descricoes; as seguintes devolvem o mesmo texto, sem chamar a IA de novo. Se a IA
+ *  falhar, a reserva é desfeita para dar para tentar outra vez. */
+async function descreverUmaVez(admin: SupabaseClient, email: string, vistoriaId: string, itemId: string): Promise<Json> {
+  const { data: ja } = await admin.from("rv_ia_descricoes").select("texto, avisos, cor_locador, fotos")
+    .eq("vistoria_id", vistoriaId).eq("item_id", itemId).maybeSingle();
+  if (ja) {
+    if (!texto(ja.texto)) throw new ErroHttp(409, "A IA já está descrevendo este item. Aguarde alguns segundos.");
+    return { ok: true, texto: texto(ja.texto), avisos: textosDeLista(ja.avisos), cor_locador: ja.cor_locador ?? null, fotos: ja.fotos ?? 0, ja_descrito: true };
+  }
+  const c = await carregar(admin, vistoriaId);
+  const item = lista(c.v.snapshot.itens).find((i) => texto(i?.id) === itemId);
+  if (!item) throw new ErroHttp(404, "Item não encontrado nesta vistoria.");
+  const atual = c.vigentes.get(itemId) ?? texto(item.descricao);
+  if (!descricaoForaDoPadrao(atual)) throw new ErroHttp(409, "A descrição deste item já está no padrão: corrija à mão.");
+  const { error: er } = await admin.from("rv_ia_descricoes").insert({ vistoria_id: vistoriaId, item_id: itemId, por: email || null });
+  if (er) throw new ErroHttp(409, "A IA já descreveu ou está descrevendo este item.");
+  try {
+    const r = await descreverItemPainel(admin, vistoriaId, itemId);
+    await admin.from("rv_ia_descricoes").update({ texto: r.texto, avisos: r.avisos ?? [], cor_locador: r.cor_locador ?? null, fotos: r.fotos ?? null, em: new Date().toISOString() })
+      .eq("vistoria_id", vistoriaId).eq("item_id", itemId);
+    return r;
+  } catch (e) {
+    await admin.from("rv_ia_descricoes").delete().eq("vistoria_id", vistoriaId).eq("item_id", itemId).is("texto", null);
+    throw e;
+  }
+}
+
 /** "Descrever com IA" na correção (Tiago, 27/11/2026): escreve o texto do item do zero pelas fotos e pelos campos, como o
  *  "Descrever" do app (mesmo núcleo, _compartilhado/vistoria.ts). Só devolve o texto: quem revisa confere e salva. */
 async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, itemId: string): Promise<Json> {
@@ -2344,6 +2386,7 @@ Deno.serve(async (req) => {
   try {
     const admin = createClient(url, servico, { auth: { persistSession: false, autoRefreshToken: false } });
     let email = "";
+    let master = false;
     // Servidor → servidor (pg_net/pg_cron, testes): header x-ia-segredo, conferido pelo SHA-256 em
     // privado.rv_segredos_servico (nome 'ia'); o segredo fica no Vault ('rv_ia_segredo'). Mesmo padrão da geocodificar.
     const segredo = req.headers.get("x-ia-segredo");
@@ -2366,6 +2409,8 @@ Deno.serve(async (req) => {
       if (eg) console.error("painel-ia: app_eh_gestor", eg);
       if (gestor !== true) throw new ErroHttp(403, "Só a equipe Renova (gestor) pode usar a revisão da IA.");
       email = (u?.user?.email ?? "").toLowerCase();
+      const { data: m } = await usuario.rpc("rv_eh_master");
+      master = m === true;
     }
 
     let b: Json;
@@ -2403,8 +2448,9 @@ Deno.serve(async (req) => {
       case "descrever_item": {
         const itemId = texto(b.item_id);
         if (!itemId || itemId.length > 200) throw new ErroHttp(400, "Informe o item (item_id).");
+        if (!master) throw new ErroHttp(403, "Descrever com IA é só para o ADM master.");
         await conferirLimiteGestor(admin, email);
-        return json(await descreverItemPainel(admin, vistoriaId, itemId));
+        return json(await descreverUmaVez(admin, email, vistoriaId, itemId));
       }
       case "pendentes": {
         const { data, error } = await admin.rpc("rv_ia_situacao", { p_vistoria_id: vistoriaId });
