@@ -416,6 +416,21 @@ async function abrirParaConsulta(admin: SupabaseClient, token: string, req: Requ
   }
 }
 
+/** Locador e locatário pelo MESMO link (Tiago, 28/11/2026): cada parte tem, por dentro, a sua linha de link e a sua
+ *  contestação (rv_publico_link_da_parte). Devolve o link que vale para este CPF; `criar` só na identificação. */
+async function linkDaParte<T extends { id: string }>(admin: SupabaseClient, link: T, cpf: unknown, declarado: unknown, criar: boolean): Promise<T> {
+  const d = texto(cpf).replace(/\D/g, "");
+  if (d.length !== 11) return link;
+  const parte = ["locador", "locatario"].includes(texto(declarado)) ? texto(declarado) : null;
+  const { data, error } = await admin.rpc("rv_publico_link_da_parte", { p_link_id: link.id, p_cpf: d, p_declarado: parte, p_criar: criar });
+  if (error) {
+    if (error.code === "22023") throw new ErroHttp(400, error.message);
+    console.error("painel-publico: rv_publico_link_da_parte", error);
+    return link;
+  }
+  return data?.link_id ? { ...link, id: String(data.link_id) } : link;
+}
+
 async function rotaGet(admin: SupabaseClient, req: Request, token: string): Promise<Response> {
   const { link, situacao, codigo, vencido } = await abrirParaConsulta(admin, token, req);
   const est = await montarVistoria(admin, link.vistoria_id);
@@ -438,9 +453,10 @@ async function rotaGet(admin: SupabaseClient, req: Request, token: string): Prom
 }
 
 async function rotaPrepararFotos(admin: SupabaseClient, req: Request, b: Json): Promise<Response> {
-  const { link, situacao } = await abrirLink(admin, texto(b.token), req);
-  if (link.tipo !== "contestacao") throw new ErroHttp(400, "Este link não é de contestação.");
+  const { link: linkBase, situacao } = await abrirLink(admin, texto(b.token), req);
+  if (linkBase.tipo !== "contestacao") throw new ErroHttp(400, "Este link não é de contestação.");
   if (!["liberada", "em_contestacao"].includes(situacao)) throw new ErroHttp(400, "A contestação desta vistoria está encerrada.");
+  const link = await linkDaParte(admin, linkBase, b.cpf, null, false);
   const qtd = numero(b.quantidade);
   if (qtd === null || !Number.isInteger(qtd) || qtd < 1 || qtd > MAX_FOTOS_APONTAMENTO) {
     throw new ErroHttp(400, `Envie de 1 a ${MAX_FOTOS_APONTAMENTO} fotos por apontamento.`);
@@ -480,9 +496,10 @@ async function rotaPrepararFotos(admin: SupabaseClient, req: Request, b: Json): 
 }
 
 async function rotaContestar(admin: SupabaseClient, req: Request, b: Json): Promise<Response> {
-  const { link, situacao } = await abrirLink(admin, texto(b.token), req);
-  if (link.tipo !== "contestacao") throw new ErroHttp(400, "Este link não é de contestação.");
+  const { link: linkBase, situacao } = await abrirLink(admin, texto(b.token), req);
+  if (linkBase.tipo !== "contestacao") throw new ErroHttp(400, "Este link não é de contestação.");
   if (!["liberada", "em_contestacao"].includes(situacao)) throw new ErroHttp(400, "A contestação desta vistoria está encerrada.");
+  const link = await linkDaParte(admin, linkBase, b.cpf, null, false);
   const nome = texto(b.nome);
   if (nome.length < 2 || nome.length > MAX_NOME) throw new ErroHttp(400, "Informe seu nome (até 120 caracteres).");
   const { data: confere } = await admin.rpc("rv_publico_cpf_confere", { p_link_id: link.id, p_cpf: texto(b.cpf) });
@@ -553,13 +570,16 @@ async function rotaIdentificar(admin: SupabaseClient, req: Request, b: Json): Pr
   const email = texto(b.email).toLowerCase();
   if (!EMAIL.test(email) || email.length > 200) throw new ErroHttp(400, "E-mail inválido. Confira o endereço.");
   await limitar(admin, `identificar:${link.id}`, MAX_IDENTIFICAR_POR_LINK);
-  const { data, error } = await admin.rpc("rv_publico_identificar", { p_link_id: link.id, p_nome: nome, p_cpf: cpf, p_email: email });
+  // a parte desta pessoa (locador ou locatário): pelo CPF nas partes do laudo, senão pelo que ela declarar
+  const daParte = await linkDaParte(admin, link, cpf, b.parte, true);
+  const { data, error } = await admin.rpc("rv_publico_identificar", { p_link_id: daParte.id, p_nome: nome, p_cpf: cpf, p_email: email });
   if (error) {
     console.error("painel-publico: rv_publico_identificar", error);
     if (error.code === "22023") throw new ErroHttp(400, error.message);
     throw new ErroHttp(500, "Não foi possível registrar seus dados agora.");
   }
-  return json({ ok: true, cpf_mascarado: data?.cpf_mascarado, email_mascarado: data?.email_mascarado });
+  const { data: parte } = await admin.rpc("rv_publico_declarar_parte", { p_link_id: daParte.id, p_parte: ["locador", "locatario"].includes(texto(b.parte)) ? texto(b.parte) : null });
+  return json({ ok: true, cpf_mascarado: data?.cpf_mascarado, email_mascarado: data?.email_mascarado, parte: parte ?? null });
 }
 
 async function rotaConsultar(admin: SupabaseClient, req: Request, b: Json): Promise<Response> {
@@ -568,9 +588,10 @@ async function rotaConsultar(admin: SupabaseClient, req: Request, b: Json): Prom
   await limitar(admin, `consulta:${link.id}`, MAX_CONSULTAS_POR_LINK);
   const cpf = texto(b.cpf).replace(/\D/g, "");
   if (cpf.length !== 11) throw new ErroHttp(400, "Informe o CPF de quem enviou a contestação.");
-  const { data: confere } = await admin.rpc("rv_publico_cpf_confere", { p_link_id: link.id, p_cpf: cpf });
+  const daParte = await linkDaParte(admin, link, cpf, null, false);
+  const { data: confere } = await admin.rpc("rv_publico_cpf_confere", { p_link_id: daParte.id, p_cpf: cpf });
   if (confere !== true) throw new ErroHttp(403, "Este CPF não é o de quem enviou a contestação.");
-  return json({ ok: true, contestacao: await contestacaoDoLink(admin, link.id, true) });
+  return json({ ok: true, contestacao: await contestacaoDoLink(admin, daParte.id, true) });
 }
 
 async function rotaAssinar(admin: SupabaseClient, req: Request, b: Json): Promise<Response> {

@@ -151,7 +151,7 @@ Deno.serve(async (req) => {
 interface DadosEmail {
   id: number; tipo: string; para: string; setor: string; nome: string | null; papel: string | null; enviada_em: string | null;
   codigo: string | null; tipo_vistoria: string; endereco: string; imob_nome: string | null; imob_whats: string | null;
-  imob_email: string | null; itens: number; mantidos: number; corrigidos: number; nps_token: string | null; vistoria_id: string | null;
+  imob_email: string | null; itens: number; mantidos: number; corrigidos: number; nps_token: string | null; vistoria_id: string | null; link?: string | null;
   laudo_caminho?: string | null; laudo_versao?: number | null;
 }
 
@@ -216,40 +216,43 @@ export function montarEmail(e: DadosEmail): { assunto: string; html: string; tex
   const base: [string, string][] = [["Imóvel", e.endereco], ["Vistoria", vist], ["Administradora", e.imob_nome ?? ""]];
   const itens = `${e.itens} ${e.itens === 1 ? "item" : "itens"}`;
   const contatoImob = [e.imob_nome, e.imob_whats, e.imob_email].filter(Boolean).join(" · ");
+  // link de acompanhamento (o mesmo do laudo; locador e locatário entram com o próprio CPF)
+  const acomp = e.link ? botao("Acompanhar a contestação", e.link, LAR) + bloco(`<span style="font-size:12px;color:#777">Abra o link e informe o seu CPF para ver cada item e as respostas da Renova.</span>`) : "";
+  const acompTxt = e.link ? ` Acompanhe pelo link, informando o seu CPF: ${e.link}` : "";
   switch (e.tipo) {
     case "contest_recebida_loc":
       return {
         assunto: "Recebemos sua contestação",
-        texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação foi recebida e está em análise pela Renova Vistorias. Assim que terminarmos, você recebe um novo e-mail.`,
+        texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação foi recebida e está em análise pela Renova Vistorias. Assim que terminarmos, você recebe um novo e-mail.${acompTxt}`,
         html: casca("Sua contestação foi recebida e está em análise.",
           bloco(`${selo("CONTESTAÇÃO RECEBIDA", MAR)}${titulo(`Obrigado por entrar em contato${nome ? `, ${esc(nome)}` : ""}!`)}Sua contestação foi <b>recebida</b> e já está <b>em análise</b> pela equipe da Renova Vistorias. Conferimos cada item com as fotos e os registros da vistoria e, assim que terminarmos, você recebe um novo e-mail.`)
-          + ficha([...base, ["Itens contestados", `${itens} · enviada em ${dataHora(e.enviada_em)}`]]) + guia()),
+          + ficha([...base, ["Itens contestados", `${itens} · enviada em ${dataHora(e.enviada_em)}`]]) + acomp + guia()),
       };
     case "contest_recebida_prop":
       return {
         assunto: "Recebemos sua contestação · atendimento exclusivo",
-        texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação já está com um especialista da Renova. Fale direto com a Renova: suporte@renovavistoria.com.br.`,
+        texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação já está com um especialista da Renova. Fale direto com a Renova: suporte@renovavistoria.com.br.${acompTxt}`,
         html: casca("Atendimento exclusivo da Renova para o proprietário.",
           bloco(`${selo("ATENDIMENTO EXCLUSIVO", LAR)}${titulo(`${nome ? `${esc(nome)}, recebemos` : "Recebemos"} sua contestação`)}Como proprietário, você tem um <b>canal direto</b> com a nossa equipe. Sua contestação já está com um especialista da Renova, que acompanha pessoalmente cada item e retorna assim que concluir a análise.`)
-          + ficha([...base, ["Itens contestados", `${itens} · enviada em ${dataHora(e.enviada_em)}`]])
+          + ficha([...base, ["Itens contestados", `${itens} · enviada em ${dataHora(e.enviada_em)}`]]) + acomp
           + bloco(`<b style="color:${MAR}">Fale direto com a Renova</b><br>Responda este e-mail ou escreva para <a href="mailto:suporte@renovavistoria.com.br" style="color:${LAR};font-weight:bold">suporte@renovavistoria.com.br</a>. Seu atendimento tem prioridade.`)
           + botao("Falar com a Renova", "mailto:suporte@renovavistoria.com.br", MAR)),
       };
     case "contest_avaliada_loc":
       return {
         assunto: "Sua contestação foi avaliada",
-        texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação foi avaliada com sucesso. Entre em contato com a administradora do seu contrato${e.imob_nome ? ` (${e.imob_nome})` : ""} para mais informações.`,
+        texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação foi avaliada com sucesso. Entre em contato com a administradora do seu contrato${e.imob_nome ? ` (${e.imob_nome})` : ""} para mais informações.${acompTxt}`,
         html: casca("Sua contestação foi avaliada.",
           bloco(`${selo("CONTESTAÇÃO AVALIADA", "#2e9e5b")}${titulo("Sua contestação foi avaliada com sucesso")}Olá${nome ? `, ${esc(nome)}` : ""}. Concluímos a análise da sua contestação. Para saber o resultado e os próximos passos, <b>entre em contato com a administradora do seu contrato</b>.`)
-          + ficha([...base, ["Contato", contatoImob]]) + (e.nps_token ? nps(e.nps_token) : "")),
+          + ficha([...base, ["Contato", contatoImob]]) + acomp + (e.nps_token ? nps(e.nps_token) : "")),
       };
     case "contest_avaliada_prop":
       return {
         assunto: "Sua contestação foi analisada · atendimento exclusivo",
-        texto: `Olá${nome ? `, ${nome}` : ""}. Concluímos a análise da sua contestação. Fale direto com a Renova: suporte@renovavistoria.com.br.`,
+        texto: `Olá${nome ? `, ${nome}` : ""}. Concluímos a análise da sua contestação. Fale direto com a Renova: suporte@renovavistoria.com.br.${acompTxt}`,
         html: casca("A Renova concluiu a análise da sua contestação.",
           bloco(`${selo("ATENDIMENTO EXCLUSIVO", LAR)}${titulo("Concluímos a análise da sua contestação")}Olá${nome ? `, ${esc(nome)}` : ""}. Nosso especialista concluiu a análise de cada item. Para o resultado e os próximos passos, fale com a administradora do contrato ou direto com a Renova, pelo seu canal exclusivo.`)
-          + ficha([...base, ["Itens analisados", itens]])
+          + ficha([...base, ["Itens analisados", itens]]) + acomp
           + botao("Falar com a Renova", "mailto:suporte@renovavistoria.com.br", MAR)),
       };
     case "contest_avaliada_imob": {

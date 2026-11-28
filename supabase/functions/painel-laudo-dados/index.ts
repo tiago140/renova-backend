@@ -425,7 +425,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   const [ag, lsr, partes, ult, msr, origem, cli, vq] = await Promise.all([
     agenda(linha.agenda_id),
     admin.from("rv_links").select("token,tipo,papel,expira_em,do_laudo,criado_em,prazo_dias")
-      .eq("vistoria_id", vid).is("cancelado_em", null).order("criado_em", { ascending: false }),
+      .eq("vistoria_id", vid).is("cancelado_em", null).is("link_mae", null).order("criado_em", { ascending: false }),
     partesDoLaudo(vid, acesso.papel),
     ultimoPdf(vid),
     emails.length ? admin.from("portal_membros").select("email,nome").in("email", emails) : Promise.resolve({ data: [] }),
@@ -478,7 +478,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   let ls: Json[] = (lsr as Json)?.data ?? [];
   if ((lsr as Json)?.error) { // banco ainda sem rv_links.prazo_dias (SQL do prazo não rodado): lê como antes
     const r2 = await admin.from("rv_links").select("token,tipo,papel,expira_em,do_laudo,criado_em")
-      .eq("vistoria_id", vid).is("cancelado_em", null).order("criado_em", { ascending: false });
+      .eq("vistoria_id", vid).is("cancelado_em", null).is("link_mae", null).order("criado_em", { ascending: false });
     ls = (r2 as Json)?.data ?? [];
   }
   const peso = (x: Json) => (new Date(x.expira_em).getTime() > agora ? 4 : 0) + (x.do_laudo ? 2 : 0);
