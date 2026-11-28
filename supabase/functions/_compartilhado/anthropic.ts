@@ -1,3 +1,5 @@
+import { politicaIa } from "./custos.ts";
+
 // Chamada à Messages API da Anthropic (fetch direto, sem SDK) e chave da IA no servidor.
 // Usado por descrever-item, ler-laudo e nova-api (API pública). A chave nunca sai do servidor:
 // secret CORRECA0_ANTHROPIC_API_KEY (chave de 25/11/2026) ou ANTHROPIC_API_KEY ou, sem eles, o cofre (Vault) do Supabase pela função
@@ -161,6 +163,15 @@ let usarBearer = false;
  *  1) 401 com x-api-key → repete como Authorization: Bearer (chave nova);
  *  2) 400 pedindo o anthropic-workspace-id (chave sem workspace) → descobre o workspace e repete com o cabeçalho. */
 export async function fetchIa(url: string, init: RequestInit = {}): Promise<Response> {
+  // Teto duro do mês (Tiago, 28/11/2026: "manter o budget em 300 por mês"): atingido, nenhum pedido NOVO sai —
+  // nem do app, nem do painel, nem da API. Ler o resultado de um lote já pago continua (GET).
+  if (String(init.method ?? "GET").toUpperCase() === "POST" && url.startsWith("https://api.anthropic.com/v1/messages")) {
+    const pol = await politicaIa();
+    if (pol.bloqueado) {
+      return new Response(JSON.stringify({ type: "error", error: { type: "orcamento_mensal", message: pol.motivo ?? "Teto do mês da IA atingido: a IA volta no dia 1º." } }),
+        { status: 402, headers: { "content-type": "application/json", "x-rv-orcamento": "1" } });
+    }
+  }
   const base = { ...((init.headers ?? {}) as Record<string, string>) };
   const chave = base["x-api-key"] || (base["Authorization"] || base["authorization"] || "").replace(/^Bearer\s+/i, "");
   const montar = (ws: string | null, bearer: boolean): RequestInit => {
@@ -237,6 +248,12 @@ export async function chamarAnthropic(chave: string, o: OpcoesChamada): Promise<
     if (resp.status === 401 || resp.status === 403) {
       chaveCache = null; // chave trocada no cofre: lê de novo no próximo pedido
       return falha(500, "Chave da IA inválida ou expirada no servidor.");
+    }
+    if (resp.status === 402 && resp.headers.get("x-rv-orcamento") === "1") {
+      // deno-lint-ignore no-explicit-any
+      let j: any = null;
+      try { j = JSON.parse(detalhe); } catch { j = null; }
+      return falha(402, j?.error?.message ?? "Teto do mês da IA atingido: a IA volta no dia 1º.");
     }
     if (resp.status === 429) return falha(503, "Muitos pedidos à IA agora. Aguarde alguns segundos e tente de novo.");
     if (o.recusados.includes(resp.status)) return falha(502, o.msgRecusado);

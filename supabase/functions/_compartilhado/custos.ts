@@ -47,6 +47,10 @@ export interface Limiares {
 export interface Politica {
   modo: "economico" | "completo";
   modo_efetivo: ModoIa;
+  /** Teto do mês atingido (28/11/2026): nenhuma chamada nova à IA (fetchIa recusa). */
+  bloqueado: boolean;
+  /** Cota do dia ou reserva dos últimos 10% atingida: revisões automáticas (lote, na hora) param; o manual segue. */
+  automatico_pausado: boolean;
   motivo: string | null;
   modelos: Partial<Record<Rota, string>>;
   limiares: Limiares;
@@ -56,6 +60,8 @@ export interface Politica {
 const PADRAO: Politica = {
   modo: "economico",
   modo_efetivo: "economico",
+  bloqueado: false,
+  automatico_pausado: false,
   motivo: null,
   modelos: MODELOS_ECONOMICO,
   limiares: { nitidez_min: 12, brilho_min: 35, brilho_max: 240 },
@@ -100,6 +106,8 @@ export async function politicaIa(atualizar = false): Promise<Politica> {
     const p: Politica = {
       modo: v?.modo === "completo" ? "completo" : "economico",
       modo_efetivo: efetivo,
+      bloqueado: v?.bloqueado === true,
+      automatico_pausado: v?.automatico_pausado === true,
       motivo: typeof v?.motivo === "string" ? v.motivo : null,
       modelos: { ...MODELOS_ECONOMICO, ...(v?.modelos && typeof v.modelos === "object" ? v.modelos : {}) },
       limiares: { ...PADRAO.limiares, ...(v?.limiares && typeof v.limiares === "object" ? v.limiares : {}) },

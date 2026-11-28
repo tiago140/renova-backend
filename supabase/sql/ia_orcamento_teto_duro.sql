@@ -1,0 +1,10 @@
+-- Orçamento da IA (Tiago, 28/11/2026). Aplicado no banco em 28/11/2026 pelas migrações rv_ia_teto_duro_ritmo e
+-- rv_ia_teto_duro_ritmo_2 (o corpo completo das funções está no banco: rv_ia_politica, rv_ia_por_que,
+-- rv_ia_lote_ha_trabalho, rv_ia_agora_ha_trabalho, rv_ia_orcamento_alertas).
+-- Regras:
+--   teto mensal duro (rv_ajustes.ia_orcamento.mensal_brl): atingido → bloqueado (fetchIa recusa qualquer pedido novo),
+--     sem "liberar por N horas" (forcar_ate é ignorado);
+--   reserva: a partir de 90% do mês → modo mínimo e revisões automáticas (lote, na hora) paradas;
+--   cota do dia = (teto − gasto até ontem) ÷ dias que faltam (com o diário fixo como limite extra) → atingida,
+--     as automáticas esperam o dia seguinte e o uso manual continua;
+--   rv_ia_por_que(): o gasto do mês por origem/rota/modelo, dias e vistorias — usado no alerta e no painel.

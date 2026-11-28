@@ -2014,6 +2014,8 @@ async function sugerirContestacao(admin: SupabaseClient, vistoriaId: string, apo
 async function loteEnviar(admin: SupabaseClient): Promise<Record<string, unknown>> {
   const inicio = Date.now();
   const pol = await politicaIa(true);
+  // Orçamento (28/11/2026): cota do dia, reserva dos 10% finais ou teto do mês — nada novo vai para o lote.
+  if (pol.automatico_pausado || pol.bloqueado) return { pausado: true, motivo: pol.motivo };
   const { data: n, error: ee } = await admin.rpc("rv_ia_lote_enfileirar");
   if (ee) console.error("painel-ia: rv_ia_lote_enfileirar", ee.message);
   const { data: fila, error } = await admin.from("rv_ia_lote").select("id, vistoria_id, item_id, pedido, batch_id, situacao, criado_em, enviado_em")
@@ -2221,7 +2223,9 @@ async function agoraRodar(admin: SupabaseClient): Promise<Record<string, unknown
   ]);
   const urgentes = (urg ?? []).map((x) => texto(x.vistoria_id)).filter((x) => UUID.test(x));
   let cands: unknown = [];
-  if ((cfgAgora?.valor as Json | null)?.ativo === true) {
+  if (pol.bloqueado) return { pausado: true, motivo: pol.motivo };
+  // Orçamento: pausado, só o "Corrigir agora" pedido por uma pessoa roda; as automáticas esperam.
+  if ((cfgAgora?.valor as Json | null)?.ativo === true && !pol.automatico_pausado) {
     const r = await admin.rpc("rv_ia_lote_candidatas");
     if (r.error) throw new ErroHttp(500, "Não foi possível ler as vistorias que chegaram.");
     cands = r.data;
