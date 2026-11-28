@@ -642,6 +642,7 @@ begin
       select case n ->> 'nivel' when 'endereco' then 'neste imóvel' when 'predio' then 'no prédio' else 'no bairro' end || ': ' ||
              string_agg(lower(c ->> 'nome') || ' (' || (c ->> 'n') || ' de ' || (n ->> 'vistorias') || ')', ', ' order by (c ->> 'n')::int desc) as parte
         from jsonb_array_elements(d -> 'niveis') n, jsonb_array_elements(n -> 'categorias') c
+       where c ->> 'categoria' <> 'outros'
        group by n ->> 'nivel', n ->> 'vistorias'
        order by min(case n ->> 'nivel' when 'endereco' then 1 when 'predio' then 2 else 3 end)) z;
     if t is not null then r := r || jsonb_build_object(i, 'OLHAR COM ATENÇÃO (histórico) — ' || t); end if;
