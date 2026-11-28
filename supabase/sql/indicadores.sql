@@ -12,3 +12,4 @@ insert into public.rv_ajustes (chave, valor) values ('ticket_minimo', '{"valor":
 -- o piso valem só para elas (coluna valor_manual). Móveis e planejados são ADICIONAIS cobrados à parte (coluna moveis).
 -- Revistoria é complemento (a saída anterior já foi cobrada) e constatação é serviço extra (50% do valor): entram no
 -- faturado e na 'composicao', nunca no ticket médio.
+-- Constatação (Tiago, 28/11/2026): cobra R$ 100 e paga R$ 50 ao vistoriador; serviço extra, fora da média. A tela mostra a metade que fica.
