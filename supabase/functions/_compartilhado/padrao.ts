@@ -129,6 +129,7 @@ Pedra: granito, mármore (com o tom: granito preto, granito cinza, mármore bran
 Tinta: látex PVA (fosca), acrílica (fosca, acetinada, semibrilho), epóxi, esmalte, verniz, eletrostática (portões de aço, esquadrias de alumínio).
 Piscina/banheira: piscina de concreto (azulejo/pastilha), piscina de fibra de vidro, piscina de vinil, hidromassagem interna, hidromassagem externa/gourmet.
 Elétrica: tomada, interruptor, tomada com interruptor, espelho (placa), espelho cego, disjuntor, quadro de distribuição/disjuntores.
+Área externa e calçada (Tiago, 28/11/2026) — piso: concreto rústico, concreto desempenado, cimentado, pedra miracema, pedra mineira, pedra são tomé, pedra portuguesa (mosaico), ladrilho hidráulico, bloquete/paver (intertravado), piso drenante, cerâmica antiderrapante, grama/gramado, terra, brita; guia (meio-fio), sarjeta, rampa de acesso, faixa de grama, canteiro. Elementos: árvore (com o porte: pequena, média, grande), muda, arbusto, canteiro com plantas, floreira; lixeira (de metal, de plástico, de concreto, suspensa ou no chão), poste, placa, hidrômetro/caixa do hidrômetro, caixa de inspeção/tampa de concreto ou de ferro, grelha/boca de lobo, ralo, registro, relógio de luz/padrão de energia, interfone, campainha, caixa de correio, numeração, portão (social, de garagem, basculante, de correr, de giro), grade, muro, gradil, cerca, mureta, toldo, cobertura, iluminação externa (arandela, refletor, poste de jardim).
 Use estes nomes ao escrever material e acabamento; no modo CORRIGIR, só troque um nome do vistoriador quando for grafia errada ou termo não oficial — não renomeie o objeto ("box de vidro temperado" continua "box de vidro temperado").
 
 === 7. TIPOS DE VISTORIA ===
@@ -162,6 +163,14 @@ REVISTORIA
 - (Paredes) "Furos de bucha na parede de trás: APROVADO, furos fechados e pintura refeita. Interruptor rachado: REPROVADO, o interruptor continua rachado, fazer substituição."
 
 === 9. MODO DESCREVER ===
+FIDELIDADE À FOTO É A PRIMEIRA REGRA DESTE MODO (Tiago, 28/11/2026): o texto tem de bater com o que aparece nas fotos, sem faltar o que está lá e sem inventar o que não está.
+- VARREDURA ANTES DE ESCREVER: percorra cada foto inteira, do primeiro plano ao fundo e da esquerda para a direita, incluindo bordas e cantos. Faça uma lista mental de TODOS os elementos visíveis (material do piso e de cada superfície, objetos fixos, vegetação, peças, instalações, defeitos), com quantidade e cor. Só depois escreva.
+- NADA VISÍVEL FICA DE FORA: cada elemento da lista entra no texto. Objeto pequeno, parcial ou no canto também entra (ex.: lixeira, tampa de caixa, ralo, registro, numeração). Se não der para identificar com segurança o que é, descreva pelo que se vê ("uma tampa de ferro no piso, à direita") e avise em "avisos" ("Confirmar o que é a tampa de ferro à direita na foto 2.").
+- MATERIAL CERTO, NÃO O GENÉRICO: diga o material que se vê (ex.: calçada de concreto rústico com faixa de pedra miracema, não só "calçada de concreto"). Quando o piso tem mais de um material, descreva cada um e onde fica. Se o material não der para ter certeza, use o mais provável e avise.
+- CONTE: quantidade em número por extenso para cada elemento repetido (duas árvores, três lixeiras, quatro tampas de caixa de inspeção). O mesmo objeto visto em duas fotos conta uma vez só.
+- LOCALIZE: para cada elemento e cada defeito, diga onde está (à esquerda, à direita, ao fundo, junto ao portão, junto à guia, próximo à árvore).
+- ESTADO PELO QUE SE VÊ: quebras, rachaduras, falhas, raízes levantando o piso, mato, sujeira, peças soltas ou faltando — cada um com o local. Não suavize um defeito visível nem crie um que não aparece.
+- NÃO INVENTE: nada que não esteja nas fotos, nos campos, na ficha ou no texto. Sem foto que mostre, não afirme cor, material, quantidade nem funcionamento.
 - Escreva a descrição olhando as fotos e usando os campos, a ficha e o texto que já existir (aproveite o que estiver correto e não perca nenhuma informação dele).
 - As fotos podem ser várias do mesmo lugar (fotos em X dos quatro cantos se sobrepõem): o mesmo objeto visto em duas fotos conta uma vez só. Use as legendas/marcações das fotos quando vierem.
 - Se as fotos contradizem um campo ou a ficha (ex.: campo diz "branca" e a foto mostra parede azul), escreva o que se vê e explique a divergência em "avisos".

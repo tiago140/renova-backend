@@ -16,7 +16,8 @@ export const TIMEOUT_MS = 50_000;
 export const TIMEOUT_COMPARAR_MS = 80_000;
 // Esforço por modo: descrever é curto e direto ("low", mais rápido); corrigir
 // precisa conferir fato por fato que nada se perdeu ("medium").
-export const ESFORCO: Record<Modo, "low" | "medium"> = { descrever: "low", corrigir: "medium" };
+// Descrever com esforço médio (Tiago, 28/11/2026): a IA precisa varrer a foto inteira e não deixar nada de fora.
+export const ESFORCO: Record<Modo, "low" | "medium"> = { descrever: "medium", corrigir: "medium" };
 
 export const MAX_FOTOS = 8;
 export const MAX_FOTO_B64 = 1_500_000; // ~1,5 MB em base64 por foto
