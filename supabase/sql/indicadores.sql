@@ -20,3 +20,6 @@ insert into public.rv_ajustes (chave, valor) values ('ticket_minimo', '{"valor":
 --   rv_ind_comercial(p_de, p_ate): funil do CRM (crm_contas), visitas = atividades 'reuniao', propostas, contratos,
 --     desempenho por vendedor contra crm_metas, motivos de perda, origens; e a carteira pelas vistorias (clientes novos e
 --     clientes que pararam de pedir há 3 meses).
+-- Vistoriador › Meu desempenho (migração meu_desempenho_vistoriador): rv_meu_desempenho() devolve só os números de quem
+-- chama nos últimos 90 dias (vistorias, correções por vistoria, pontualidade, posição por menos correções e os itens
+-- onde mais é corrigido) e as médias da equipe — sem nome nem número de colega. Usada no portal (tela vrank).
