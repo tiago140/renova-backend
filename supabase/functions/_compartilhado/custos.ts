@@ -12,7 +12,9 @@
 export type Origem = "app" | "painel" | "api";
 export type Rota =
   | "corrigir" | "descrever" | "comparar" | "comparar_texto" | "ler_laudo"
-  | "painel_texto" | "painel_foto" | "painel_critico" | "painel_geral";
+  | "painel_texto" | "painel_foto" | "painel_critico" | "painel_geral"
+  // Inteligência de dados (intel-dados): classificar os problemas dos itens de uma vistoria liberada (só texto)
+  | "intel";
 export type ModoIa = "economico" | "completo" | "minimo";
 
 export const HAIKU = "claude-haiku-5-5";
@@ -33,6 +35,7 @@ export const MODELOS_ECONOMICO: Record<Rota, string> = {
   painel_foto: HAIKU,
   painel_critico: SONNET,
   painel_geral: HAIKU,
+  intel: HAIKU,
 };
 
 export interface Limiares {
