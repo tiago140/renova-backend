@@ -1,0 +1,6 @@
+-- Replicar vistoria (Tiago, 28/11/2026). A definição que vale está no banco (migração replicar_agendamento):
+-- rv_replicar_agendamento(p_agenda, p_dia, p_inicio, p_vistoriador_email, p_tipo default null) → {id, codigo_rv}.
+-- Copia o agendamento (imóvel, imobiliária, tipo, m², mobília, chaves, garantia, código do contrato, extras, cores),
+-- com dia, horário e vistoriador novos e código REVIST novo. NÃO copia as partes (nomes das assinaturas). Só a equipe
+-- Renova (rv_exigir_gestor); respeita a capacidade do horário (rv_conferir_capacidade).
+-- Texto atual: select pg_get_functiondef('public.rv_replicar_agendamento(text,date,text,text,text)'::regprocedure);
