@@ -1342,8 +1342,8 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   const textoP = textoAtual || textoEntrada
     ? nivelTexto(a, linhas.join("\n"), "painel_texto", imagensTexto.length ? SYSTEM_TEXTO_FOTOS : SYSTEM_TEXTO, ESQUEMA_TEXTO,
                  imagensTexto.length && pol.modo_efetivo === "completo" ? "medium" : "low", TIMEOUT_TEXTO_MS, imagensTexto,
-                 // item crítico (e, na saída, item com alteração): o modelo do nível crítico; o resto no da rota (Haiku)
-                 critico && !minimo ? modeloPara(pol, "painel_critico") : undefined)
+                 // Textos 100% no Haiku (Tiago, 28/11/2026): item crítico também — o Sonnet do nível crítico fica só nas fotos.
+                 undefined)
     : Promise.resolve(null);
   const fotosP = fotosJa ? emParalelo(fotosItem, PARALELO_FOTOS, nivel2Se) : null;
   const rt = await textoP;
