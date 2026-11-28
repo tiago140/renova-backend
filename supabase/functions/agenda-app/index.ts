@@ -625,6 +625,21 @@ Deno.serve(async (req) => {
 
   const equipes = await equipesDe(admin, linhas.map((l) => l.id));
 
+  // Inteligência de dados (Tiago, 27/11/2026): "guiando os vistoriadores no que olhar". Nos agendamentos da pessoa de
+  // hoje em diante, o que já apareceu no mesmo imóvel, no prédio e no bairro vai no começo da observação (sem APK novo).
+  const dicas = new Map<string, string>();
+  try {
+    const hojeSp = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+    const ids = linhas.filter((l) => minhasIds.has(l.id) && texto(l.dia) >= hojeSp).map((l) => l.id).slice(0, 200);
+    if (ids.length) {
+      const r = await admin.rpc("rv_intel_dicas_texto", { p_ids: ids });
+      if (r.error) console.error("agenda-app: dicas", r.error.message);
+      for (const [k, v] of Object.entries((r.data ?? {}) as Record<string, string>)) if (v) dicas.set(k, v);
+    }
+  } catch (e) {
+    console.error("agenda-app: dicas", e instanceof Error ? e.message : e);
+  }
+
   const saida = linhas.map((l) => ({
     id: l.id,
     dia: l.dia,
@@ -634,7 +649,8 @@ Deno.serve(async (req) => {
     endereco: texto(l.imovel),
     bairro: texto(l.bairro),
     cidade: texto(l.cidade),
-    obs: obsComCores(obsComExtras(l.obs, l.extras, l.chaves_local, l.chaves_contato), l.tipo, l.cores_pintura, l.obs),
+    obs: [dicas.get(l.id) ?? "", obsComCores(obsComExtras(l.obs, l.extras, l.chaves_local, l.chaves_contato), l.tipo, l.cores_pintura, l.obs)]
+      .filter(Boolean).join(" · "),
     m2: numero(l.m2),
     mobiliado: l.mobiliado === true,
     vistoriador: texto(l.vist_nome) || nomes.get(texto(l.vist_email).toLowerCase()) || "",

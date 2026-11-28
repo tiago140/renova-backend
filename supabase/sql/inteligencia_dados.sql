@@ -50,15 +50,15 @@ create table if not exists public.rv_intel_categorias (
   criada_por text
 );
 insert into public.rv_intel_categorias (codigo, nome, descricao, cor, ordem) values
-  ('infiltracao', 'Infiltração e umidade', 'infiltração, umidade, mofo, bolor, manchas de água, eflorescência, goteira', '#2F6FB5', 10),
-  ('eletrica', 'Elétrica', 'tomada, interruptor, lâmpada, chuveiro elétrico, disjuntor, fiação, ponto sem funcionar, espelho quebrado', '#D9480F', 20),
-  ('hidraulica', 'Hidráulica e vazamentos', 'vazamento, torneira, registro, sifão, descarga, caixa acoplada, ralo, entupimento, pressão de água', '#0B7285', 30),
-  ('trincas', 'Trincas e fissuras', 'trinca, rachadura, fissura em parede, teto, piso ou revestimento', '#862E9C', 40),
-  ('esquadrias', 'Portas, janelas e fechaduras', 'porta, janela, fechadura, maçaneta, dobradiça, trilho, vidro, persiana, portão emperrado ou quebrado', '#5C940D', 50),
-  ('pintura', 'Pintura', 'pintura velha, descascando, manchada, riscada, com falhas, suja, marcas de móveis', '#B8862E', 60),
-  ('piso', 'Piso e revestimentos', 'piso ou azulejo quebrado, trincado, solto, oco, lascado, rejunte faltando, rodapé solto', '#7A5C3A', 70),
-  ('pragas', 'Pragas', 'cupim, broca, formigas, insetos, ratos, sinais de pragas', '#A61E4D', 80),
-  ('outros', 'Outros problemas', 'problema real que não cabe nas outras categorias', '#5E6B7E', 900)
+  ('infiltracao', 'Infiltração e umidade', 'infiltração, umidade, mofo, bolor, manchas de água, eflorescência, goteira', '#257de0', 10),
+  ('eletrica', 'Elétrica', 'tomada, interruptor, lâmpada, chuveiro elétrico, disjuntor, fiação, ponto sem funcionar, espelho quebrado', '#f47230', 20),
+  ('hidraulica', 'Hidráulica e vazamentos', 'vazamento, torneira, registro, sifão, descarga, caixa acoplada, ralo, entupimento, pressão de água', '#00b894', 30),
+  ('trincas', 'Trincas e fissuras', 'trinca, rachadura, fissura em parede, teto, piso ou revestimento', '#f2a600', 40),
+  ('esquadrias', 'Portas, janelas e fechaduras', 'porta, janela, fechadura, maçaneta, dobradiça, trilho, vidro, persiana, portão emperrado ou quebrado', '#ee7fac', 50),
+  ('pintura', 'Pintura', 'pintura velha, descascando, manchada, riscada, com falhas, suja, marcas de móveis', '#008a17', 60),
+  ('piso', 'Piso e revestimentos', 'piso ou azulejo quebrado, trincado, solto, oco, lascado, rejunte faltando, rodapé solto', '#6a4ce2', 70),
+  ('pragas', 'Pragas', 'cupim, broca, formigas, insetos, ratos, sinais de pragas', '#ec4647', 80),
+  ('outros', 'Outros problemas', 'problema real que não cabe nas outras categorias', '#8a8e96', 900)
 on conflict (codigo) do nothing;
 
 create table if not exists public.rv_intel_vistorias (
@@ -601,3 +601,51 @@ end $$;
 revoke all on function public.rv_intel_disparar() from public, anon, authenticated;
 
 select cron.schedule('renova-intel-dados', '*/2 * * * *', $$select public.rv_intel_disparar()$$);
+
+-- ---------------------------------------------------------------- aviso no app (sem APK novo)
+-- O núcleo das dicas (sem conferir quem chama) e o texto curto por agendamento, que a agenda-app põe no começo da
+-- observação dos agendamentos do vistoriador: "OLHAR COM ATENÇÃO (histórico) — neste imóvel: infiltração (2 de 3) · …".
+do $$
+declare d text;
+begin
+  d := pg_get_functiondef('public.rv_intel_dicas_agenda(text)'::regprocedure);
+  d := replace(d, 'FUNCTION public.rv_intel_dicas_agenda(p_agenda_id text)', 'FUNCTION public.rv_intel_dicas_nucleo(p_agenda_id text)');
+  d := replace(d, $x$  if not (public.app_eh_gestor() or lower(coalesce(ag.vist_email, '')) = lower(coalesce(public.app_meu_email(), ''))) then
+    return null;
+  end if;
+$x$, '');
+  if d like '%app_eh_gestor%' or d not like '%rv_intel_dicas_nucleo%' then raise exception 'nucleo: troca falhou'; end if;
+  execute d;
+end $$;
+revoke all on function public.rv_intel_dicas_nucleo(text) from public, anon, authenticated;
+
+create or replace function public.rv_intel_dicas_agenda(p_agenda_id text)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_vist text;
+begin
+  select vist_email into v_vist from public.portal_agenda where id = p_agenda_id;
+  if not (public.app_eh_gestor() or lower(coalesce(v_vist, '')) = lower(coalesce(public.app_meu_email(), ''))) then return null; end if;
+  return public.rv_intel_dicas_nucleo(p_agenda_id);
+end $$;
+revoke all on function public.rv_intel_dicas_agenda(text) from public, anon;
+grant execute on function public.rv_intel_dicas_agenda(text) to authenticated;
+
+create or replace function public.rv_intel_dicas_texto(p_ids text[])
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare i text; r jsonb := '{}'::jsonb; d jsonb; t text;
+begin
+  perform public.rv_exigir_servico();
+  foreach i in array coalesce(p_ids, '{}'::text[]) loop
+    d := public.rv_intel_dicas_nucleo(i);
+    continue when d is null;
+    select string_agg(parte, ' · ') into t from (
+      select case n ->> 'nivel' when 'endereco' then 'neste imóvel' when 'predio' then 'no prédio' else 'no bairro' end || ': ' ||
+             string_agg(lower(c ->> 'nome') || ' (' || (c ->> 'n') || ' de ' || (n ->> 'vistorias') || ')', ', ' order by (c ->> 'n')::int desc) as parte
+        from jsonb_array_elements(d -> 'niveis') n, jsonb_array_elements(n -> 'categorias') c
+       group by n ->> 'nivel', n ->> 'vistorias'
+       order by min(case n ->> 'nivel' when 'endereco' then 1 when 'predio' then 2 else 3 end)) z;
+    if t is not null then r := r || jsonb_build_object(i, 'OLHAR COM ATENÇÃO (histórico) — ' || t); end if;
+  end loop;
+  return r;
+end $$;
+revoke all on function public.rv_intel_dicas_texto(text[]) from public, anon, authenticated;
