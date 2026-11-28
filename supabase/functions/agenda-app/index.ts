@@ -635,6 +635,10 @@ Deno.serve(async (req) => {
       const r = await admin.rpc("rv_intel_dicas_texto", { p_ids: ids });
       if (r.error) console.error("agenda-app: dicas", r.error.message);
       for (const [k, v] of Object.entries((r.data ?? {}) as Record<string, string>)) if (v) dicas.set(k, v);
+      // Saída: o que foi contestado na entrada do mesmo imóvel, com a resposta da Renova (Tiago, 28/11/2026)
+      const c = await admin.rpc("rv_contestacao_entrada_texto", { p_ids: ids });
+      if (c.error) console.error("agenda-app: contestação da entrada", c.error.message);
+      for (const [k, v] of Object.entries((c.data ?? {}) as Record<string, string>)) if (v) dicas.set(k, [v, dicas.get(k)].filter(Boolean).join(" | "));
     }
   } catch (e) {
     console.error("agenda-app: dicas", e instanceof Error ? e.message : e);

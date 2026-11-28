@@ -390,10 +390,26 @@ async function carregarOrigem(oid: string): Promise<Json> {
     agenda(ol.agenda_id),
     codigoCliente(ol.agenda_id),
   ]);
+  // Contestação feita na vistoria de origem (Tiago, 28/11/2026): acompanha o laudo de saída. Só o que foi enviado;
+  // sem nome, CPF nem e-mail de quem contestou (só se foi o locador ou o locatário).
+  let contestacao: Json[] = [];
+  try {
+    const cs: Json[] = (await sel(admin.from("rv_contestacoes").select("id,parte,papel,enviada_em").eq("vistoria_id", oid).not("enviada_em", "is", null).order("enviada_em"))) ?? [];
+    if (cs.length) {
+      const aps: Json[] = (await sel(admin.from("rv_apontamentos").select("contestacao_id,ambiente,item,texto,resposta_situacao,resposta,criado_em")
+        .in("contestacao_id", cs.map((c) => c.id)).is("substituido_em", null).order("criado_em"))) ?? [];
+      const de = new Map(cs.map((c) => [c.id, c]));
+      contestacao = aps.map((a) => {
+        const c = de.get(a.contestacao_id) ?? {};
+        return { parte: c.parte ?? (c.papel === "locador" ? "locador" : "locatario"), enviada_em: c.enviada_em ?? null,
+                 ambiente: a.ambiente ?? "", item: a.item ?? "", texto: a.texto ?? "", situacao: a.resposta_situacao ?? null, resposta: a.resposta ?? "" };
+      });
+    }
+  } catch (e) { console.error("painel-laudo-dados: contestação da origem", e); }
   return {
     agenda_id: ol.agenda_id, agenda: oag,
     entrada: { snapshot: ol.snapshot, codigo_rv: orv?.codigo_rv ?? oag?.codigo_rv ?? ocli ?? null, fotos_servidor: ofotos,
-               correcoes: ocorr },
+               correcoes: ocorr, contestacao },
   };
 }
 

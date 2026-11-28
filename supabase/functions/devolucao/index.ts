@@ -131,12 +131,62 @@ async function exigirGestor(req: Request) {
   const u = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false } });
   const { data: g } = await u.rpc("app_eh_gestor");
   if (g !== true) throw new Falha(403, "Só a equipe Renova.");
+  const { data: eu } = await u.rpc("app_meu_email");
+  return String(eu ?? "");
 }
 
 async function expurgar() {
   const { data } = await db.from("rv_orcamento_pedidos").select("id, fotos").neq("situacao", "apagado").lt("apagar_em", new Date().toISOString()).limit(20);
   for (const p of data ?? []) await apagarPedido(p.id, p.fotos);
 }
+// ---------- Orçamento da FixIn ligado à VISTORIA (Tiago, 28/11/2026): sai do acesso rápido da lista de vistorias.
+// Vão só o endereço, o código, os reparos apontados e o link do laudo: sem nome nem CPF de ninguém.
+async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fixin: Fixin; itens: number }> {
+  const { data: ja } = await db.from("rv_vistoria_orcamentos").select("fixin, itens").eq("vistoria_id", vistoriaId).maybeSingle();
+  if ((ja?.fixin as Fixin | undefined)?.id) return { fixin: ja!.fixin as Fixin, itens: Number(ja!.itens ?? 0) };
+  const { data: v } = await db.from("app_vistorias").select("id, tipo, endereco, snapshot").eq("id", vistoriaId).maybeSingle();
+  if (!v) throw new Falha(404, "Vistoria não encontrada.");
+  const snap = (v.snapshot ?? {}) as { itens?: Record<string, unknown>[]; ambientes?: Record<string, unknown>[] };
+  const amb = new Map((snap.ambientes ?? []).map((a) => [String(a.id), String(a.nome ?? "")]));
+  const reparos = (snap.itens ?? []).filter((i) => String(i.reparo ?? "").trim())
+    .map((i) => `${amb.get(String(i.ambiente_id)) || "Imóvel"} › ${String(i.nome ?? "")}: ${String(i.reparo).trim()}`);
+  if (!reparos.length) throw new Falha(409, "Esta vistoria não tem reparos apontados para orçar.");
+  const { data: rev } = await db.from("rv_revisoes").select("codigo_rv, imob_id").eq("vistoria_id", vistoriaId).maybeSingle();
+  const { data: im } = rev?.imob_id ? await db.from("portal_imobiliarias").select("nome").eq("id", rev.imob_id).maybeSingle() : { data: null };
+  const { data: lk } = await db.from("rv_links").select("token").eq("vistoria_id", vistoriaId).eq("tipo", "fotos").is("cancelado_em", null).order("criado_em", { ascending: false }).limit(1);
+  const { data: base } = await db.from("rv_ajustes").select("valor").eq("chave", "painel_url").maybeSingle();
+  const laudo = lk?.[0]?.token && base?.valor ? `${String(base.valor).replace(/\/+$/, "")}/l/${lk[0].token}` : "";
+  let fixin: Fixin;
+  try {
+    const j = await chamarFixin({ acao: "criar", solicitante: "Renova Vistorias (vistoria de saída)", ocorrencia: {
+      id: `vist-${v.id}`, tipo: "rescisao", imovel: String(v.endereco ?? ""),
+      descricao: `Vistoria de ${String(v.tipo ?? "saída")} ${rev?.codigo_rv ?? ""} · orçamento dos reparos apontados no laudo`.replace(/\s+/g, " "),
+      relato: [...reparos.map((x, n) => `${n + 1}. ${x}`), ...(laudo ? ["", `Laudo com as fotos: ${laudo}`] : [])].join("\n").slice(0, 6000),
+      imobiliaria: im?.nome || rev?.imob_id || "", laudo: null, fotos: [] } });
+    fixin = { ...j.orcamento, pedido_em: new Date().toISOString() };
+  } catch (e) {
+    fixin = { erro: String((e as Error).message || e).slice(0, 200), pedido_em: new Date().toISOString() };
+  }
+  const { error } = await db.from("rv_vistoria_orcamentos").upsert({ vistoria_id: vistoriaId, fixin, itens: reparos.length, pedido_por: por, atualizado_em: new Date().toISOString() });
+  if (error) throw new Falha(500, "Não foi possível guardar o pedido: " + error.message);
+  return { fixin, itens: reparos.length };
+}
+
+/** Traz da FixIn a situação dos orçamentos de vistoria ainda abertos (ou de uma vistoria só). */
+async function sincronizarFixinVistorias(vistoriaId?: string) {
+  let q = db.from("rv_vistoria_orcamentos").select("vistoria_id, fixin").not("fixin->>id", "is", null);
+  q = vistoriaId ? q.eq("vistoria_id", vistoriaId) : q.not("fixin->>status", "in", '("finalizado","cancelado","recusado")');
+  const { data: abertos } = await q.limit(100);
+  if (!abertos?.length) return 0;
+  const j = await chamarFixin({ acao: "status", ids: abertos.map((p) => (p.fixin as Fixin).id) });
+  const porId = new Map(((j.orcamentos ?? []) as Fixin[]).map((o) => [String(o.id), o]));
+  for (const p of abertos) {
+    const o = porId.get(String((p.fixin as Fixin).id)); if (!o) continue;
+    await db.from("rv_vistoria_orcamentos").update({ fixin: { ...(p.fixin as Fixin), ...o, consultado_em: new Date().toISOString() }, atualizado_em: new Date().toISOString() }).eq("vistoria_id", p.vistoria_id);
+  }
+  return porId.size;
+}
+
 async function apagarPedido(id: string, fotos: { path: string }[]) {
   const paths = (fotos ?? []).map((f) => f.path).filter(Boolean);
   if (paths.length) await db.storage.from(BUCKET).remove(paths);
@@ -166,7 +216,19 @@ Deno.serve(async (req) => {
     if (b.acao === "fixin_sincronizar") {
       const { data: okCron } = b.cron ? await db.rpc("rv_cron_confere", { p_nome: "devolucao_cron", p_valor: String(b.cron) }) : { data: false };
       if (okCron !== true) await exigirGestor(req);
-      return json({ ok: true, ...(await sincronizarFixin()) });
+      const vist = await sincronizarFixinVistorias().catch((e) => { console.error("devolucao: Fixin vistorias", e); return 0; });
+      return json({ ok: true, ...(await sincronizarFixin()), vistorias: vist });
+    }
+    if (b.acao === "fixin_vistoria" || b.acao === "fixin_vistoria_pedir") {
+      const por = await exigirGestor(req);
+      const vid = String(b.vistoria_id ?? "");
+      if (!/^[0-9a-f-]{36}$/i.test(vid)) throw new Falha(400, "Vistoria inválida.");
+      if (b.acao === "fixin_vistoria_pedir") return json({ ok: true, ...(await pedirFixinVistoria(vid, por)) });
+      await sincronizarFixinVistorias(vid).catch((e) => console.error("devolucao: Fixin vistoria", e));
+      const { data: o } = await db.from("rv_vistoria_orcamentos").select("fixin, itens, criado_em").eq("vistoria_id", vid).maybeSingle();
+      const { data: sv } = await db.from("app_vistorias").select("snapshot").eq("id", vid).maybeSingle();
+      const n = (((sv?.snapshot ?? {}) as { itens?: Record<string, unknown>[] }).itens ?? []).filter((i) => String(i.reparo ?? "").trim()).length;
+      return json({ ok: true, fixin: (o?.fixin as Fixin | undefined) ?? null, itens: o?.itens ?? n, reparos: n });
     }
     if (b.acao === "fixin_pedir") {
       await exigirGestor(req);
