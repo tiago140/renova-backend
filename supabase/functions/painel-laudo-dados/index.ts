@@ -392,20 +392,7 @@ async function carregarOrigem(oid: string): Promise<Json> {
   ]);
   // Contestação feita na vistoria de origem (Tiago, 28/11/2026): acompanha o laudo de saída. Só o que foi enviado;
   // sem nome, CPF nem e-mail de quem contestou (só se foi o locador ou o locatário).
-  let contestacao: Json[] = [];
-  try {
-    const cs: Json[] = (await sel(admin.from("rv_contestacoes").select("id,parte,papel,enviada_em").eq("vistoria_id", oid).not("enviada_em", "is", null).order("enviada_em"))) ?? [];
-    if (cs.length) {
-      const aps: Json[] = (await sel(admin.from("rv_apontamentos").select("contestacao_id,ambiente,item,texto,resposta_situacao,resposta,criado_em")
-        .in("contestacao_id", cs.map((c) => c.id)).is("substituido_em", null).order("criado_em"))) ?? [];
-      const de = new Map(cs.map((c) => [c.id, c]));
-      contestacao = aps.map((a) => {
-        const c = de.get(a.contestacao_id) ?? {};
-        return { parte: c.parte ?? (c.papel === "locador" ? "locador" : "locatario"), enviada_em: c.enviada_em ?? null,
-                 ambiente: a.ambiente ?? "", item: a.item ?? "", texto: a.texto ?? "", situacao: a.resposta_situacao ?? null, resposta: a.resposta ?? "" };
-      });
-    }
-  } catch (e) { console.error("painel-laudo-dados: contestação da origem", e); }
+  const contestacao = await contestacaoEnviada(oid);
   return {
     agenda_id: ol.agenda_id, agenda: oag,
     entrada: { snapshot: ol.snapshot, codigo_rv: orv?.codigo_rv ?? oag?.codigo_rv ?? ocli ?? null, fotos_servidor: ofotos,
@@ -440,7 +427,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
       const mapa = new Map((cls as Json[]).map((c) => [String(c.item_id), String(c.classificacao)]));
       for (const it of ((linha.snapshot?.itens ?? []) as Json[])) {
         const c = mapa.get(String(it?.id));
-        if (c) it.classificacao = c;
+        if (c) { it.classificacao = c; it.classificacao_conferida = true; }
       }
     }
   }
@@ -539,11 +526,29 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   return {
     vistoria_id: vid, usuario: { email: acesso.email, papel: acesso.papel }, master: acesso.master === true,
     linha, revisao: rev, correcoes, fotos, codigo_rv: codigo, imobiliaria, nomes, entrada, agendamento, partes,
+    contestacao: linha.tipo === "saida" ? await contestacaoEnviada(vid) : [],
     vistoriadores: vq.quem, assinatura_renova: vq.renova, entrada_zip: entradaZip,
     painel_url: painelUrl, links_tokens: linksTokens, links,
     personalizacao, personalizacao_versao: Number(personalizacao?.versao ?? 0),
     ultimo_pdf: ult, urls_fotos: urlsFotos, logo_url: logoUrl, validade_urls_s: validade,
   };
+}
+
+// Apontamentos das contestações ENVIADAS de uma vistoria, com a resposta da Renova. Sem nome, CPF nem e-mail de quem
+// contestou (só se foi o locador ou o locatário). Usado na origem (entrada) e, no parecer comparativo, na própria saída.
+async function contestacaoEnviada(vid: string): Promise<Json[]> {
+  try {
+    const cs: Json[] = (await sel(admin.from("rv_contestacoes").select("id,parte,papel,enviada_em").eq("vistoria_id", vid).not("enviada_em", "is", null).order("enviada_em"))) ?? [];
+    if (!cs.length) return [];
+    const aps: Json[] = (await sel(admin.from("rv_apontamentos").select("contestacao_id,ambiente,item,texto,resposta_situacao,resposta,criado_em")
+      .in("contestacao_id", cs.map((c) => c.id)).is("substituido_em", null).order("criado_em"))) ?? [];
+    const de = new Map(cs.map((c) => [c.id, c]));
+    return aps.map((a) => {
+      const c = de.get(a.contestacao_id) ?? {};
+      return { parte: c.parte ?? (c.papel === "locador" ? "locador" : "locatario"), enviada_em: c.enviada_em ?? null,
+               ambiente: a.ambiente ?? "", item: a.item ?? "", texto: a.texto ?? "", situacao: a.resposta_situacao ?? null, resposta: a.resposta ?? "" };
+    });
+  } catch (e) { console.error("painel-laudo-dados: contestação", e); return []; }
 }
 
 function versaoValida(v: unknown): number {
