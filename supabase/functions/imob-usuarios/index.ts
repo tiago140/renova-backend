@@ -36,7 +36,7 @@ Deno.serve(async (req) => {
   const { data: u } = await admin.auth.getUser(tok);
   const eu = u?.user; const quem = (eu?.email || "").toLowerCase();
   if (!eu || !quem) return json({ message: "Faça login." }, 401);
-  const { data: meu } = await admin.from("portal_imob_acessos").select("user_id,imob_id,papel,nome,foto_path").eq("user_id", eu.id).maybeSingle();
+  const { data: meu } = await admin.from("portal_imob_acessos").select("user_id,imob_id,papel,financeiro,nome,foto_path").eq("user_id", eu.id).maybeSingle();
   if (!meu) return json({ message: "Este login não é de imobiliária." }, 403);
   let b: any = {}; try { b = await req.json(); } catch { /* vazio */ }
 
@@ -46,10 +46,15 @@ Deno.serve(async (req) => {
   if (b.acao === "eu") return json({ ok: true, nome: meu.nome || null, papel: meu.papel, foto_url: await assinar(meu.foto_path) });
 
   if (meu.papel !== "admin") return json({ message: "Só o ADM da imobiliária cuida dos usuários." }, 403);
+  // Níveis com caixa (Tiago, 30/11/2026): ADM = tudo menos o financeiro; "Financeiro" é uma marca à parte, que soma.
+  // Só o ADM que TEM o financeiro dá ou tira o financeiro de alguém (senão ele se daria um acesso que não tem).
+  const meuFin = meu.financeiro === true;
+  const temFin = (x: any) => x?.papel === "financeiro" || x?.financeiro === true;
+  const SEM_FIN = "Só um ADM com o Financeiro marcado, ou a Renova, dá ou tira o acesso ao financeiro.";
   const imobId: string = meu.imob_id;
   const registrar = (acao: string, alvo: any, dados: Record<string, unknown> = {}) =>
     admin.from("portal_imob_usuarios_log").insert({ imob_id: imobId, quem, acao, alvo_user: alvo?.user_id || null, alvo_email: alvo?.email || null, dados });
-  const daCasa = async () => { const { data, error } = await admin.from("portal_imob_acessos").select("user_id,imob_id,papel,nome,foto_path,criado_em").eq("imob_id", imobId); if (error) throw error; return data || []; };
+  const daCasa = async () => { const { data, error } = await admin.from("portal_imob_acessos").select("user_id,imob_id,papel,financeiro,nome,foto_path,criado_em").eq("imob_id", imobId); if (error) throw error; return data || []; };
   const alvoDe = async (id: unknown) => { const uid = String(id || ""); const todos = await daCasa(); const a = todos.find((x: any) => x.user_id === uid) || null; return { a, todos }; };
   const contaDe = async (uid: string) => { const { data } = await admin.auth.admin.getUserById(uid); return data?.user || null; };
   const acharPorEmail = async (email: string) => {
@@ -73,16 +78,18 @@ Deno.serve(async (req) => {
       const { data: im } = await admin.from("portal_imobiliarias").select("id,nome").eq("id", imobId).maybeSingle();
       const usuarios = await Promise.all(todos.map(async (a: any) => {
         const c = await contaDe(a.user_id);
-        return { user_id: a.user_id, email: c?.email || null, nome: a.nome || c?.user_metadata?.nome_pessoa || null, papel: a.papel || "admin", criado_em: a.criado_em,
+        return { user_id: a.user_id, email: c?.email || null, nome: a.nome || c?.user_metadata?.nome_pessoa || null, papel: a.papel || "admin", financeiro: temFin(a), criado_em: a.criado_em,
           ultimo: c?.last_sign_in_at || null, trocar: !!c?.user_metadata?.trocar_senha, foto_url: await assinar(a.foto_path), eu: a.user_id === eu.id };
       }));
       usuarios.sort((x, y) => Number(y.eu) - Number(x.eu) || String(x.nome || x.email).localeCompare(String(y.nome || y.email)));
-      return json({ ok: true, imob: im || { id: imobId, nome: "" }, usuarios });
+      return json({ ok: true, imob: im || { id: imobId, nome: "" }, usuarios, posso_financeiro: meuFin });
     }
 
     if (b.acao === "criar") {
       const email = limpo(b.email, 160).toLowerCase(), nome = limpo(b.nome, 80);
       const papel = NIVEIS.includes(b.papel) ? b.papel : "operacional";
+      const financeiro = papel === "financeiro" || b.financeiro === true;
+      if (financeiro && !meuFin) return json({ message: SEM_FIN }, 403);
       if (!nome) return json({ message: "Informe o nome da pessoa." }, 400);
       if (!EMAIL.test(email)) return json({ message: "E-mail inválido." }, 400);
       const todos = await daCasa();
@@ -105,11 +112,11 @@ Deno.serve(async (req) => {
         const { data, error } = await admin.auth.admin.createUser({ email, password: senha, email_confirm: true, user_metadata: { tipo: "imobiliaria", nome_pessoa: nome, trocar_senha: true } });
         if (error) throw error; conta = data.user;
       }
-      const { error: e2 } = await admin.from("portal_imob_acessos").insert({ user_id: conta!.id, imob_id: imobId, papel, nome, criado_por: quem });
+      const { error: e2 } = await admin.from("portal_imob_acessos").insert({ user_id: conta!.id, imob_id: imobId, papel, financeiro, nome, criado_por: quem });
       if (e2) throw e2;
       let fotoErro: string | null = null;
       if (b.foto_b64) { try { const path = await gravarFoto(conta!.id, b.foto_b64); await admin.from("portal_imob_acessos").update({ foto_path: path }).eq("user_id", conta!.id); } catch (e) { fotoErro = String((e as any)?.message || e); } }
-      await registrar("criar", { user_id: conta!.id, email }, { nome, papel });
+      await registrar("criar", { user_id: conta!.id, email }, { nome, papel, financeiro });
       return json({ ok: true, user_id: conta!.id, email, senha, foto_erro: fotoErro });
     }
 
@@ -122,13 +129,21 @@ Deno.serve(async (req) => {
         if (!NIVEIS.includes(b.papel)) return json({ message: "Nível inválido." }, 400);
         if (a.user_id === eu.id) return json({ message: "Você não muda o seu próprio nível. Peça a outro ADM da imobiliária ou à Renova." }, 409);
         if ((a.papel || "admin") === "admin" && todos.filter((x: any) => (x.papel || "admin") === "admin").length <= 1) return json({ message: "A imobiliária precisa ter pelo menos um ADM." }, 409);
+        if ((b.papel === "financeiro" || a.papel === "financeiro") && !meuFin) return json({ message: SEM_FIN }, 403);
         muda.papel = b.papel;
+        if (b.papel === "financeiro") muda.financeiro = true;
+        else if (a.papel === "financeiro" && b.financeiro === undefined) muda.financeiro = false;
+      }
+      if (b.financeiro !== undefined && (muda.papel ?? a.papel) !== "financeiro" && (b.financeiro === true) !== (a.financeiro === true)) {
+        if (!meuFin) return json({ message: SEM_FIN }, 403);
+        if (a.user_id === eu.id) return json({ message: "Você não muda o seu próprio acesso ao financeiro. Peça a outro ADM ou à Renova." }, 409);
+        muda.financeiro = b.financeiro === true;
       }
       if (b.foto_b64) { const antiga = a.foto_path; muda.foto_path = await gravarFoto(a.user_id, b.foto_b64); if (antiga) await admin.storage.from(BUCKET).remove([antiga]).catch(() => {}); }
       if (!Object.keys(muda).length) return json({ ok: true });
       const { error } = await admin.from("portal_imob_acessos").update(muda).eq("user_id", a.user_id).eq("imob_id", imobId); if (error) throw error;
       const c = await contaDe(a.user_id);
-      await registrar("editar", { user_id: a.user_id, email: c?.email }, { nome: muda.nome ?? undefined, papel: muda.papel ?? undefined, papel_antes: muda.papel ? (a.papel || "admin") : undefined, foto: muda.foto_path ? true : undefined });
+      await registrar("editar", { user_id: a.user_id, email: c?.email }, { nome: muda.nome ?? undefined, papel: muda.papel ?? undefined, financeiro: muda.financeiro ?? undefined, papel_antes: muda.papel ? (a.papel || "admin") : undefined, foto: muda.foto_path ? true : undefined });
       return json({ ok: true });
     }
 

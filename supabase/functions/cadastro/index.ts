@@ -94,7 +94,7 @@ Deno.serve(async (req) => {
 
   try {
     if (b.acao === "listar") {
-      const [g, acs, cs] = await Promise.all([admin.from("gestores").select("email,nome,papel,papeis,criado_em").order("criado_em"), admin.from("portal_imob_acessos").select("user_id,imob_id,papel"), contas()]);
+      const [g, acs, cs] = await Promise.all([admin.from("gestores").select("email,nome,papel,papeis,criado_em").order("criado_em"), admin.from("portal_imob_acessos").select("user_id,imob_id,papel,financeiro"), contas()]);
       const porId = new Map(cs.map((c) => [c.id, c]));
       const login = (c: any) => c ? { email: c.email, ultimo: c.last_sign_in_at, criado: c.created_at, trocar: !!c.user_metadata?.trocar_senha, tipo: c.user_metadata?.tipo || null } : null;
       return json({
@@ -440,14 +440,17 @@ Deno.serve(async (req) => {
         if (!EMAIL.test(email)) return json({ message: "E-mail de acesso inválido." }, 400);
         const conta = await garantirLogin(email, String(b.senha || ""), { nome, tipo: "imobiliaria" });
         const papel = b.papel === "operacional" || b.papel === "financeiro" ? b.papel : "admin"; // ADM, Operacional ou Financeiro
-        const { error: e2 } = await admin.from("portal_imob_acessos").upsert({ user_id: conta!.id, imob_id: id, papel }, { onConflict: "user_id" }); if (e2) throw e2;
+        // 30/11/2026: ADM = tudo menos o financeiro; "financeiro" é uma caixa à parte, que soma ao ADM ou ao Operacional.
+        const financeiro = papel === "financeiro" || b.financeiro === true || b.financeiro === "on" || b.financeiro === "1";
+        const { error: e2 } = await admin.from("portal_imob_acessos").upsert({ user_id: conta!.id, imob_id: id, papel, financeiro }, { onConflict: "user_id" }); if (e2) throw e2;
       }
       return json({ ok: true, id });
     }
 
     if (b.acao === "papel_imob") {
       const papel = b.papel === "operacional" || b.papel === "financeiro" ? b.papel : "admin"; // ADM, Operacional ou Financeiro
-      const { error } = await admin.from("portal_imob_acessos").update({ papel }).eq("user_id", String(b.user_id || "")); if (error) throw error;
+      const financeiro = papel === "financeiro" || b.financeiro === true;
+      const { error } = await admin.from("portal_imob_acessos").update({ papel, financeiro }).eq("user_id", String(b.user_id || "")); if (error) throw error;
       return json({ ok: true });
     }
     if (b.acao === "remover_acesso_imob") {
