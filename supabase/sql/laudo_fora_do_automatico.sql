@@ -1,0 +1,8 @@
+-- 30/11/2026 (Tiago). Aplicado no banco nesta data.
+-- 1) Sugestão de reparos, assinatura do vistoriador e assinatura da Renova ficam FORA do automático em todos os laudos:
+--    rv_personalizacao ganhou assinatura_vistoriador e assinatura_renova (default false) e mostrar_sugestao_reparos
+--    passou a default false; rv_personalizacao_padrao / rv_personalizacao / rv_salvar_personalizacao acompanham.
+--    Todas as linhas foram postas em false e rv_revisoes.assinaturas (marca por laudo) foi zerada.
+--    rv_assinaturas_do_laudo: marca da equipe naquele laudo > escolha da imobiliária > desligado.
+-- 2) Prazo de contestação: rv_link_prorrogar e rv_link_reabrir passam a aceitar qualquer pessoa da equipe Renova
+--    (app_eh_gestor), não só Master/Administrativo. Motivo e histórico continuam obrigatórios.
