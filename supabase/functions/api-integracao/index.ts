@@ -33,7 +33,7 @@ const CORS: Record<string, string> = {
 };
 const LIBERADAS = ["liberada", "em_contestacao", "encerrada"];
 const GRUPOS: Record<string, string[]> = {
-  "SOROCABA": ["SOROCABA"], "LIMEIRAPAULINIA": ["LIMEIRA", "PAULINIA", "COSMOPOLIS", "CAMPINAS", "AMERICANA"],
+  "SOROCABA": ["SOROCABA"], "PAULINIA": ["PAULINIA", "COSMOPOLIS", "CAMPINAS", "VALINHOS"], "LIMEIRA": ["LIMEIRA", "AMERICANA"],
   "PIRACICABA": ["PIRACICABA", "RIO DAS PEDRAS", "CAPIVARI"], "CERQUILHO E TIETÊ": ["CERQUILHO", "TIETE"],
 };
 const TIPOS = ["ENTRADA", "SAIDA", "CONSTATACAO", "REVISTORIA"];

@@ -216,3 +216,7 @@ begin
   end if;
   execute d;
 end $$;
+
+-- 30/11/2026 (Tiago): o grupo LIMEIRAPAULINIA foi separado em PAULINIA (Paulínia / Campinas / Cosmópolis / Valinhos) e
+-- LIMEIRA. Aplicado no banco: rv_grupo_de_regiao, rv_grupo_da_imob, rv_rotulo_grupo, rv_limites_horario, rv_regioes e os
+-- agendamentos existentes (portal_agenda.grupo), pela região da imobiliária.
