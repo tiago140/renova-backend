@@ -1,3 +1,4 @@
+import { type CoresPintura, coresDoAgendamento, notaDeTintas } from "./cores.ts";
 // Padrão de escrita da imobiliária (padrao_escrita_imob.sql): texto que vai junto do pedido à IA quando a vistoria é
 // de uma imobiliária com jeito próprio de escrever (ex.: Miguel Imóveis, na entrada). Sem texto = padrão Renova.
 // Vai na MENSAGEM (não no system), para o system continuar no cache da Anthropic.
@@ -34,6 +35,35 @@ export async function padraoEscritaImob(ref: { vistoriaId?: string | null; agend
   if (guardado.size > 500) guardado.clear();
   guardado.set(k, { em: Date.now(), texto });
   return texto;
+}
+
+/** Cores do locador de um agendamento (caixa "Cores da pintura" + observação, com a nota de tintas em formato livre).
+ *  Para a correção feita no app, que só conhece o agendamento. Guarda por 5 min; sem acesso devolve null. */
+const coresGuardadas = new Map<string, { em: number; cores: CoresPintura | null }>();
+export async function coresLocadorDaAgenda(agendaId: string | null | undefined): Promise<CoresPintura | null> {
+  const url = Deno.env.get("SUPABASE_URL");
+  const chave = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const agenda = (agendaId ?? "").trim().slice(0, 80);
+  if (!url || !chave || !agenda) return null;
+  const g = coresGuardadas.get(agenda);
+  if (g && Date.now() - g.em < 5 * 60_000) return g.cores;
+  let cores: CoresPintura | null = null;
+  try {
+    const r = await fetch(`${url}/rest/v1/portal_agenda?id=eq.${encodeURIComponent(agenda)}&select=cores_pintura,obs&limit=1`, {
+      headers: { apikey: chave, Authorization: `Bearer ${chave}` },
+    });
+    if (r.ok) {
+      const linha = (await r.json())?.[0];
+      if (linha) {
+        const c = coresDoAgendamento(linha.cores_pintura, linha.obs);
+        const nota = notaDeTintas(linha.obs);
+        cores = nota ? { ...c, nota } : c;
+        if (!Object.keys(cores).length) cores = null;
+      }
+    }
+  } catch { cores = null; }
+  coresGuardadas.set(agenda, { em: Date.now(), cores });
+  return cores;
 }
 
 /** Troca garantida de termo (Tiago, 30/11/2026): quando o padrão da imobiliária ou da região diz "pintura usada"

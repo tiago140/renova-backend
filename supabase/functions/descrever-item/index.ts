@@ -28,7 +28,8 @@
 //   supabase functions deploy descrever-item --project-ref xzpgufkdhtsyfiljvosi
 
 import { chaveIa, ehFalha } from "../_compartilhado/anthropic.ts";
-import { padraoEscritaImob } from "../_compartilhado/padrao_imob.ts";
+import { blocoCoresLocador } from "../_compartilhado/cores.ts";
+import { coresLocadorDaAgenda, padraoEscritaImob } from "../_compartilhado/padrao_imob.ts";
 import { executarComparar, executarItem, validar, validarComparar } from "../_compartilhado/vistoria.ts";
 
 const CORS = {
@@ -129,6 +130,8 @@ Deno.serve(async (req) => {
 
   // Imobiliária com padrão de escrita próprio (padrao_escrita_imob.sql): o texto vai junto do pedido.
   if (pedido.agendaId) pedido.padraoImob = await padraoEscritaImob({ agendaId: pedido.agendaId }, pedido.tipoVistoria);
+  // Cores/tintas definidas pelo locador no agendamento (30/11/2026): a correção feita no app já encaixa a cor certa.
+  if (pedido.agendaId) pedido.coresLocador = blocoCoresLocador(await coresLocadorDaAgenda(pedido.agendaId), pedido.item, pedido.tipoVistoria);
 
   const r = await executarItem(chave, pedido);
   return ehFalha(r) ? erro(r.status, r.mensagem) : responder(200, r.corpo);

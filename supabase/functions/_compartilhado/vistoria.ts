@@ -247,6 +247,8 @@ export interface Pedido {
   agendaId?: string;
   /** Padrão de escrita da imobiliária (padrao_imob.ts), preenchido pelo servidor; "" = padrão Renova. */
   padraoImob?: string;
+  /** Bloco pronto com a cor/tintas do locador para este item (cores.ts: blocoCoresLocador). */
+  coresLocador?: string;
 }
 
 export interface Alteracao {
@@ -563,6 +565,7 @@ export function montarMensagem(p: Pedido): string {
 
   const padraoImob = blocoPadraoImob(p.padraoImob ?? "");
   if (padraoImob) linhas.push(padraoImob);
+  if (p.coresLocador) linhas.push(p.coresLocador);
 
   if (p.modo === "corrigir") {
     linhas.push(
