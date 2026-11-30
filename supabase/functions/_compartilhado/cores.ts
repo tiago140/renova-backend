@@ -4,7 +4,7 @@
 // Mesma lógica em painel/src/dados/coresPintura.ts (manter as duas iguais).
 
 export type ParteCor = "teto" | "paredes" | "portas" | "janelas";
-export type CoresPintura = Partial<Record<ParteCor | "outros", string>>;
+export type CoresPintura = Partial<Record<ParteCor | "outros" | "nota", string>>;
 
 export const PARTES_COR: [ParteCor, string][] = [["teto", "Teto"], ["paredes", "Paredes"], ["portas", "Portas"], ["janelas", "Janelas"]];
 
@@ -80,6 +80,29 @@ export function coresDoAgendamento(cores: unknown, obs: unknown): CoresPintura {
   const outros = String(c.outros ?? "").trim();
   if (outros) out.outros = outros;
   return out;
+}
+
+// Nota de tintas (Tiago, 30/11/2026): a imobiliária às vezes manda a lista inteira das tintas na observação, num formato
+// que a leitura por parte não pega ("Ouro Branco: paredes internas / Ciclone: paredes externas / Branco fosco: teto
+// banheiro…", muitas vezes sem quebra de linha). Nesse caso a NOVA recebe a nota inteira e encaixa a cor do item.
+const FALA_DE_TINTA = /\b(tintas?|pinturas?|esmalte|acr[ií]lic[oa]|fosco|acetinad[oa]|suvinil|coral|sherwin|eucatex|lukscolor)\b/i;
+const ITEM_PINTAVEL = /\b(teto|forro|parede|porta|portas|portao|portoes|janela|venezian|esquadria|basculante|muro|mureta|calha|rufo|grade|gradil|corrimao|guarda-corpo|fachada)/;
+
+/** Trecho da observação que fala das tintas, limpo para ir ao pedido da IA ("" quando a observação não fala disso). */
+export function notaDeTintas(obs: unknown): string {
+  let t = String(obs ?? "");
+  if (!FALA_DE_TINTA.test(t)) return "";
+  t = t.split(/\s·\s/).filter((p) => !/^(pedido pela imobili[aá]ria|chaves?\b|inq\b|prop\b)/i.test(p.trim())).join(" · ");
+  t = t.replace(/\S+@\S+/g, "").replace(/_/g, " ")
+    .replace(/([a-zà-ú\)])([A-ZÀ-Ú][a-zà-ú])/g, "$1; $2")      // "internasCiclone" → "internas; Ciclone"
+    .replace(/([a-zà-ú\)])([A-ZÀ-Ú]{3,})/g, "$1; $2")           // "banheiro)PORTAS" → "banheiro); PORTAS"
+    .replace(/[<>{}`]/g, " ").replace(/\s+/g, " ").trim();
+  return t.slice(0, 1200);
+}
+
+/** O item tem pintura que a nota de tintas pode definir? (parede, teto, porta, janela, muro, portão, calha, rufo, grade…) */
+export function itemPintavel(nomeItem: string): boolean {
+  return ITEM_PINTAVEL.test(sem(nomeItem)) && !/armario|guarda-roupa|gabinete|planejad|box|geladeira|forno/.test(sem(nomeItem));
 }
 
 export function textoCores(c: CoresPintura): string {
