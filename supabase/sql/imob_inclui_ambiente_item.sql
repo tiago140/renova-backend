@@ -141,3 +141,7 @@ drop policy if exists rv_imob_midias_painel_inserir on storage.objects;
 create policy rv_imob_midias_painel_inserir on storage.objects for insert to authenticated
   with check (bucket_id = 'vistorias' and (storage.foldername(name))[2] = 'painel'
               and (select public.rv_imob_pode_incluir_pasta((storage.foldername(name))[1])));
+
+-- 6) (migração imob_inclui_ambiente_item_trava) a trava rv_app_vistorias_travar_liberada deixa passar a inclusão da
+-- imobiliária feita pelas funções acima: elas marcam set_config('rv.imob_inclui', <vistoria>, true) e a trava confere
+-- rv_imob_pode_incluir de novo. Atualização direta do snapshot pela imobiliária continua travada.
