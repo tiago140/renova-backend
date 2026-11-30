@@ -1466,7 +1466,9 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   }
   // Padrão que só usa "pintura nova/usada" (Miguel Imóveis): a IA não promove pintura a "nova". Sem o vistoriador ter
   // escrito que é nova, sai "pintura usada" (Tiago, 17/11/2026).
-  if (textoIa && /pintura usada/i.test(padraoImob) && /\bpinturas? novas?\b/i.test(textoIa) && !/\bnov[ao]s?\b/i.test(textoAtual)) {
+  // 30/11/2026: só quando o padrão proíbe "pintura em bom estado" (Miguel); o padrão da região de Piracicaba também
+  // fala em "pintura usada", mas mantém os três estados.
+  if (textoIa && /pintura usada/i.test(padraoImob) && /N[ÃA]O use "pintura em bom estado"/i.test(padraoImob) && /\bpinturas? novas?\b/i.test(textoIa) && !/\bnov[ao]s?\b/i.test(textoAtual)) {
     textoIa = textoIa.replace(/\b(pinturas?) nova(s?)\b/gi, (_m: string, p1: string, p2: string) => `${p1} usada${p2}`);
   }
   return {

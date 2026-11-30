@@ -457,7 +457,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   // rodada 3
   const [agendamento, pi, pr, urlsFotos, ultUrl] = await Promise.all([
     dadosAgendamento(ag),
-    imobId ? sel(admin.from("portal_imobiliarias").select("nome,cidade,prazos_contestacao").eq("id", imobId).maybeSingle())
+    imobId ? sel(admin.from("portal_imobiliarias").select("nome,cidade,regiao,prazos_contestacao").eq("id", imobId).maybeSingle())
       .catch(() => sel(admin.from("portal_imobiliarias").select("nome,cidade").eq("id", imobId).maybeSingle())) : Promise.resolve(null),
     imobId ? admin.rpc("rv_personalizacao", { p_imob_id: imobId }) : Promise.resolve({ data: null, error: null }),
     // PDF: também o poster frame dos vídeos (`<vídeo>.mini.jpg`, se existir — createSignedUrls ignora o que não existe)
@@ -480,6 +480,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   if (!agendamento.garantia && rev?.garantia) agendamento.garantia = rev.garantia;
   const imobiliaria: Json = { nome: ag?.empresa ?? "" };
   if (pi?.nome) imobiliaria.nome = pi.nome;
+  if (pi?.regiao) imobiliaria.regiao = pi.regiao; // glossário do laudo por região (Piracicaba: "pintura usada")
   // personalização (mesclada com o padrão); falha = padrão Renova
   let personalizacao: Json = null;
   const prr = pr as Json;

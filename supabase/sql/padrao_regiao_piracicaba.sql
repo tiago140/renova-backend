@@ -1,0 +1,6 @@
+-- Padrão de escrita por região (Tiago, 30/11/2026): na região de PIRACICABA o terceiro estado da pintura é "usada",
+-- não "velha". Aplicado no banco em 30/11/2026: rv_padrao_regiao(regiao) devolve o bloco da região e
+-- rv_padrao_escrita_de(vistoria, agenda, tipo) passa a devolver o padrão da imobiliária e/ou o da região
+-- (imobiliária cujo padrão próprio já fala de "pintura usada", como a Miguel, fica só com o dela).
+-- O corpo completo das duas funções está no banco (pg_get_functiondef).
+-- Laudo: glossário por região em tools/laudo_pdf.py (glossario_da_regiao).
