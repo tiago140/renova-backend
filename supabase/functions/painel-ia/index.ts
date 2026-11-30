@@ -57,7 +57,7 @@ import {
 } from "../_compartilhado/custos.ts";
 // Mesmo padrão Renova do app (descrever-item): uma fonte só, em _compartilhado.
 import { MOTIVOS, REPAROS_PERMITIDOS, SYSTEM, TERMOS_OFICIAIS } from "../_compartilhado/padrao.ts";
-import { blocoPadraoImob, padraoEscritaImob } from "../_compartilhado/padrao_imob.ts";
+import { blocoPadraoImob, padraoEscritaImob, termosDoPadrao } from "../_compartilhado/padrao_imob.ts";
 // Marcas: dicionário da vistoria (aparelhos e elétricos exigem marca no texto ou no campo marca).
 import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/marcas.ts";
 import { type CoresPintura, coresDoAgendamento, parteDoItem } from "../_compartilhado/cores.ts";
@@ -1471,6 +1471,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   if (textoIa && /pintura usada/i.test(padraoImob) && /N[ÃA]O use "pintura em bom estado"/i.test(padraoImob) && /\bpinturas? novas?\b/i.test(textoIa) && !/\bnov[ao]s?\b/i.test(textoAtual)) {
     textoIa = textoIa.replace(/\b(pinturas?) nova(s?)\b/gi, (_m: string, p1: string, p2: string) => `${p1} usada${p2}`);
   }
+  textoIa = termosDoPadrao(padraoImob, textoIa);   // "pintura velha" → "pintura usada" onde o padrão pede (Piracicaba, Miguel)
   return {
     modeloInicial: modeloTexto,
     resultado: {

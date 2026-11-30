@@ -36,6 +36,17 @@ export async function padraoEscritaImob(ref: { vistoriaId?: string | null; agend
   return texto;
 }
 
+/** Troca garantida de termo (Tiago, 30/11/2026): quando o padrão da imobiliária ou da região diz "pintura usada"
+ *  (Piracicaba, Miguel), "pintura velha" no texto final vira "pintura usada", mesmo que a IA tenha deixado passar.
+ *  Mantém o plural e a caixa ("PINTURA VELHA" → "PINTURA USADA"; "pintura acrílica velha" → "pintura acrílica usada"). */
+export function termosDoPadrao(padrao: string, texto: string): string {
+  if (!texto || !/pintura usada/i.test(padrao ?? "")) return texto;
+  return texto.replace(/\b(pinturas?(?:\s+(?!velh)[a-zà-ú]+){0,2}\s+)(velha)(s?)\b/gi, (_m: string, antes: string, v: string, s: string) => {
+    const usada = v === v.toUpperCase() ? "USADA" : v[0] === "V" ? "Usada" : "usada";
+    return `${antes}${usada}${s}`;
+  });
+}
+
 /** Bloco que entra na mensagem do pedido. "" sem padrão. */
 export function blocoPadraoImob(texto: string): string {
   const t = (texto ?? "").trim();

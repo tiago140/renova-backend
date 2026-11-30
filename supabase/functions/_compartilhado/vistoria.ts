@@ -6,7 +6,7 @@
 //  - nova-api (API pública com chave; formato público próprio, ver docs/API_NOVA.md).
 // Nada aqui grava o conteúdo dos pedidos (texto, fotos): só loga o uso (tokens, tempo).
 
-import { blocoPadraoImob } from "./padrao_imob.ts";
+import { blocoPadraoImob, termosDoPadrao } from "./padrao_imob.ts";
 import { chamarAnthropic, ehFalha, falha, type FalhaIa, MODELO, sha256Curto, textoBruto, type Uso, usoDe } from "./anthropic.ts";
 import { gravarCacheComparar, HAIKU, lerCacheComparar, modeloPara, type Origem, politicaIa, registrarCusto, sha256Hex } from "./custos.ts";
 
@@ -934,7 +934,7 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
   const corpo = {
     modo: pedido.modo,
     tipoVistoria: pedido.tipoVistoria,
-    texto: resultado,
+    texto: termosDoPadrao(pedido.padraoImob ?? "", resultado),
     alteracoes,
     citados: listaDeTextos(json?.citados),
     avisos,
