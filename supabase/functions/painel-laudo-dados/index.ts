@@ -527,11 +527,29 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     vistoria_id: vid, usuario: { email: acesso.email, papel: acesso.papel }, master: acesso.master === true,
     linha, revisao: rev, correcoes, fotos, codigo_rv: codigo, imobiliaria, nomes, entrada, agendamento, partes,
     contestacao: linha.tipo === "saida" ? await contestacaoEnviada(vid) : [],
+    ...(linha.tipo === "saida" ? await ligacaoRescisao(vid, linha.agenda_id) : {}),
     vistoriadores: vq.quem, assinatura_renova: vq.renova, entrada_zip: entradaZip,
     painel_url: painelUrl, links_tokens: linksTokens, links,
     personalizacao, personalizacao_versao: Number(personalizacao?.versao ?? 0),
     ultimo_pdf: ult, urls_fotos: urlsFotos, logo_url: logoUrl, validade_urls_s: validade,
   };
+}
+
+// Parecer comparativo (30/11/2026): a rescisão desta saída (pelo agendamento) e o pré-orçamento ENVIADO feito a partir
+// da própria saída (origem "saida": só itens do laudo e preços da tabela Fixin; os pedidos do inquilino não entram).
+async function ligacaoRescisao(vid: string, agendaId: unknown): Promise<Json> {
+  try {
+    const [resc, pre, fx] = await Promise.all([
+      agendaId ? sel(admin.from("portal_rescisoes").select("id,numero").eq("agenda_id", agendaId).limit(1).maybeSingle()) : null,
+      sel(admin.from("rv_pre_orcamentos").select("id,itens,total,enviado_em").eq("vistoria_id", vid).eq("origem", "saida")
+        .eq("situacao", "enviado").order("enviado_em", { ascending: false }).limit(1).maybeSingle()),
+      sel(admin.from("rv_vistoria_orcamentos").select("fixin").eq("vistoria_id", vid).maybeSingle()),
+    ]);
+    const f = (fx?.fixin ?? null) as Json | null;
+    return { rescisao: resc ? { id: resc.id, numero: resc.numero } : null,
+             orcamento_fixin: f?.id ? { numero: f.numero ?? null, status: f.status_txt ?? f.status ?? null, total: f.total ?? null } : null,
+             pre_orcamento: pre ? { id: pre.id, itens: pre.itens ?? [], total: pre.total, enviado_em: pre.enviado_em } : null };
+  } catch (e) { console.error("painel-laudo-dados: rescisão/pré-orçamento", e); return {}; }
 }
 
 // Apontamentos das contestações ENVIADAS de uma vistoria, com a resposta da Renova. Sem nome, CPF nem e-mail de quem

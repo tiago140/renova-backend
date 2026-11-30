@@ -148,9 +148,25 @@ async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fi
   if (!v) throw new Falha(404, "Vistoria não encontrada.");
   const snap = (v.snapshot ?? {}) as { itens?: Record<string, unknown>[]; ambientes?: Record<string, unknown>[] };
   const amb = new Map((snap.ambientes ?? []).map((a) => [String(a.id), String(a.nome ?? "")]));
-  const reparos = (snap.itens ?? []).filter((i) => String(i.reparo ?? "").trim())
-    .map((i) => `${amb.get(String(i.ambiente_id)) || "Imóvel"} › ${String(i.nome ?? "")}: ${String(i.reparo).trim()}`);
+  // Mesma classificação do laudo e do parecer comparativo (30/11/2026): a conferida pelo revisor vale sobre a do app.
+  // Os reparos vão agrupados por responsável, para a FixIn orçar separado o que é do locatário e o que é do locador.
+  const { data: cls } = await db.from("rv_classificacoes").select("item_id, classificacao").eq("vistoria_id", vistoriaId);
+  const conferida = new Map((cls ?? []).map((c) => [String(c.item_id), String(c.classificacao)]));
+  const semAcento = (t: unknown) => String(t ?? "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const grupoDe = (i: Record<string, unknown>) => {
+    const c = conferida.get(String(i.id)) ?? semAcento(i.classificacao);
+    return c === "manutencao" ? 1 : c === "alteracao" ? 2 : c === "desgaste" || c === "ja_constava" ? 3 : 0;
+  };
+  const TITULOS = ["A CARGO DO LOCATÁRIO", "A CARGO DO LOCADOR (estrutura)", "ALTERAÇÃO (locador verifica se autorizou)", "DESGASTE NATURAL OU JÁ CONSTAVA NA ENTRADA (sem cobrança do locatário)"];
+  const grupos: string[][] = [[], [], [], []];
+  for (const i of (snap.itens ?? []).filter((x) => String(x.reparo ?? "").trim()))
+    grupos[grupoDe(i)].push(`${amb.get(String(i.ambiente_id)) || "Imóvel"} › ${String(i.nome ?? "")}: ${String(i.reparo).trim()}`);
+  for (const a of snap.ambientes ?? [])
+    if (a.faxina === true || String(a.faxina ?? "").toLowerCase() === "true") grupos[0].push(`${String(a.nome ?? "Imóvel")} › Faxina: ${String(a.faxina_texto ?? "").trim() || "Fazer faxina"}`);
+  const reparos = grupos.flat();
   if (!reparos.length) throw new Falha(409, "Esta vistoria não tem reparos apontados para orçar.");
+  let nLinha = 0;
+  const relatoGrupos = grupos.flatMap((g, k) => g.length ? [`${TITULOS[k]}:`, ...g.map((x) => `${++nLinha}. ${x}`), ""] : []);
   const { data: rev } = await db.from("rv_revisoes").select("codigo_rv, imob_id").eq("vistoria_id", vistoriaId).maybeSingle();
   const { data: im } = rev?.imob_id ? await db.from("portal_imobiliarias").select("nome").eq("id", rev.imob_id).maybeSingle() : { data: null };
   const { data: lk } = await db.from("rv_links").select("token").eq("vistoria_id", vistoriaId).eq("tipo", "fotos").is("cancelado_em", null).order("criado_em", { ascending: false }).limit(1);
@@ -161,7 +177,7 @@ async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fi
     const j = await chamarFixin({ acao: "criar", solicitante: "Renova Vistorias (vistoria de saída)", ocorrencia: {
       id: `vist-${v.id}`, tipo: "rescisao", imovel: String(v.endereco ?? ""),
       descricao: `Vistoria de ${String(v.tipo ?? "saída")} ${rev?.codigo_rv ?? ""} · orçamento dos reparos apontados no laudo`.replace(/\s+/g, " "),
-      relato: [...reparos.map((x, n) => `${n + 1}. ${x}`), ...(laudo ? ["", `Laudo com as fotos: ${laudo}`] : [])].join("\n").slice(0, 6000),
+      relato: [...relatoGrupos, ...(laudo ? [`Laudo com as fotos: ${laudo}`] : [])].join("\n").slice(0, 6000),
       imobiliaria: im?.nome || rev?.imob_id || "", laudo: null, fotos: [] } });
     fixin = { ...j.orcamento, pedido_em: new Date().toISOString() };
   } catch (e) {
