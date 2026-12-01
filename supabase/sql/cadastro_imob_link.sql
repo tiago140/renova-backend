@@ -554,3 +554,10 @@ insert into public.rv_dominios_compartilhados (dominio, motivo) values ('remax.c
 -- Funções rv_tg_aviso_cadastro_link, rv_tg_aviso_imob_acesso e rv_tg_aviso_imob_nova: aplicadas no banco. Nenhuma trava
 -- o cadastro (erro vira warning). Só o sino: e-mail e WhatsApp continuam desligados.
 -- ---------------------------------------------------------------------------------------------------------------------
+
+-- 01/12/2026 (Tiago): aprovação por toda a equipe Renova, com imobiliária nova e liberação automática do domínio.
+-- Função nova public.rv_cadastro_link_aprovar(p_id uuid, p_aprovar boolean, p_imob text, p_nova_imob text):
+--   exige só rv_exigir_gestor (qualquer nível da equipe); p_nova_imob cria a imobiliária na hora (barra nome parecido
+--   via rv_imob_conferir_nova); depois de aprovar, os pendentes do mesmo domínio (não gratuito, de uma só imobiliária)
+--   entram junto, e os próximos entram sozinhos porque rv_dominios_da_imob lê os acessos. Recusa delega a
+--   rv_cadastro_link_decidir, que fica só para isso. O portal (gestao/app.js, ligarLinksPend) chama a função nova.
