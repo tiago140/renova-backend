@@ -60,6 +60,14 @@ async function entrarInquilino(b: Record<string, unknown>) {
 type Resc = { id: string; numero: number; imob_id: string; imovel: string; cidade: string | null; data_limite: string | null; inq_nome: string | null; status: string; entrada_laudo_lido: string | null; agenda_id: string | null };
 type Fixin = { id?: string; numero?: string | number; status?: string; status_txt?: string; total?: number | null; pdf_url?: string | null; prazo_dias?: number | null; erro?: string; pedido_em?: string; consultado_em?: string; itens?: { ambiente: string; servico: string; descricao: string | null; valor: number }[] };
 
+/** O que vai para o orçamento: a mesma regra do laudo de saída. Entra o item com reparo escrito e também o item
+ *  alterado, novo ou reprovado (o vistoriador costuma escrever o reparo dentro da descrição: "..., fazer reparo"). */
+function textoReparo(i: Record<string, unknown>): string {
+  const r = String(i.reparo ?? "").trim();
+  if (r) return r;
+  return ["alterado", "novo", "reprovado"].includes(String(i.situacao ?? "").toLowerCase()) ? String(i.descricao ?? "").trim() : "";
+}
+
 async function chamarFixin(corpo: unknown) {
   const { data: seg } = await db.from("portal_segredos").select("valor").eq("chave", "fixin_token").maybeSingle();
   if (!seg?.valor) throw new Error("Integração com a Fixin não configurada.");
@@ -162,10 +170,10 @@ async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fi
   // os mesmos reparos, já separados, para a FixIn só colocar o preço (01/12/2026). A etiqueta na frente diz de quem é a conta.
   const ETIQ = ["Locatário", "Locador", "Alteração", "Desgaste"];
   const porGrupo: { ambiente: string; servico: string; descricao: string }[][] = [[], [], [], []];
-  for (const i of (snap.itens ?? []).filter((x) => String(x.reparo ?? "").trim())) {
-    const g = grupoDe(i), a = amb.get(String(i.ambiente_id)) || "Imóvel";
-    grupos[g].push(`${a} › ${String(i.nome ?? "")}: ${String(i.reparo).trim()}`);
-    porGrupo[g].push({ ambiente: a, servico: String(i.nome ?? "Reparo"), descricao: `[${ETIQ[g]}] ${String(i.reparo).trim()}` });
+  for (const i of (snap.itens ?? []).filter((x) => textoReparo(x))) {
+    const g = grupoDe(i), a = amb.get(String(i.ambiente_id)) || "Imóvel", t = textoReparo(i);
+    grupos[g].push(`${a} › ${String(i.nome ?? "")}: ${t}`);
+    porGrupo[g].push({ ambiente: a, servico: String(i.nome ?? "Reparo"), descricao: `[${ETIQ[g]}] ${t}` });
   }
   for (const a of snap.ambientes ?? [])
     if (a.faxina === true || String(a.faxina ?? "").toLowerCase() === "true") {
@@ -323,7 +331,7 @@ Deno.serve(async (req) => {
       await sincronizarFixinVistorias(vid).catch((e) => console.error("devolucao: Fixin vistoria", e));
       const { data: o } = await db.from("rv_vistoria_orcamentos").select("fixin, itens, criado_em").eq("vistoria_id", vid).maybeSingle();
       const { data: sv } = await db.from("app_vistorias").select("snapshot").eq("id", vid).maybeSingle();
-      const n = (((sv?.snapshot ?? {}) as { itens?: Record<string, unknown>[] }).itens ?? []).filter((i) => String(i.reparo ?? "").trim()).length;
+      const n = (((sv?.snapshot ?? {}) as { itens?: Record<string, unknown>[] }).itens ?? []).filter((i) => textoReparo(i)).length;
       return json({ ok: true, fixin: (o?.fixin as Fixin | undefined) ?? null, itens: o?.itens ?? n, reparos: n });
     }
     if (b.acao === "fixin_pedir") {
