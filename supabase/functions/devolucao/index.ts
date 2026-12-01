@@ -32,6 +32,7 @@ const BUCKET = "rescisoes";
 export const TERMO_VERSAO = "orcamento-2026-11-07";
 const FIXIN = "https://nizpjlxgxrrmakoxdlkb.supabase.co/functions/v1/renova-garantia";
 const FIXIN_PRONTO = ["enviado", "aprovado", "em_execucao", "finalizado"];
+const FIXIN_APROVADO = ["aprovado", "em_execucao", "finalizado"];
 
 class Falha extends Error { constructor(public st: number, msg: string, public extra: Record<string, unknown> = {}) { super(msg); } }
 
@@ -58,7 +59,8 @@ async function entrarInquilino(b: Record<string, unknown>) {
 }
 
 type Resc = { id: string; numero: number; imob_id: string; imovel: string; cidade: string | null; data_limite: string | null; inq_nome: string | null; status: string; entrada_laudo_lido: string | null; agenda_id: string | null };
-type Fixin = { id?: string; numero?: string | number; status?: string; status_txt?: string; total?: number | null; pdf_url?: string | null; prazo_dias?: number | null; erro?: string; pedido_em?: string; consultado_em?: string; formato?: string; itens?: { ambiente: string; servico: string; descricao: string | null; valor: number }[] };
+type Fixin = { id?: string; numero?: string | number; status?: string; status_txt?: string; total?: number | null; pdf_url?: string | null; prazo_dias?: number | null; erro?: string; pedido_em?: string; consultado_em?: string; formato?: string; pdf2_url?: string | null; expira_em?: string | null; rodada?: number; expirado?: boolean;
+  aprovado_em?: string | null; aprovado_por?: string; aprovado_no_painel_em?: string; pagar_url?: string; rv_codigo?: string; itens?: { ambiente: string; servico: string; descricao: string | null; valor: number }[] };
 
 /** O que vai para o orçamento: a mesma regra do laudo de saída. Entra o item com reparo escrito e também o item
  *  alterado, novo ou reprovado (o vistoriador costuma escrever o reparo dentro da descrição: "..., fazer reparo"). */
@@ -149,12 +151,15 @@ async function expurgar() {
 }
 // ---------- Orçamento da FixIn ligado à VISTORIA (Tiago, 28/11/2026): sai do acesso rápido da lista de vistorias.
 // Vão só o endereço, o código, os reparos apontados e o link do laudo: sem nome nem CPF de ninguém.
-async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fixin: Fixin; itens: number }> {
+async function pedirFixinVistoria(vistoriaId: string, por: string, novo = false): Promise<{ fixin: Fixin; itens: number }> {
   const { data: ja } = await db.from("rv_vistoria_orcamentos").select("fixin, itens").eq("vistoria_id", vistoriaId).maybeSingle();
   const antes = (ja?.fixin ?? null) as Fixin | null;
-  // já pedido: devolve o que existe. Só refaz o conteúdo do pedido que saiu no formato antigo e a FixIn ainda não orçou.
-  const refazer = !!antes?.id && antes.formato !== FORMATO_PEDIDO && antes.status === "pendente";
-  if (antes?.id && !refazer) return { fixin: antes, itens: Number(ja!.itens ?? 0) };
+  // já pedido: devolve o que existe. Pedido NOVO (Tiago, 01/12/2026): o pré-orçamento fica 15 dias na FixIn; sem
+  // aprovação, a partir do 14º dia (ou depois de expirado) o painel pode pedir outro, que entra como uma nova rodada.
+  const idade = antes?.pedido_em ? (Date.now() - new Date(antes.pedido_em).getTime()) / 864e5 : 0;
+  const novaRodada = !!antes?.id && novo && !FIXIN_APROVADO.includes(String(antes.status)) && (antes.expirado === true || idade >= 14);
+  if (antes?.id && !novaRodada) return { fixin: antes, itens: Number(ja!.itens ?? 0) };
+  const rodada = novaRodada ? Number(antes?.rodada ?? 1) + 1 : 1;
   const { data: v } = await db.from("app_vistorias").select("id, tipo, endereco, snapshot").eq("id", vistoriaId).maybeSingle();
   if (!v) throw new Falha(404, "Vistoria não encontrada.");
   const snap = (v.snapshot ?? {}) as { itens?: Record<string, unknown>[]; ambientes?: Record<string, unknown>[] };
@@ -208,19 +213,18 @@ async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fi
   const laudo = lk?.[0]?.token && base?.valor ? `${String(base.valor).replace(/\/+$/, "")}/l/${lk[0].token}` : "";
   let fixin: Fixin;
   try {
-    const j = await chamarFixin({ acao: "criar", refazer, solicitante: "Renova Vistorias (vistoria de saída)", ocorrencia: {
-      id: `vist-${v.id}`, tipo: "rescisao", imovel: String(v.endereco ?? ""),
+    const j = await chamarFixin({ acao: "criar", solicitante: "Renova Vistorias (vistoria de saída)", ocorrencia: {
+      id: rodada > 1 ? `vist-${v.id}-r${rodada}` : `vist-${v.id}`, tipo: "rescisao", imovel: String(v.endereco ?? ""),
       descricao: `Vistoria de ${String(v.tipo ?? "saída")} ${rev?.codigo_rv ?? ""} · orçamento dos reparos apontados no laudo`.replace(/\s+/g, " "),
       relato: [...relatoGrupos, ...(laudo ? [`Laudo com as fotos: ${laudo}`] : [])].join("\n").slice(0, 6000),
       imobiliaria: im?.nome || rev?.imob_id || "", laudo: null, fotos: [], itens: itensFixin } });
-    fixin = { ...(antes ?? {}), ...j.orcamento, pedido_em: antes?.pedido_em ?? new Date().toISOString(), formato: !refazer || j.refeito ? FORMATO_PEDIDO : antes?.formato };
+    fixin = { ...j.orcamento, pedido_em: new Date().toISOString(), formato: FORMATO_PEDIDO, rodada };
   } catch (e) {
-    if (refazer) return { fixin: antes!, itens: Number(ja!.itens ?? 0) };
     fixin = { erro: String((e as Error).message || e).slice(0, 200), pedido_em: new Date().toISOString() };
   }
   const { error } = await db.from("rv_vistoria_orcamentos").upsert({ vistoria_id: vistoriaId, fixin, itens: reparos.length, pedido_por: por, atualizado_em: new Date().toISOString() });
   if (error) throw new Falha(500, "Não foi possível guardar o pedido: " + error.message);
-  if (fixin.id && !refazer) await ligarNaRescisao(vistoriaId, fixin, por, reparos.length).catch((e) => console.error("devolucao: FixIn na rescisão", e));
+  if (fixin.id) await ligarNaRescisao(vistoriaId, fixin, por, reparos.length).catch((e) => console.error("devolucao: FixIn na rescisão", e));
   return { fixin, itens: reparos.length };
 }
 
@@ -230,7 +234,7 @@ async function ligarNaRescisao(vistoriaId: string, fixin: Fixin, por: string, it
   if (!v?.agenda_id) return;
   const { data: rs } = await db.from("portal_rescisoes").select("id").eq("agenda_id", v.agenda_id);
   for (const r of rs ?? []) {
-    const { data: ja } = await db.from("portal_rescisao_eventos").select("id").eq("rescisao_id", r.id).eq("dados->>vistoria_id", vistoriaId).limit(1);
+    const { data: ja } = await db.from("portal_rescisao_eventos").select("id").eq("rescisao_id", r.id).eq("dados->>vistoria_id", vistoriaId).eq("dados->fixin->>id", String(fixin.id)).limit(1);
     if (ja?.length) continue;
     await db.from("portal_rescisao_eventos").insert({ rescisao_id: r.id, tipo: "orcamento", autor_tipo: "renova", autor_nome: por === AUTO ? "Renova (automático)" : por, interno: true,
       texto: `Orçamento dos ${itens} reparo(s) do laudo de saída pedido à FixIn${por === AUTO ? " automaticamente, na liberação do laudo" : ""}.`, dados: { fixin, vistoria_id: vistoriaId } });
@@ -295,13 +299,20 @@ async function sincronizarFixinRescisoes() {
 /** Traz da FixIn a situação dos orçamentos de vistoria ainda abertos (ou de uma vistoria só). */
 async function sincronizarFixinVistorias(vistoriaId?: string) {
   let q = db.from("rv_vistoria_orcamentos").select("vistoria_id, fixin").not("fixin->>id", "is", null);
-  q = vistoriaId ? q.eq("vistoria_id", vistoriaId) : q.not("fixin->>status", "in", '("finalizado","cancelado","recusado")');
+  q = vistoriaId ? q.eq("vistoria_id", vistoriaId) : q.not("fixin->>status", "in", '("finalizado","cancelado","recusado","expirado")');
   const { data: abertos } = await q.limit(100);
   if (!abertos?.length) return 0;
   const j = await chamarFixin({ acao: "status", ids: abertos.map((p) => (p.fixin as Fixin).id) });
   const porId = new Map(((j.orcamentos ?? []) as Fixin[]).map((o) => [String(o.id), o]));
   for (const p of abertos) {
-    const o = porId.get(String((p.fixin as Fixin).id)); if (!o) continue;
+    const o = porId.get(String((p.fixin as Fixin).id));
+    if (!o) {
+      // a FixIn não devolveu mais este pedido: passou dos 15 dias sem aprovação e foi excluído lá
+      const f = p.fixin as Fixin, fim = f.expira_em ? new Date(f.expira_em).getTime() : f.pedido_em ? new Date(f.pedido_em).getTime() + 15 * 864e5 : 0;
+      if (!f.expirado && !FIXIN_APROVADO.includes(String(f.status)) && fim && Date.now() > fim)
+        await db.from("rv_vistoria_orcamentos").update({ fixin: { ...f, expirado: true, status: "expirado", status_txt: "Expirado (15 dias)", pdf_url: null, pdf2_url: null, consultado_em: new Date().toISOString() }, atualizado_em: new Date().toISOString() }).eq("vistoria_id", p.vistoria_id);
+      continue;
+    }
     await db.from("rv_vistoria_orcamentos").update({ fixin: { ...(p.fixin as Fixin), ...o, consultado_em: new Date().toISOString() }, atualizado_em: new Date().toISOString() }).eq("vistoria_id", p.vistoria_id);
   }
   return porId.size;
@@ -345,15 +356,38 @@ Deno.serve(async (req) => {
       const por = await exigirGestor(req);
       const vid = String(b.vistoria_id ?? "");
       if (!/^[0-9a-f-]{36}$/i.test(vid)) throw new Falha(400, "Vistoria inválida.");
-      if (b.acao === "fixin_vistoria_pedir") return json({ ok: true, ...(await pedirFixinVistoria(vid, por)) });
+      if (b.acao === "fixin_vistoria_pedir") return json({ ok: true, ...(await pedirFixinVistoria(vid, por, b.novo === true)) });
       await sincronizarFixinVistorias(vid).catch((e) => console.error("devolucao: Fixin vistoria", e));
-      // pedido que saiu no formato antigo e a FixIn ainda não orçou: troca pelo formato da relação de pendências
-      { const { data: a } = await db.from("rv_vistoria_orcamentos").select("fixin").eq("vistoria_id", vid).maybeSingle(); const f = (a?.fixin ?? null) as Fixin | null;
-        if (f?.id && f.formato !== FORMATO_PEDIDO && f.status === "pendente") await pedirFixinVistoria(vid, por).catch((e) => console.error("devolucao: refazer pedido FixIn", e)); }
       const { data: o } = await db.from("rv_vistoria_orcamentos").select("fixin, itens, criado_em").eq("vistoria_id", vid).maybeSingle();
       const { data: sv } = await db.from("app_vistorias").select("snapshot").eq("id", vid).maybeSingle();
       const n = (((sv?.snapshot ?? {}) as { itens?: Record<string, unknown>[] }).itens ?? []).filter((i) => textoReparo(i)).length;
       return json({ ok: true, fixin: (o?.fixin as Fixin | undefined) ?? null, itens: o?.itens ?? n, reparos: n });
+    }
+    // Aprovar (Tiago, 01/12/2026): a equipe aprova o orçamento da vistoria. Vale sempre o Orçamento 1, o mais barato
+    // (o Orçamento 2 é 30% acima, por regra da FixIn). O pré-orçamento vira orçamento FixIn definitivo; o pagamento
+    // e a cobrança ficam todos com a FixIn.
+    if (b.acao === "fixin_vistoria_aprovar") {
+      const por = await exigirGestor(req);
+      const vid = String(b.vistoria_id ?? "");
+      if (!/^[0-9a-f-]{36}$/i.test(vid)) throw new Falha(400, "Vistoria inválida.");
+      const { data: a } = await db.from("rv_vistoria_orcamentos").select("fixin, itens").eq("vistoria_id", vid).maybeSingle();
+      const f = (a?.fixin ?? null) as Fixin | null;
+      if (!f?.id) throw new Falha(409, "Esta vistoria ainda não tem orçamento pedido à FixIn.");
+      if (FIXIN_APROVADO.includes(String(f.status))) return json({ ok: true, fixin: f, itens: a?.itens ?? 0, ja: true });
+      if (f.expirado) throw new Falha(409, "Este orçamento passou dos 15 dias e foi excluído da FixIn. Peça um novo.");
+      let j: { orcamento?: Fixin };
+      try { j = await chamarFixin({ acao: "aprovar", id: f.id }); }
+      catch (e) { throw new Falha(409, String((e as Error).message || e).replace(/^Fixin:\s*/, "FixIn: ")); }
+      const fixin: Fixin = { ...f, ...(j.orcamento ?? {}), aprovado_por: por, aprovado_no_painel_em: new Date().toISOString(), consultado_em: new Date().toISOString() };
+      await db.from("rv_vistoria_orcamentos").update({ fixin, atualizado_em: new Date().toISOString() }).eq("vistoria_id", vid);
+      const { data: evs } = await db.from("portal_rescisao_eventos").select("id, rescisao_id, dados").eq("dados->>vistoria_id", vid).eq("dados->fixin->>id", String(f.id));
+      for (const e of evs ?? []) {
+        await db.from("portal_rescisao_eventos").update({ dados: { ...(e.dados as Record<string, unknown>), fixin } }).eq("id", e.id);
+        await db.from("portal_rescisao_eventos").insert({ rescisao_id: e.rescisao_id, tipo: "orcamento", autor_tipo: "renova", autor_nome: por, interno: true,
+          texto: `Orçamento FixIn nº ${fixin.numero ?? ""} aprovado${fixin.total != null ? " · R$ " + Number(fixin.total).toLocaleString("pt-BR", { minimumFractionDigits: 2 }) : ""}. Pagamento e execução seguem direto com a FixIn.` });
+      }
+      await db.rpc("portal_notificar", { p_para: "equipe", p_titulo: `Orçamento FixIn nº ${fixin.numero ?? ""} aprovado`, p_texto: `${fixin.total != null ? "R$ " + Number(fixin.total).toLocaleString("pt-BR", { minimumFractionDigits: 2 }) + " · " : ""}aprovado por ${por}`, p_tab: "vistorias", p_ref: vid });
+      return json({ ok: true, fixin, itens: a?.itens ?? 0 });
     }
     if (b.acao === "fixin_pedir") {
       await exigirGestor(req);
