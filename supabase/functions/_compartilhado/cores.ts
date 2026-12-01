@@ -122,9 +122,11 @@ export function blocoNotaTintas(nota: string): string {
     `portas internas, portões e metais externos, muro, calhas e rufos), essa é a cor oficial: o "texto" final precisa trazê-la na pintura do item principal. ` +
     `Troque a cor de pintura que estiver diferente e registre cada troca em "alteracoes" com tipo "fato" e motivo "cor do locador". ` +
     `Só acrescente a cor quando o texto já fala de pintura sem dizer a cor; se o texto NÃO fala de pintura, NÃO crie pintura: deixe como está e avise. ` +
-    `ESCREVA COMO ESTÁ NA NOTA: o nome da cor com as mesmas maiúsculas e, junto, a tinta com marca e linha quando a nota traz para este item ` +
-    `(ex.: "pintura nova na cor Ouro Branco, tinta Linha Premium (Suvinil Toque Fosco Completo / Coral Decora Matte / Sherwin-Williams Design Acrílico Fosco / ` +
-    `Eucatex Protege Acrílico Premium Fosco)"; "pintura em esmalte sintético Eucatex Eucalux Seca Rápido Esmalte Premium na cor Branco fosco"). ` +
+    `ESCREVA OS NOMES COMO ESTÃO NA NOTA: o nome da cor com as mesmas maiúsculas e, junto, a tinta com marca e linha quando a nota traz para este item. ` +
+    `Mas em FRASE CORRIDA, fluida (Tiago, 30/11/2026): NUNCA copie barras ("/"), parênteses, sublinhados ou dois-pontos da nota. Quando a nota lista ` +
+    `várias marcas equivalentes separadas por barra, escreva com vírgulas e "ou" antes da última, e feche a lista com ponto e vírgula antes do componente seguinte ` +
+    `(ex.: "pintura nova na cor Ouro Branco, em tinta da linha premium Suvinil Toque Fosco Completo, Coral Decora Matte, Sherwin-Williams Design Acrílico Fosco ou ` +
+    `Eucatex Protege Acrílico Premium Fosco; três interruptores…"; "pintura em esmalte sintético Eucatex Eucalux Seca Rápido Esmalte Premium na cor Branco fosco"). ` +
     `Não troque esses nomes pelos termos da lista oficial de cores, não abrevie e não invente marca que a nota não traz. ` +
     `Componentes (rodapé, batente de outro material, puxador, vidro, plafon) mantêm a cor própria. Se a nota não fala deste item ou deste ambiente, não mude a cor e não invente; ` +
     `na dúvida sobre qual linha da nota vale, não troque e ponha em "avisos" ("Cor do locador: conferir na nota de tintas"). ` + REGRA_REVESTIMENTO;
