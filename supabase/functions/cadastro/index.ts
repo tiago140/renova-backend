@@ -118,6 +118,10 @@ Deno.serve(async (req) => {
           if (id && !atual) { out.erros.push(`Imobiliária com código ${id} não existe (apague o código para cadastrar como nova).`); continue; }
           if (!id) { id = slug(nome); const { data: ja } = await admin.from("portal_imobiliarias").select("id").eq("id", id).maybeSingle(); if (ja) id += "-" + Date.now().toString(36).slice(-3); }
           const cnpj = dig(r.cnpj); if (cnpj && cnpj.length !== 14 && cnpj.length !== 11) { out.erros.push(`${nome}: CNPJ/CPF inválido (${r.cnpj}).`); continue; }
+          if (!atual) { // planilha: a mesma regra do cadastro manual (nome parecido só com CNPJ diferente)
+            const { data: conf } = await admin.rpc("rv_imob_conferir_nova", { p_nome: nome, p_cnpj: cnpj && cnpj.length === 14 ? cnpj : "" });
+            if (conf && conf.ok === false) { out.erros.push(`${nome}: ${conf.message}`); continue; }
+          }
           const email_fin = t(r.email_fin, 120)?.toLowerCase() || null; if (email_fin && !EMAIL.test(email_fin)) { out.erros.push(`${nome}: e-mail do financeiro inválido.`); continue; }
           const extra = { ...(atual?.extra || {}), contato: t(r.contato) ?? atual?.extra?.contato ?? null, telefone: t(r.telefone, 40) ?? atual?.extra?.telefone ?? null, razao_social: t(r.razao_social) ?? atual?.extra?.razao_social ?? null };
           const end = { cep: dig(r.cep) || null, endereco: t(r.endereco), numero: t(r.numero, 20), complemento: t(r.complemento, 80), bairro: t(r.bairro, 80) };
@@ -423,7 +427,12 @@ Deno.serve(async (req) => {
     if (b.acao === "salvar_imob") {
       const nome = String(b.nome || "").trim(); if (!nome) return json({ message: "Informe o nome da imobiliária." }, 400);
       let id = String(b.id || "").trim();
+      const cnpj = String(b.cnpj ?? "").replace(/\D/g, "");
       if (!id) {
+        // Nome parecido com uma imobiliária que já existe só entra com CNPJ diferente (Tiago, 30/11/2026): evita cadastro em dobro.
+        const { data: conf, error: eConf } = await admin.rpc("rv_imob_conferir_nova", { p_nome: nome, p_cnpj: cnpj });
+        if (eConf) throw eConf;
+        if (conf && conf.ok === false) return json({ message: conf.message, parecidas: conf.parecidas ?? null }, 409);
         id = nome.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "imob";
         const { data: ja } = await admin.from("portal_imobiliarias").select("id").eq("id", id).maybeSingle(); if (ja) id += "-" + Date.now().toString(36).slice(-3);
       }
@@ -431,6 +440,12 @@ Deno.serve(async (req) => {
       const extra = { ...(atual?.extra || {}), contato: b.contato || atual?.extra?.contato || null, telefone: b.telefone ?? atual?.extra?.telefone ?? null };
       const row: any = { id, nome, regiao: b.regiao || null, cidade: b.cidade || null, extra, atualizado: new Date().toISOString() };
       if (b.sistema_url !== undefined) { const su = String(b.sistema_url || "").trim(); if (su && !/^https:\/\/(www\.)?renovavistoria\.com\.br\//i.test(su)) return json({ message: "O link do sistema precisa começar com https://www.renovavistoria.com.br/" }, 400); row.sistema_url = su || null; }
+      if (cnpj) {
+        if (cnpj.length !== 14) return json({ message: "CNPJ incompleto: confira os 14 números." }, 400);
+        const { data: dono } = await admin.from("portal_imobiliarias").select("id, nome").eq("cnpj", cnpj).neq("id", id).limit(1).maybeSingle();
+        if (dono) return json({ message: `Este CNPJ já é da imobiliária ${dono.nome}.` }, 409);
+        row.cnpj = cnpj;
+      }
       if (!atual) Object.assign(row, { aliases: [nome], moveis: 50, precos: { ENTRADA: { faixas: [{ ate: 100, valor: 110 }], ajusteAcima: 0, rotulo: "" }, SAIDA: { faixas: [{ ate: 150, valor: 120 }], ajusteAcima: 0, rotulo: "" }, REVISTORIA: { valor: 80 }, FRUSTRADA: { valor: 45 } } });
       if (!atual && b.precos && typeof b.precos === "object") row.precos = b.precos; // preços da proposta aceita no CRM
       if (!atual && b.moveis != null && !isNaN(+b.moveis)) row.moveis = +b.moveis;
