@@ -164,7 +164,7 @@ async function exigirLiberada(vistoriaId: string, master = false): Promise<Json>
   if (r.error && /chaves/.test(r.error.message)) r = await ler(CAMPOS);
   const rev = r.data as unknown as Json | null, error = r.error;
   if (error) throw new ErroHttp(500, error.message);
-  // ADM master: imprime qualquer vistoria, em qualquer situação (sem trava).
+  // Equipe Renova (qualquer gestor, não só o master): imprime qualquer vistoria, em qualquer situação (Tiago, 01/12/2026).
   if (master) return rev ?? { situacao: "em_revisao", codigo_rv: null, revisor_email: null, liberada_em: null, imob_id: null, data_laudo: null, medidores_posicao: null, chaves: null };
   if (!rev || !LIBERADAS.includes(rev.situacao)) {
     throw new ErroHttp(403, "O laudo só fica disponível depois que a vistoria for liberada.");
@@ -413,7 +413,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   const [linha, rev, correcoes, fotos, ajuste, garantia] = await Promise.all([
     sel(admin.from("app_vistorias")
       .select("id,tipo,agenda_id,entrada_id,snapshot,snapshot_hash,vistoriador_email").eq("id", vid).maybeSingle()),
-    exigirLiberada(vid, acesso.master === true),
+    exigirLiberada(vid, acesso.papel === "gestor"),
     sel(admin.from("rv_correcoes").select("*").eq("vistoria_id", vid).in("situacao", CORRECOES_VIGENTES).order("em")),
     fotosConfirmadas(vid),
     admin.from("rv_ajustes").select("valor").eq("chave", "painel_url").maybeSingle(),
@@ -525,7 +525,7 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
   }
   rev.revisor_nome = nomes[String(rev.revisor_email ?? "").toLowerCase()] ?? null;
   return {
-    vistoria_id: vid, usuario: { email: acesso.email, papel: acesso.papel }, master: acesso.master === true,
+    vistoria_id: vid, usuario: { email: acesso.email, papel: acesso.papel }, master: acesso.master === true || acesso.papel === "gestor", // equipe toda sem trava de liberação (Tiago 01/12/2026)
     linha, revisao: rev, correcoes, fotos, codigo_rv: codigo, imobiliaria, nomes, entrada, agendamento, partes,
     contestacao: linha.tipo === "saida" ? await contestacaoEnviada(vid) : [],
     ...(linha.tipo === "saida" ? await ligacaoRescisao(vid, linha.agenda_id) : {}),
@@ -577,7 +577,7 @@ function versaoValida(v: unknown): number {
 }
 
 async function uploadUrl(acesso: Acesso, corpo: Json): Promise<Json> {
-  await exigirLiberada(acesso.vistoria_id, acesso.master === true);
+  await exigirLiberada(acesso.vistoria_id, acesso.papel === "gestor");
   const sugerida = corpo.versao != null ? versaoValida(corpo.versao) : null;
   // A versão é reservada no banco (dois pedidos ao mesmo tempo recebem versões diferentes).
   const { data: v, error: er } = await admin.rpc("rv_reservar_versao_laudo_pdf", {
@@ -592,7 +592,7 @@ async function uploadUrl(acesso: Acesso, corpo: Json): Promise<Json> {
 }
 
 async function registrar(acesso: Acesso, corpo: Json): Promise<Json> {
-  await exigirLiberada(acesso.vistoria_id, acesso.master === true);
+  await exigirLiberada(acesso.vistoria_id, acesso.papel === "gestor");
   const versao = versaoValida(corpo.versao);
   const caminho = `${acesso.vistoria_id}/v${versao}.pdf`;
   if (corpo.caminho !== caminho) throw new ErroHttp(400, "Caminho do PDF inválido.");
@@ -617,7 +617,7 @@ async function registrar(acesso: Acesso, corpo: Json): Promise<Json> {
 }
 
 async function baixar(acesso: Acesso, corpo: Json): Promise<Json> {
-  await exigirLiberada(acesso.vistoria_id, acesso.master === true);
+  await exigirLiberada(acesso.vistoria_id, acesso.papel === "gestor");
   // com `versao`: o arquivo dessa versão (ex.: enviado mas não registrado); sem: o último registrado
   const ult = corpo.versao != null
     ? { caminho: `${acesso.vistoria_id}/v${versaoValida(corpo.versao)}.pdf`, versao: Number(corpo.versao) }
@@ -665,7 +665,7 @@ function ordemDosItens(snapshot: Json): Map<string, { numero: string; pos: numbe
 
 async function contestacaoDados(acesso: Acesso): Promise<Json> {
   exigirGestor(acesso);
-  await exigirLiberada(acesso.vistoria_id, acesso.master === true);
+  await exigirLiberada(acesso.vistoria_id, acesso.papel === "gestor");
   const vid = acesso.vistoria_id;
   const [cs, vist, cor] = await Promise.all([
     sel(admin.from("rv_contestacoes").select("id,papel,nome,enviada_em,situacao,cpf_mascarado").eq("vistoria_id", vid)
