@@ -96,10 +96,10 @@ Deno.serve(async (req) => {
   const l = r.laudo;
 
   const { data: lido, error: e3 } = await admin.from("app_laudos_lidos").insert({
-    criado_por: email, nome_arquivo: i.nome ?? "entrada.pdf", tipo: l.tipo, endereco: l.endereco,
+    criado_por: u!.user!.id, nome_arquivo: i.nome ?? "entrada.pdf", tipo: l.tipo, endereco: l.endereco,
     codigo_imovel: l.codigoImovel, data_laudo: l.data, dados: l, confianca: l.confianca,
   }).select("id").single();
-  if (e3 || !lido) return json(500, { erro: "Leu, mas não conseguiu guardar a leitura." });
+  if (e3 || !lido) { console.error("entrada-agenda: não guardou a leitura", e3?.message); return json(500, { erro: "Leu, mas não conseguiu guardar a leitura." }); }
   if (agendaId) await admin.from("portal_agenda").update({ entrada_laudo_lido: lido.id, entrada_pdf_path: i.path }).eq("id", agendaId);
   // A mesma leitura serve o checklist de devolução do inquilino (link da rescisão) — só a da entrada.
   if (!rev) {
