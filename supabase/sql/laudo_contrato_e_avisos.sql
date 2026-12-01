@@ -109,3 +109,8 @@ end $$;
 drop trigger if exists rv_correcao_concluida_aviso on public.rv_revisoes;
 create trigger rv_correcao_concluida_aviso after update of correcao_ok_em on public.rv_revisoes
   for each row execute function public.rv_tg_correcao_concluida();
+
+-- 01/12/2026 (Tiago): a SUGESTÃO DE REPAROS voltou ao automático (estava fora desde 30/11). No banco:
+-- rv_personalizacao_padrao() -> 'mostrar_sugestao_reparos' true; rv_personalizacao() -> coalesce(..., true);
+-- coluna rv_personalizacao.mostrar_sugestao_reparos com default true; a única linha existente passou a true.
+-- A imobiliária continua podendo tirar a seção na Personalização do laudo, e a equipe em Opções na hora de imprimir.
