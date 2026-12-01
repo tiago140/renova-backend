@@ -114,3 +114,8 @@ create trigger rv_correcao_concluida_aviso after update of correcao_ok_em on pub
 -- rv_personalizacao_padrao() -> 'mostrar_sugestao_reparos' true; rv_personalizacao() -> coalesce(..., true);
 -- coluna rv_personalizacao.mostrar_sugestao_reparos com default true; a única linha existente passou a true.
 -- A imobiliária continua podendo tirar a seção na Personalização do laudo, e a equipe em Opções na hora de imprimir.
+
+-- 01/12/2026, mais tarde (Tiago): a SUGESTÃO DE REPAROS é OPCIONAL. O padrão voltou a false no banco (função padrão,
+-- coalesce de rv_personalizacao, default da coluna e a linha existente). Quem está logado marca "Sugestão de reparos"
+-- em Opções na hora de imprimir, ou a imobiliária deixa ligada na Personalização. A avaliação do vistoriador pela
+-- equipe, na liberação, também virou opcional (só grava se a pessoa marcar).
