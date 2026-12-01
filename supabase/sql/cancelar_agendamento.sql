@@ -127,3 +127,8 @@ create or replace function public.rv_cancelar_bloqueio(p_agenda text) returns te
       then 'O vistoriador já começou esta vistoria no app. Agora só ele ou a equipe Renova podem cancelar: fale com a Renova.'
     else null end
 $function$;
+
+-- 01/12/2026 (Tiago): nomes de locador e locatário na lista de vistorias e no Excel.
+-- public.rv_partes_nomes(partes jsonb, papel text): no máximo 2 nomes; com empresa (tipo pj), a empresa e 1 nome.
+-- public.rv_agendas_partes_resumo(p_agendas text[]): {agenda_id: {locador: [], locatario: []}}; equipe vê todos,
+-- imobiliária só os agendamentos dela. Só nomes, sem CPF nem contato.
