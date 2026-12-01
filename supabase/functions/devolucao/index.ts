@@ -58,7 +58,7 @@ async function entrarInquilino(b: Record<string, unknown>) {
 }
 
 type Resc = { id: string; numero: number; imob_id: string; imovel: string; cidade: string | null; data_limite: string | null; inq_nome: string | null; status: string; entrada_laudo_lido: string | null; agenda_id: string | null };
-type Fixin = { id?: string; numero?: string | number; status?: string; status_txt?: string; total?: number | null; pdf_url?: string | null; prazo_dias?: number | null; erro?: string; pedido_em?: string; consultado_em?: string };
+type Fixin = { id?: string; numero?: string | number; status?: string; status_txt?: string; total?: number | null; pdf_url?: string | null; prazo_dias?: number | null; erro?: string; pedido_em?: string; consultado_em?: string; itens?: { ambiente: string; servico: string; descricao: string | null; valor: number }[] };
 
 async function chamarFixin(corpo: unknown) {
   const { data: seg } = await db.from("portal_segredos").select("valor").eq("chave", "fixin_token").maybeSingle();
@@ -159,10 +159,21 @@ async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fi
   };
   const TITULOS = ["A CARGO DO LOCATÁRIO", "A CARGO DO LOCADOR (estrutura)", "ALTERAÇÃO (locador verifica se autorizou)", "DESGASTE NATURAL OU JÁ CONSTAVA NA ENTRADA (sem cobrança do locatário)"];
   const grupos: string[][] = [[], [], [], []];
-  for (const i of (snap.itens ?? []).filter((x) => String(x.reparo ?? "").trim()))
-    grupos[grupoDe(i)].push(`${amb.get(String(i.ambiente_id)) || "Imóvel"} › ${String(i.nome ?? "")}: ${String(i.reparo).trim()}`);
+  // os mesmos reparos, já separados, para a FixIn só colocar o preço (01/12/2026). A etiqueta na frente diz de quem é a conta.
+  const ETIQ = ["Locatário", "Locador", "Alteração", "Desgaste"];
+  const porGrupo: { ambiente: string; servico: string; descricao: string }[][] = [[], [], [], []];
+  for (const i of (snap.itens ?? []).filter((x) => String(x.reparo ?? "").trim())) {
+    const g = grupoDe(i), a = amb.get(String(i.ambiente_id)) || "Imóvel";
+    grupos[g].push(`${a} › ${String(i.nome ?? "")}: ${String(i.reparo).trim()}`);
+    porGrupo[g].push({ ambiente: a, servico: String(i.nome ?? "Reparo"), descricao: `[${ETIQ[g]}] ${String(i.reparo).trim()}` });
+  }
   for (const a of snap.ambientes ?? [])
-    if (a.faxina === true || String(a.faxina ?? "").toLowerCase() === "true") grupos[0].push(`${String(a.nome ?? "Imóvel")} › Faxina: ${String(a.faxina_texto ?? "").trim() || "Fazer faxina"}`);
+    if (a.faxina === true || String(a.faxina ?? "").toLowerCase() === "true") {
+      const t = String(a.faxina_texto ?? "").trim() || "Fazer faxina";
+      grupos[0].push(`${String(a.nome ?? "Imóvel")} › Faxina: ${t}`);
+      porGrupo[0].push({ ambiente: String(a.nome ?? "Imóvel"), servico: "Faxina", descricao: `[${ETIQ[0]}] ${t}` });
+    }
+  const itensFixin = porGrupo.flat();
   const reparos = grupos.flat();
   if (!reparos.length) throw new Falha(409, "Esta vistoria não tem reparos apontados para orçar.");
   let nLinha = 0;
@@ -178,14 +189,81 @@ async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fi
       id: `vist-${v.id}`, tipo: "rescisao", imovel: String(v.endereco ?? ""),
       descricao: `Vistoria de ${String(v.tipo ?? "saída")} ${rev?.codigo_rv ?? ""} · orçamento dos reparos apontados no laudo`.replace(/\s+/g, " "),
       relato: [...relatoGrupos, ...(laudo ? [`Laudo com as fotos: ${laudo}`] : [])].join("\n").slice(0, 6000),
-      imobiliaria: im?.nome || rev?.imob_id || "", laudo: null, fotos: [] } });
+      imobiliaria: im?.nome || rev?.imob_id || "", laudo: null, fotos: [], itens: itensFixin } });
     fixin = { ...j.orcamento, pedido_em: new Date().toISOString() };
   } catch (e) {
     fixin = { erro: String((e as Error).message || e).slice(0, 200), pedido_em: new Date().toISOString() };
   }
   const { error } = await db.from("rv_vistoria_orcamentos").upsert({ vistoria_id: vistoriaId, fixin, itens: reparos.length, pedido_por: por, atualizado_em: new Date().toISOString() });
   if (error) throw new Falha(500, "Não foi possível guardar o pedido: " + error.message);
+  if (fixin.id) await ligarNaRescisao(vistoriaId, fixin, por, reparos.length).catch((e) => console.error("devolucao: FixIn na rescisão", e));
   return { fixin, itens: reparos.length };
+}
+
+/** A saída é de uma rescisão: o orçamento da vistoria aparece nela (evento interno, só equipe e imobiliária veem). */
+async function ligarNaRescisao(vistoriaId: string, fixin: Fixin, por: string, itens: number) {
+  const { data: v } = await db.from("app_vistorias").select("agenda_id").eq("id", vistoriaId).maybeSingle();
+  if (!v?.agenda_id) return;
+  const { data: rs } = await db.from("portal_rescisoes").select("id").eq("agenda_id", v.agenda_id);
+  for (const r of rs ?? []) {
+    const { data: ja } = await db.from("portal_rescisao_eventos").select("id").eq("rescisao_id", r.id).eq("dados->>vistoria_id", vistoriaId).limit(1);
+    if (ja?.length) continue;
+    await db.from("portal_rescisao_eventos").insert({ rescisao_id: r.id, tipo: "orcamento", autor_tipo: "renova", autor_nome: por === AUTO ? "Renova (automático)" : por, interno: true,
+      texto: `Orçamento dos ${itens} reparo(s) do laudo de saída pedido à FixIn${por === AUTO ? " automaticamente, na liberação do laudo" : ""}.`, dados: { fixin, vistoria_id: vistoriaId } });
+  }
+}
+
+const AUTO = "automático";
+/** Pedido automático (Tiago, 01/12/2026): laudo de saída liberado dentro de uma rescisão → o orçamento vai sozinho
+ *  para a FixIn, uma vez. Sem reparo, não pede. Falha: avisa a equipe e tenta de novo depois de 6 horas. */
+async function pedirFixinAutomatico() {
+  const desde = new Date(Date.now() - 30 * 864e5).toISOString();
+  const { data: rs } = await db.from("portal_rescisoes").select("id, numero, agenda_id, imovel").not("agenda_id", "is", null).gte("laudo_liberado_em", desde).limit(50);
+  let pedidos = 0;
+  for (const r of rs ?? []) {
+    const { data: vs } = await db.from("app_vistorias").select("id, tipo").eq("agenda_id", r.agenda_id).limit(3);
+    for (const v of (vs ?? []).filter((x) => /sa[ií]da/i.test(String(x.tipo ?? "")))) {
+      const { data: o } = await db.from("rv_vistoria_orcamentos").select("fixin").eq("vistoria_id", v.id).maybeSingle();
+      const f = (o?.fixin ?? null) as (Fixin & { sem_reparos?: boolean }) | null;
+      if (f?.id || f?.sem_reparos) continue;
+      if (f?.erro && f.pedido_em && Date.now() - new Date(f.pedido_em).getTime() < 6 * 36e5) continue;
+      try {
+        const p = await pedirFixinVistoria(v.id, AUTO);
+        if (p.fixin.id) { pedidos++; await db.rpc("portal_notificar", { p_para: "equipe", p_titulo: `Orçamento pedido à FixIn · rescisão nº ${r.numero}`, p_texto: `${p.itens} reparo(s) do laudo de saída · ${String(r.imovel ?? "").slice(0, 80)} · FixIn nº ${p.fixin.numero ?? ""}`, p_tab: "rescisoes", p_ref: r.id }); }
+        else if (!f?.erro) await db.rpc("portal_notificar", { p_para: "equipe", p_titulo: `FixIn não recebeu o pedido · rescisão nº ${r.numero}`, p_texto: `${String(p.fixin.erro ?? "sem resposta").slice(0, 140)}. O sistema tenta de novo em 6 horas.`, p_tab: "rescisoes", p_ref: r.id });
+      } catch (e) {
+        if (e instanceof Falha && e.st === 409) await db.from("rv_vistoria_orcamentos").upsert({ vistoria_id: v.id, fixin: { sem_reparos: true, pedido_em: new Date().toISOString() }, itens: 0, pedido_por: AUTO, atualizado_em: new Date().toISOString() });
+        else console.error("devolucao: pedido automático FixIn", v.id, e);
+      }
+    }
+  }
+  return pedidos;
+}
+
+/** Orçamentos FixIn guardados na linha do tempo das rescisões (pedidos pela equipe, pela imobiliária, pelas partes ou
+ *  automáticos): o andamento volta sozinho e, quando o valor chega, a equipe e a imobiliária são avisadas. */
+async function sincronizarFixinRescisoes() {
+  const { data: evs } = await db.from("portal_rescisao_eventos").select("id, rescisao_id, dados").eq("tipo", "orcamento").not("dados->fixin->>id", "is", null)
+    .not("dados->fixin->>status", "in", '("finalizado","rejeitado","cancelado","recusado")').order("criado_em", { ascending: false }).limit(100);
+  if (!evs?.length) return 0;
+  const j = await chamarFixin({ acao: "status", ids: evs.map((e) => ((e.dados as { fixin: Fixin }).fixin).id) });
+  const porId = new Map(((j.orcamentos ?? []) as Fixin[]).map((o) => [String(o.id), o]));
+  let n = 0;
+  for (const e of evs) {
+    const d = e.dados as { fixin: Fixin; vistoria_id?: string }, o = porId.get(String(d.fixin.id)); if (!o) continue;
+    const mudou = o.status !== d.fixin.status || (o.total ?? null) !== (d.fixin.total ?? null);
+    await db.from("portal_rescisao_eventos").update({ dados: { ...d, fixin: { ...d.fixin, ...o, consultado_em: new Date().toISOString() } } }).eq("id", e.id);
+    if (!mudou) continue;
+    n++;
+    const { data: r } = await db.from("portal_rescisoes").select("id, numero, imob_id, imovel").eq("id", e.rescisao_id).maybeSingle();
+    if (!r) continue;
+    const pronto = FIXIN_PRONTO.includes(String(o.status)) && o.total != null;
+    const tit = pronto && o.status === "enviado" ? `Orçamento FixIn pronto · rescisão nº ${r.numero}` : `FixIn nº ${o.numero ?? ""}: ${o.status_txt ?? o.status} · rescisão nº ${r.numero}`;
+    const txt = `${o.total != null ? "R$ " + Number(o.total).toLocaleString("pt-BR", { minimumFractionDigits: 2 }) + " · " : ""}${String(r.imovel ?? "").slice(0, 80)}`;
+    await db.rpc("portal_notificar", { p_para: "equipe", p_titulo: tit, p_texto: txt, p_tab: "rescisoes", p_ref: r.id });
+    if (pronto) await db.rpc("portal_notificar", { p_para: "imob:" + r.imob_id, p_titulo: tit, p_texto: txt, p_tab: "rescisoes", p_ref: r.id });
+  }
+  return n;
 }
 
 /** Traz da FixIn a situação dos orçamentos de vistoria ainda abertos (ou de uma vistoria só). */
@@ -232,8 +310,10 @@ Deno.serve(async (req) => {
     if (b.acao === "fixin_sincronizar") {
       const { data: okCron } = b.cron ? await db.rpc("rv_cron_confere", { p_nome: "devolucao_cron", p_valor: String(b.cron) }) : { data: false };
       if (okCron !== true) await exigirGestor(req);
+      const auto = await pedirFixinAutomatico().catch((e) => { console.error("devolucao: pedido automático FixIn", e); return 0; });
       const vist = await sincronizarFixinVistorias().catch((e) => { console.error("devolucao: Fixin vistorias", e); return 0; });
-      return json({ ok: true, ...(await sincronizarFixin()), vistorias: vist });
+      const resc = await sincronizarFixinRescisoes().catch((e) => { console.error("devolucao: Fixin rescisões", e); return 0; });
+      return json({ ok: true, ...(await sincronizarFixin()), vistorias: vist, pedidos_automaticos: auto, rescisoes: resc });
     }
     if (b.acao === "fixin_vistoria" || b.acao === "fixin_vistoria_pedir") {
       const por = await exigirGestor(req);
