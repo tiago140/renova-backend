@@ -115,3 +115,15 @@ begin
 end $$;
 revoke all on function public.rv_canceladas_periodo(date, date, text) from public, anon;
 grant execute on function public.rv_canceladas_periodo(date, date, text) to authenticated;
+
+-- 01/12/2026 (Tiago): todos (qualquer usuário da imobiliária e a Renova) cancelam enquanto a vistoria não está no app;
+-- o aceite do vistoriador não trava mais. Com a vistoria no app, só o vistoriador (pelo app) ou a equipe Renova.
+create or replace function public.rv_cancelar_bloqueio(p_agenda text) returns text language sql stable security definer set search_path to '' as $function$
+  select case
+    when exists (select 1 from public.rv_visitas_frustradas f where f.agenda_id::text = p_agenda)
+      then 'Esta vistoria já foi registrada como frustrada.'
+    when coalesce(public.app_eh_gestor(), false) then null
+    when exists (select 1 from public.app_vistorias v where v.agenda_id::text = p_agenda)
+      then 'O vistoriador já começou esta vistoria no app. Agora só ele ou a equipe Renova podem cancelar: fale com a Renova.'
+    else null end
+$function$;
