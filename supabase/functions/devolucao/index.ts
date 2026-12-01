@@ -58,7 +58,7 @@ async function entrarInquilino(b: Record<string, unknown>) {
 }
 
 type Resc = { id: string; numero: number; imob_id: string; imovel: string; cidade: string | null; data_limite: string | null; inq_nome: string | null; status: string; entrada_laudo_lido: string | null; agenda_id: string | null };
-type Fixin = { id?: string; numero?: string | number; status?: string; status_txt?: string; total?: number | null; pdf_url?: string | null; prazo_dias?: number | null; erro?: string; pedido_em?: string; consultado_em?: string; itens?: { ambiente: string; servico: string; descricao: string | null; valor: number }[] };
+type Fixin = { id?: string; numero?: string | number; status?: string; status_txt?: string; total?: number | null; pdf_url?: string | null; prazo_dias?: number | null; erro?: string; pedido_em?: string; consultado_em?: string; formato?: string; itens?: { ambiente: string; servico: string; descricao: string | null; valor: number }[] };
 
 /** O que vai para o orçamento: a mesma regra do laudo de saída. Entra o item com reparo escrito e também o item
  *  alterado, novo ou reprovado (o vistoriador costuma escrever o reparo dentro da descrição: "..., fazer reparo"). */
@@ -151,7 +151,10 @@ async function expurgar() {
 // Vão só o endereço, o código, os reparos apontados e o link do laudo: sem nome nem CPF de ninguém.
 async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fixin: Fixin; itens: number }> {
   const { data: ja } = await db.from("rv_vistoria_orcamentos").select("fixin, itens").eq("vistoria_id", vistoriaId).maybeSingle();
-  if ((ja?.fixin as Fixin | undefined)?.id) return { fixin: ja!.fixin as Fixin, itens: Number(ja!.itens ?? 0) };
+  const antes = (ja?.fixin ?? null) as Fixin | null;
+  // já pedido: devolve o que existe. Só refaz o conteúdo do pedido que saiu no formato antigo e a FixIn ainda não orçou.
+  const refazer = !!antes?.id && antes.formato !== FORMATO_PEDIDO && antes.status === "pendente";
+  if (antes?.id && !refazer) return { fixin: antes, itens: Number(ja!.itens ?? 0) };
   const { data: v } = await db.from("app_vistorias").select("id, tipo, endereco, snapshot").eq("id", vistoriaId).maybeSingle();
   if (!v) throw new Falha(404, "Vistoria não encontrada.");
   const snap = (v.snapshot ?? {}) as { itens?: Record<string, unknown>[]; ambientes?: Record<string, unknown>[] };
@@ -165,27 +168,39 @@ async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fi
     const c = conferida.get(String(i.id)) ?? semAcento(i.classificacao);
     return c === "manutencao" ? 1 : c === "alteracao" ? 2 : c === "desgaste" || c === "ja_constava" ? 3 : 0;
   };
-  const TITULOS = ["A CARGO DO LOCATÁRIO", "A CARGO DO LOCADOR (estrutura)", "ALTERAÇÃO (locador verifica se autorizou)", "DESGASTE NATURAL OU JÁ CONSTAVA NA ENTRADA (sem cobrança do locatário)"];
-  const grupos: string[][] = [[], [], [], []];
-  // os mesmos reparos, já separados, para a FixIn só colocar o preço (01/12/2026). A etiqueta na frente diz de quem é a conta.
-  const ETIQ = ["Locatário", "Locador", "Alteração", "Desgaste"];
-  const porGrupo: { ambiente: string; servico: string; descricao: string }[][] = [[], [], [], []];
-  for (const i of (snap.itens ?? []).filter((x) => textoReparo(x))) {
-    const g = grupoDe(i), a = amb.get(String(i.ambiente_id)) || "Imóvel", t = textoReparo(i);
-    grupos[g].push(`${a} › ${String(i.nome ?? "")}: ${t}`);
-    porGrupo[g].push({ ambiente: a, servico: String(i.nome ?? "Reparo"), descricao: `[${ETIQ[g]}] ${t}` });
-  }
-  for (const a of snap.ambientes ?? [])
-    if (a.faxina === true || String(a.faxina ?? "").toLowerCase() === "true") {
-      const t = String(a.faxina_texto ?? "").trim() || "Fazer faxina";
-      grupos[0].push(`${String(a.nome ?? "Imóvel")} › Faxina: ${t}`);
-      porGrupo[0].push({ ambiente: String(a.nome ?? "Imóvel"), servico: "Faxina", descricao: `[${ETIQ[0]}] ${t}` });
-    }
-  const itensFixin = porGrupo.flat();
-  const reparos = grupos.flat();
+  // RELAÇÃO DE PENDÊNCIAS (Tiago, 01/12/2026): o pedido leva a mesma lista que o painel imprime para o prestador,
+  // por ambiente, com a mesma numeração (1.1, 1.2…) e o texto corrigido do laudo (correção vigente = a mais recente
+  // aplicada ou aceita). Quem não é o locatário que paga vai marcado na frente: [Locador], [Alteração], [Desgaste].
+  const ETIQ = ["", "[Locador] ", "[Alteração] ", "[Desgaste] "];
+  const { data: cor } = await db.from("rv_correcoes").select("item_id, texto_corrigido, em").eq("vistoria_id", vistoriaId).in("situacao", ["aplicada", "aceita"]).order("em");
+  const corrigido = new Map((cor ?? []).filter((c) => String(c.texto_corrigido ?? "").trim()).map((c) => [String(c.item_id), String(c.texto_corrigido).trim()]));
+  const num = (x: unknown) => Number(x ?? 0) || 0;
+  const textoDe = (i: Record<string, unknown>) => {
+    if (!textoReparo(i)) return "";
+    const d = corrigido.get(String(i.id)) ?? String(i.descricao ?? "").trim(), r = String(i.reparo ?? "").trim();
+    return d && r && semAcento(d) !== semAcento(r) && !semAcento(d).includes(semAcento(r)) ? `${d.replace(/[.\s]+$/, "")}. Reparo: ${r}` : d || r;
+  };
+  const itensFixin: { ambiente: string; servico: string; descricao: string }[] = [];
+  const linhas: string[] = [];
+  let nAmb = 0;
+  [...(snap.ambientes ?? [])].sort((a, b) => num(a.ordem) - num(b.ordem)).forEach((a, k) => {
+    const doAmb = (snap.itens ?? []).filter((i) => String(i.ambiente_id) === String(a.id) && textoDe(i)).sort((x, y) => num(x.ordem) - num(y.ordem))
+      .map((i) => ({ nome: String(i.nome ?? "Item"), texto: textoDe(i), g: grupoDe(i) }));
+    if (a.faxina === true || String(a.faxina ?? "").toLowerCase() === "true") doAmb.push({ nome: "Faxina", texto: String(a.faxina_texto ?? "").trim() || "Fazer faxina", g: 0 });
+    if (!doAmb.length) return;
+    nAmb++;
+    const titulo = `${k + 1} - ${String(a.nome ?? "Imóvel")}`;
+    linhas.push(titulo);
+    doAmb.forEach((x, j) => {
+      linhas.push(`[ ] ${k + 1}.${j + 1} - ${x.nome}: ${ETIQ[x.g]}${x.texto}`);
+      itensFixin.push({ ambiente: titulo, servico: `${k + 1}.${j + 1} - ${x.nome}`, descricao: `${ETIQ[x.g]}${x.texto}` });
+    });
+    linhas.push("");
+  });
+  const reparos = itensFixin;
   if (!reparos.length) throw new Falha(409, "Esta vistoria não tem reparos apontados para orçar.");
-  let nLinha = 0;
-  const relatoGrupos = grupos.flatMap((g, k) => g.length ? [`${TITULOS[k]}:`, ...g.map((x) => `${++nLinha}. ${x}`), ""] : []);
+  const relatoGrupos = [`RELAÇÃO DE PENDÊNCIAS · ${reparos.length} pendência${reparos.length === 1 ? "" : "s"} em ${nAmb} ambiente${nAmb === 1 ? "" : "s"}`,
+    "Lista do que precisa ser feito no imóvel, por ambiente. As fotos e os detalhes estão no laudo completo.", "", ...linhas];
   const { data: rev } = await db.from("rv_revisoes").select("codigo_rv, imob_id").eq("vistoria_id", vistoriaId).maybeSingle();
   const { data: im } = rev?.imob_id ? await db.from("portal_imobiliarias").select("nome").eq("id", rev.imob_id).maybeSingle() : { data: null };
   const { data: lk } = await db.from("rv_links").select("token").eq("vistoria_id", vistoriaId).eq("tipo", "fotos").is("cancelado_em", null).order("criado_em", { ascending: false }).limit(1);
@@ -193,18 +208,19 @@ async function pedirFixinVistoria(vistoriaId: string, por: string): Promise<{ fi
   const laudo = lk?.[0]?.token && base?.valor ? `${String(base.valor).replace(/\/+$/, "")}/l/${lk[0].token}` : "";
   let fixin: Fixin;
   try {
-    const j = await chamarFixin({ acao: "criar", solicitante: "Renova Vistorias (vistoria de saída)", ocorrencia: {
+    const j = await chamarFixin({ acao: "criar", refazer, solicitante: "Renova Vistorias (vistoria de saída)", ocorrencia: {
       id: `vist-${v.id}`, tipo: "rescisao", imovel: String(v.endereco ?? ""),
       descricao: `Vistoria de ${String(v.tipo ?? "saída")} ${rev?.codigo_rv ?? ""} · orçamento dos reparos apontados no laudo`.replace(/\s+/g, " "),
       relato: [...relatoGrupos, ...(laudo ? [`Laudo com as fotos: ${laudo}`] : [])].join("\n").slice(0, 6000),
       imobiliaria: im?.nome || rev?.imob_id || "", laudo: null, fotos: [], itens: itensFixin } });
-    fixin = { ...j.orcamento, pedido_em: new Date().toISOString() };
+    fixin = { ...(antes ?? {}), ...j.orcamento, pedido_em: antes?.pedido_em ?? new Date().toISOString(), formato: !refazer || j.refeito ? FORMATO_PEDIDO : antes?.formato };
   } catch (e) {
+    if (refazer) return { fixin: antes!, itens: Number(ja!.itens ?? 0) };
     fixin = { erro: String((e as Error).message || e).slice(0, 200), pedido_em: new Date().toISOString() };
   }
   const { error } = await db.from("rv_vistoria_orcamentos").upsert({ vistoria_id: vistoriaId, fixin, itens: reparos.length, pedido_por: por, atualizado_em: new Date().toISOString() });
   if (error) throw new Falha(500, "Não foi possível guardar o pedido: " + error.message);
-  if (fixin.id) await ligarNaRescisao(vistoriaId, fixin, por, reparos.length).catch((e) => console.error("devolucao: FixIn na rescisão", e));
+  if (fixin.id && !refazer) await ligarNaRescisao(vistoriaId, fixin, por, reparos.length).catch((e) => console.error("devolucao: FixIn na rescisão", e));
   return { fixin, itens: reparos.length };
 }
 
@@ -222,6 +238,8 @@ async function ligarNaRescisao(vistoriaId: string, fixin: Fixin, por: string, it
 }
 
 const AUTO = "automático";
+/** Formato do conteúdo do pedido da vistoria. "pendencias-1": a relação de pendências, por ambiente (01/12/2026). */
+const FORMATO_PEDIDO = "pendencias-1";
 /** Pedido automático (Tiago, 01/12/2026): laudo de saída liberado dentro de uma rescisão → o orçamento vai sozinho
  *  para a FixIn, uma vez. Sem reparo, não pede. Falha: avisa a equipe e tenta de novo depois de 6 horas. */
 async function pedirFixinAutomatico() {
@@ -329,6 +347,9 @@ Deno.serve(async (req) => {
       if (!/^[0-9a-f-]{36}$/i.test(vid)) throw new Falha(400, "Vistoria inválida.");
       if (b.acao === "fixin_vistoria_pedir") return json({ ok: true, ...(await pedirFixinVistoria(vid, por)) });
       await sincronizarFixinVistorias(vid).catch((e) => console.error("devolucao: Fixin vistoria", e));
+      // pedido que saiu no formato antigo e a FixIn ainda não orçou: troca pelo formato da relação de pendências
+      { const { data: a } = await db.from("rv_vistoria_orcamentos").select("fixin").eq("vistoria_id", vid).maybeSingle(); const f = (a?.fixin ?? null) as Fixin | null;
+        if (f?.id && f.formato !== FORMATO_PEDIDO && f.status === "pendente") await pedirFixinVistoria(vid, por).catch((e) => console.error("devolucao: refazer pedido FixIn", e)); }
       const { data: o } = await db.from("rv_vistoria_orcamentos").select("fixin, itens, criado_em").eq("vistoria_id", vid).maybeSingle();
       const { data: sv } = await db.from("app_vistorias").select("snapshot").eq("id", vid).maybeSingle();
       const n = (((sv?.snapshot ?? {}) as { itens?: Record<string, unknown>[] }).itens ?? []).filter((i) => textoReparo(i)).length;
