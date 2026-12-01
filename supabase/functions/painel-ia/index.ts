@@ -60,7 +60,7 @@ import { MOTIVOS, REPAROS_PERMITIDOS, SYSTEM, TERMOS_OFICIAIS } from "../_compar
 import { blocoPadraoImob, padraoEscritaImob, termosDoPadrao } from "../_compartilhado/padrao_imob.ts";
 // Marcas: dicionário da vistoria (aparelhos e elétricos exigem marca no texto ou no campo marca).
 import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/marcas.ts";
-import { blocoCoresLocador, blocoNotaTintas, type CoresPintura, coresDoAgendamento, itemPintavel, notaDeTintas, parteDoItem } from "../_compartilhado/cores.ts";
+import { blocoCoresLocador, blocoNotaTintas, REGRA_REVESTIMENTO, type CoresPintura, coresDoAgendamento, itemPintavel, notaDeTintas, parteDoItem } from "../_compartilhado/cores.ts";
 import { executarItem, validar } from "../_compartilhado/vistoria.ts";
 // "No mesmo padrão" e validação de estado/funcionamento: no BANCO (rv_ia_gravar, backend/supabase/sql/ia_validar_estado.sql),
 // por onde passa todo resultado — mesmas regras de _compartilhado/estado_item.ts (que tem os testes). Não repetir aqui.
@@ -1328,7 +1328,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
       `cada troca vai em "alteracoes" com tipo "fato" e motivo "cor do locador". Componentes (rodapé, batente de outro material, puxador, vidro, ` +
       `plafon) mantêm a cor própria. NÃO troque — ponha em "avisos" ("Cor do locador: ${corLocador}, mas …") — quando o item não tem pintura ` +
       `(azulejo, cerâmica, madeira natural envernizada, alumínio ou PVC sem pintura, laminado, vidro) ou quando as fotos mostram, sem dúvida possível, ` +
-      `uma cor completamente diferente (ex.: locador "branca" e a parede é azul).`);
+      `uma cor completamente diferente (ex.: locador "branca" e a parede é azul). ` + REGRA_REVESTIMENTO);
   }
   const padraoImob = blocoPadraoImob(await padraoEscritaImob({ vistoriaId }, tipo));
   if (padraoImob) linhas.push(padraoImob);
