@@ -545,3 +545,12 @@ create table if not exists public.rv_dominios_compartilhados (dominio text prima
 alter table public.rv_dominios_compartilhados enable row level security;
 revoke all on public.rv_dominios_compartilhados from anon, authenticated;
 insert into public.rv_dominios_compartilhados (dominio, motivo) values ('remax.com.br', 'rede RE/MAX: o mesmo domínio serve a todas as franquias') on conflict do nothing;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 30/11/2026 (Tiago): avisos no sino para toda a equipe Renova (portal_notificacoes, para = 'equipe', tab 'cadastros'):
+--   rv_cadastros_link (insert)   → "Novo usuário pelo link de cadastro" ou "Cadastro aguardando aprovação"
+--   portal_imob_acessos (insert) → "Novo usuário de imobiliária" (cadastro manual) ou "Cadastro pelo link aprovado"
+--   portal_imobiliarias (insert) → "Nova imobiliária cadastrada"
+-- Funções rv_tg_aviso_cadastro_link, rv_tg_aviso_imob_acesso e rv_tg_aviso_imob_nova: aplicadas no banco. Nenhuma trava
+-- o cadastro (erro vira warning). Só o sino: e-mail e WhatsApp continuam desligados.
+-- ---------------------------------------------------------------------------------------------------------------------
