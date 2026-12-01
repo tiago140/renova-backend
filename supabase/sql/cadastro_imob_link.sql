@@ -533,3 +533,15 @@ begin
     'recentes', coalesce((select jsonb_agg(x) from (select jsonb_build_object('imob', (select i.nome from public.portal_imobiliarias i where i.id = k.imob_id),
         'nome', k.nome, 'email', k.email, 'situacao', k.situacao, 'criado_em', k.criado_em) x from public.rv_cadastros_link k order by k.criado_em desc limit 40) q), '[]'::jsonb));
 end $function$;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 30/11/2026 (Tiago): (1) domínio de rede/franquia nunca serve de crachá (ex.: remax.com.br): tabela
+-- rv_dominios_compartilhados, consultada por rv_dominios_da_imob. (2) Imobiliária nova com nome parecido com uma que já
+-- existe só entra com CNPJ diferente: rv_imob_conferir_nova(p_nome, p_cnpj), chamada pela função de borda "cadastro".
+-- (As definições estão aplicadas no banco; rv_dominios_da_imob também lê portal_imobiliarias.dominios.)
+-- ---------------------------------------------------------------------------------------------------------------------
+alter table public.portal_imobiliarias add column if not exists dominios text[] not null default '{}';
+create table if not exists public.rv_dominios_compartilhados (dominio text primary key, motivo text, criado_em timestamptz not null default now());
+alter table public.rv_dominios_compartilhados enable row level security;
+revoke all on public.rv_dominios_compartilhados from anon, authenticated;
+insert into public.rv_dominios_compartilhados (dominio, motivo) values ('remax.com.br', 'rede RE/MAX: o mesmo domínio serve a todas as franquias') on conflict do nothing;
