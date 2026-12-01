@@ -24,8 +24,8 @@ const CORS = {
 
 const SETORES: Record<string, { email: string; nome: string; segredo: string }> = {
   suporte: { email: "suporte@renovavistoria.com.br", nome: "Renova Vistorias", segredo: "TITAN_SENHA_SUPORTE" },
-  financeiro: { email: "financeiro@renovavistoria.com.br", nome: "Renova Vistorias · Financeiro", segredo: "TITAN_SENHA_FINANCEIRO" },
-  comercial: { email: "comercial@renovavistoria.com.br", nome: "Renova Vistorias · Comercial", segredo: "TITAN_SENHA_COMERCIAL" },
+  financeiro: { email: "financeiro@renovavistoria.com.br", nome: "Renova Vistorias - Financeiro", segredo: "TITAN_SENHA_FINANCEIRO" },
+  comercial: { email: "comercial@renovavistoria.com.br", nome: "Renova Vistorias - Comercial", segredo: "TITAN_SENHA_COMERCIAL" },
 };
 
 class ErroHttp extends Error {
@@ -41,6 +41,26 @@ async function sha256hex(t: string) {
   return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Título padrão dos e-mails (Tiago, 01/12/2026): "Renova Vistorias | Assunto | Código", sempre nesse formato.
+ *  O título chegava "todo zoado" porque a biblioteca de envio codifica acento de um jeito que vários programas de
+ *  e-mail não entendem (deixa espaço e quebra de linha dentro do trecho codificado). Aqui o título já sai codificado
+ *  no padrão dos e-mails (RFC 2047, base64, em pedaços curtos), só com caracteres simples: a biblioteca não mexe mais. */
+export function assuntoPadrao(assunto: string): string {
+  let t = String(assunto ?? "").replace(/[\r\n\t]+/g, " ").replace(/\s*[·•|]\s*/g, " | ").replace(/\s+/g, " ").trim();
+  t = t.replace(/^renova vistorias\s*[|:\-–]?\s*/i, "");
+  if (!t) return "Renova Vistorias";
+  if (/^[\x20-\x7E]*$/.test(t)) return `Renova Vistorias | ${t}`;
+  const enc = new TextEncoder(), pedacos: string[] = [];
+  let atual = "";
+  for (const ch of Array.from(t)) {
+    if (enc.encode(atual + ch).length > 39) { pedacos.push(atual); atual = ""; }
+    atual += ch;
+  }
+  if (atual) pedacos.push(atual);
+  const b64 = (x: string) => btoa(String.fromCharCode(...enc.encode(x)));
+  return "Renova Vistorias | " + pedacos.map((x) => `=?UTF-8?B?${b64(x)}?=`).join(" ");
+}
+
 /** Manda um e-mail de texto pela caixa do setor. Devolve só o resultado, nunca a senha. */
 export interface Anexo { filename: string; content: Uint8Array; contentType: string }
 export async function enviarTitan(setor: string, para: string, assunto: string, texto: string, html?: string, anexos?: Anexo[]) {
@@ -52,7 +72,7 @@ export async function enviarTitan(setor: string, para: string, assunto: string, 
     connection: { hostname: "smtp.titan.email", port: 465, tls: true, auth: { username: s.email, password: senha } },
   });
   try {
-    await cliente.send({ from: `${s.nome} <${s.email}>`, to: para, subject: assunto, content: texto, ...(html ? { html } : {}),
+    await cliente.send({ from: `${s.nome} <${s.email}>`, to: para, subject: assuntoPadrao(assunto), content: texto, ...(html ? { html } : {}),
       ...(anexos?.length ? { attachments: anexos.map((a) => ({ ...a, encoding: "binary" as const })) } : {}) });
   } finally {
     try { await cliente.close(); } catch { /* conexão já caiu */ }
@@ -222,7 +242,7 @@ export function montarEmail(e: DadosEmail): { assunto: string; html: string; tex
   switch (e.tipo) {
     case "contest_recebida_loc":
       return {
-        assunto: "Recebemos sua contestação",
+        assunto: `Contestação recebida${e.codigo ? " | " + e.codigo : ""}`,
         texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação foi recebida e está em análise pela Renova Vistorias. Assim que terminarmos, você recebe um novo e-mail.${acompTxt}`,
         html: casca("Sua contestação foi recebida e está em análise.",
           bloco(`${selo("CONTESTAÇÃO RECEBIDA", MAR)}${titulo(`Obrigado por entrar em contato${nome ? `, ${esc(nome)}` : ""}!`)}Sua contestação foi <b>recebida</b> e já está <b>em análise</b> pela equipe da Renova Vistorias. Conferimos cada item com as fotos e os registros da vistoria e, assim que terminarmos, você recebe um novo e-mail.`)
@@ -230,7 +250,7 @@ export function montarEmail(e: DadosEmail): { assunto: string; html: string; tex
       };
     case "contest_recebida_prop":
       return {
-        assunto: "Recebemos sua contestação · atendimento exclusivo",
+        assunto: `Contestação recebida${e.codigo ? " | " + e.codigo : ""}`,
         texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação já está com um especialista da Renova. Fale direto com a Renova: suporte@renovavistoria.com.br.${acompTxt}`,
         html: casca("Atendimento exclusivo da Renova para o proprietário.",
           bloco(`${selo("ATENDIMENTO EXCLUSIVO", LAR)}${titulo(`${nome ? `${esc(nome)}, recebemos` : "Recebemos"} sua contestação`)}Como proprietário, você tem um <b>canal direto</b> com a nossa equipe. Sua contestação já está com um especialista da Renova, que acompanha pessoalmente cada item e retorna assim que concluir a análise.`)
@@ -240,7 +260,7 @@ export function montarEmail(e: DadosEmail): { assunto: string; html: string; tex
       };
     case "contest_avaliada_loc":
       return {
-        assunto: "Sua contestação foi avaliada",
+        assunto: `Contestação analisada${e.codigo ? " | " + e.codigo : ""}`,
         texto: `Olá${nome ? `, ${nome}` : ""}. Sua contestação foi avaliada com sucesso. Entre em contato com a administradora do seu contrato${e.imob_nome ? ` (${e.imob_nome})` : ""} para mais informações.${acompTxt}`,
         html: casca("Sua contestação foi avaliada.",
           bloco(`${selo("CONTESTAÇÃO AVALIADA", "#2e9e5b")}${titulo("Sua contestação foi avaliada com sucesso")}Olá${nome ? `, ${esc(nome)}` : ""}. Concluímos a análise da sua contestação. Para saber o resultado e os próximos passos, <b>entre em contato com a administradora do seu contrato</b>.`)
@@ -248,7 +268,7 @@ export function montarEmail(e: DadosEmail): { assunto: string; html: string; tex
       };
     case "contest_avaliada_prop":
       return {
-        assunto: "Sua contestação foi analisada · atendimento exclusivo",
+        assunto: `Contestação analisada${e.codigo ? " | " + e.codigo : ""}`,
         texto: `Olá${nome ? `, ${nome}` : ""}. Concluímos a análise da sua contestação. Fale direto com a Renova: suporte@renovavistoria.com.br.${acompTxt}`,
         html: casca("A Renova concluiu a análise da sua contestação.",
           bloco(`${selo("ATENDIMENTO EXCLUSIVO", LAR)}${titulo("Concluímos a análise da sua contestação")}Olá${nome ? `, ${esc(nome)}` : ""}. Nosso especialista concluiu a análise de cada item. Para o resultado e os próximos passos, fale com a administradora do contrato ou direto com a Renova, pelo seu canal exclusivo.`)
@@ -259,7 +279,7 @@ export function montarEmail(e: DadosEmail): { assunto: string; html: string; tex
       const quem = e.papel === "locador" ? "pelo proprietário" : "pela locatária ou locatário";
       const resumo = [itens, e.mantidos ? `${e.mantidos} mantido${e.mantidos === 1 ? "" : "s"}` : "", e.corrigidos ? `${e.corrigidos} corrigido${e.corrigidos === 1 ? "" : "s"} no laudo` : ""].filter(Boolean).join(" · ");
       return {
-        assunto: `Contestação analisada · ${e.codigo ?? "vistoria"}`,
+        assunto: `Contestação analisada${e.codigo ? " | " + e.codigo : ""}`,
         texto: `A Renova concluiu a análise da contestação enviada ${quem}${e.nome ? ` (${e.nome})` : ""}. Veja a análise no portal: ${PORTAL}/#painelv=/contestacoes`,
         html: casca("A Renova concluiu a análise de uma contestação do seu contrato.",
           bloco(`${selo("CÓPIA PARA A ADMINISTRADORA", MAR)}${titulo("Contestação analisada pela Renova")}A Renova concluiu a análise da contestação enviada ${quem}${e.nome ? ` <b>${esc(e.nome)}</b>` : ""}. ${e.papel === "locador" ? "" : "O locatário foi orientado a falar com a administradora para saber o resultado."}`)
@@ -269,7 +289,7 @@ export function montarEmail(e: DadosEmail): { assunto: string; html: string; tex
     }
     case "contest_laudo":
       return {
-        assunto: `Laudo de contestação · ${e.codigo ?? "vistoria"}`,
+        assunto: `Laudo de contestação${e.codigo ? " | " + e.codigo : ""}`,
         texto: `Olá. Segue em anexo o laudo de contestação da vistoria ${vist}${e.endereco ? ` (${e.endereco})` : ""}, com os itens contestados e a análise da Renova Vistorias.\n\nDúvidas? Responda este e-mail.`,
         html: casca("Segue em anexo o laudo de contestação.",
           bloco(`${selo("LAUDO DE CONTESTAÇÃO", MAR)}${titulo("Laudo de contestação em anexo")}Olá. Segue <b>em anexo (PDF)</b> o laudo de contestação desta vistoria, com cada item contestado e a análise da Renova Vistorias.`)

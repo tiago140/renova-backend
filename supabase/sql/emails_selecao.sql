@@ -70,3 +70,13 @@ update public.portal_emails e
  where e.status in ('pendente', 'erro')
    and not exists (select 1 from public.rv_email_categorias c
                     where c.chave = public.rv_email_categoria(e.origem, e.assunto, e.tab) and (c.ligado or c.fixo));
+
+-- 01/12/2026 (Tiago): (1) quem é Financeiro (papel financeiro, ou ADM com a caixa Financeiro) não recebe e-mail
+-- operacional (contestação, liberação, vistoria), só o financeiro; (2) imobiliária que não quer e-mail nenhum.
+--   rv_email_sem_envio (imob_id, motivo, por, em): lista de quem não recebe nada. Entrou: imobiliaria-schiavinato.
+--   rv_imob_emails_base(imob, grupo): a lista por grupo, com a regra nova do operacional (sem cair nos ADMs de reserva).
+--   rv_imob_emails(imob, grupo): a mesma, devolvendo vazio para quem está em rv_email_sem_envio.
+--   rv_email_bloqueado(email, origem) + gatilho rv_email_zz_sem_envio em portal_emails e rv_emails: trava final,
+--     o e-mail fica registrado como 'desligado' (portal_emails) ou 'erro' com 3 tentativas (rv_emails) e não sai.
+--   rv_contestacao_emails_enfileirar: a imobiliária recebe por rv_imob_emails(imob, 'operacional').
+-- Título: função assuntoPadrao em email-envio ("Renova Vistorias | Assunto | Código", codificado em RFC 2047).
