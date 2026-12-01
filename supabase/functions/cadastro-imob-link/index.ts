@@ -1,7 +1,8 @@
-// Renova · função "cadastro-imob-link" (PÚBLICA, sem JWT): o link de cadastro dos usuários de UMA imobiliária
+// Renova · função "cadastro-imob-link" (PÚBLICA, sem JWT): o link de cadastro dos usuários das imobiliárias — o link
+// ÚNICO (a pessoa informa a imobiliária e o domínio do e-mail decide) ou o link de UMA imobiliária
 // (portal.renovavistoria.com.br/bem-vindo?c=<token>). Tiago, 30/11/2026. Banco: backend/supabase/sql/cadastro_imob_link.sql.
 //   {acao:"ver", token}                        → o link vale? de qual imobiliária? quantas vagas?
-//   {acao:"criar", token, nome, email, senha}  → cria o login (ADM sem financeiro) ou responde "Cadastro já realizado"
+//   {acao:"criar", token, nome, email, senha, imobiliaria?}  → cria o login (ADM sem financeiro) ou responde "Cadastro já realizado"
 // Tudo é registrado em rv_convites_log (abertura, tentativa, cadastro), com IP e navegador, para medir vazamento do link.
 // Limites por IP (rv_publico_bater): ver 60/h, criar 10/h. A senha vai direto para o banco, que guarda só o hash.
 // Publicar SEM verificação de JWT (lista SEM_JWT do workflow nova-servidor).
@@ -36,7 +37,7 @@ Deno.serve(async (req) => {
     if (b.acao === "criar") {
       if (!(await bater(`cadimob:criar:${ip}`, 10))) { await registrar("bloqueio_ip", "muitos cadastros"); return json({ ok: false, message: "Muitas tentativas seguidas. Espere alguns minutos e tente de novo." }, 429); }
       const { data, error } = await admin.rpc("rv_cadastro_link_registrar", {
-        p_token: token, p_nome: tx(b.nome, 120), p_email: tx(b.email, 200), p_senha: String(b.senha ?? "").slice(0, 100), p_ip: ip, p_ua: ua,
+        p_token: token, p_nome: tx(b.nome, 120), p_email: tx(b.email, 200), p_senha: String(b.senha ?? "").slice(0, 100), p_ip: ip, p_ua: ua, p_imob_nome: tx(b.imobiliaria, 120),
       });
       if (error) throw error;
       return json(data, data?.ok ? 200 : 400);
