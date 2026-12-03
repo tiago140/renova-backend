@@ -3,7 +3,9 @@
 // anexo (Guia de uso, Onboarding e Financeiro da imobiliária). Sai pela caixa do suporte no Titan, como os demais
 // e-mails da Renova (email-envio). Os PDFs ficam publicados no portal (/materiais/) e são baixados na hora do envio;
 // se algum não baixar, o e-mail sai assim mesmo, com o link dele no corpo.
-import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
+// Envio direto por SMTP (sem denomailer): a biblioteca escrevia o anexo em ~45 mil linhas, uma por vez, e o Guia
+// (3 MB) estourava o limite de CPU da função ("CPU Time exceeded"). Aqui a mensagem é montada inteira e vai em
+// poucos blocos; o base64 sai do btoa nativo. Os PDFs também foram reduzidos (Guia de 3,1 MB para 1,8 MB).
 
 export const PORTAL = "https://portal.renovavistoria.com.br/";
 
@@ -38,7 +40,7 @@ async function baixar(url: string): Promise<Uint8Array | null> {
   } catch { return null; } finally { clearTimeout(t); }
 }
 
-export interface BoasVindas { para: string; nome: string; imob: string; link: string | null }
+export interface BoasVindas { para: string; nome: string; imob: string; link: string | null; teste?: boolean }
 
 /** Monta e manda o e-mail. Devolve quantos anexos foram. Erro de envio sobe para quem chamou. */
 export async function enviarBoasVindas(o: BoasVindas): Promise<{ anexos: number; faltaram: string[] }> {
@@ -46,7 +48,7 @@ export async function enviarBoasVindas(o: BoasVindas): Promise<{ anexos: number;
   if (!senha) throw new Error("Falta a senha da caixa do suporte (segredo TITAN_SENHA_SUPORTE).");
   const de = "suporte@renovavistoria.com.br";
   const arquivos = await Promise.all(TREINAMENTOS.map(async (t) => ({ ...t, url: PORTAL + t.arquivo, bytes: await baixar(PORTAL + t.arquivo) })));
-  const anexos = arquivos.filter((a) => a.bytes).map((a) => ({ filename: a.nome, content: a.bytes!, contentType: "application/pdf", encoding: "binary" as const }));
+  const anexos = arquivos.filter((a) => a.bytes).map((a) => ({ nome: a.nome, bytes: a.bytes! }));
   const faltaram = arquivos.filter((a) => !a.bytes).map((a) => a.titulo);
   const primeiro = (o.nome || "").trim().split(/\s+/)[0] || "tudo bem";
 
@@ -91,12 +93,74 @@ ${o.link
 <p style="font-size:13px;color:#5E6B7E;line-height:1.5;margin:0">Dúvidas, pedidos e contestações: responda este e-mail ou fale com o suporte (suporte@renovavistoria.com.br).</p>
 </div></div></body></html>`;
 
-  const cliente = new SMTPClient({ connection: { hostname: "smtp.titan.email", port: 465, tls: true, auth: { username: de, password: senha } } });
-  try {
-    await cliente.send({ from: `Renova Vistorias <${de}>`, to: o.para, subject: assunto(`Cadastro aprovado | ${o.imob}`), content: texto, html,
-      ...(anexos.length ? { attachments: anexos } : {}) });
-  } finally {
-    try { await cliente.close(); } catch { /* conexão já caiu */ }
-  }
+  const de_ = `Renova Vistorias <${de}>`;
+  await smtpEnviar(de, senha, o.para, montarMensagem(de_, o.para, assunto(`${o.teste ? "TESTE | " : ""}Cadastro aprovado | ${o.imob}`), texto, html, anexos));
   return { anexos: anexos.length, faltaram };
+}
+
+// ---- SMTP direto (Titan, 465 com TLS) ----
+function b64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 0x8000)));
+  return btoa(bin);
+}
+const linhas = (t: string) => t.replace(/.{1,76}/g, "$&\r\n");
+const b64txt = (t: string) => linhas(b64(new TextEncoder().encode(t)));
+
+function montarMensagem(de: string, para: string, assuntoCod: string, texto: string, html: string, anexos: { nome: string; bytes: Uint8Array }[]): string {
+  const id = crypto.randomUUID().replace(/-/g, "");
+  const mix = "mix_" + id, alt = "alt_" + id;
+  const p: string[] = [
+    `From: ${de}`, `To: ${para}`, `Subject: ${assuntoCod}`, `Date: ${new Date().toUTCString()}`,
+    `Message-ID: <${id}@renovavistoria.com.br>`, "MIME-Version: 1.0",
+    `Content-Type: multipart/mixed; boundary="${mix}"`, "",
+    `--${mix}`, `Content-Type: multipart/alternative; boundary="${alt}"`, "",
+    `--${alt}`, "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", b64txt(texto),
+    `--${alt}`, "Content-Type: text/html; charset=UTF-8", "Content-Transfer-Encoding: base64", "", b64txt(html),
+    `--${alt}--`, "",
+  ];
+  for (const a of anexos) {
+    const nome = a.nome.replace(/[^\w .-]+/g, "-");
+    p.push(`--${mix}`, `Content-Type: application/pdf; name="${nome}"`, `Content-Disposition: attachment; filename="${nome}"`,
+      "Content-Transfer-Encoding: base64", "", linhas(b64(a.bytes)));
+  }
+  p.push(`--${mix}--`, "");
+  return p.join("\r\n");
+}
+
+async function smtpEnviar(usuario: string, senha: string, para: string, mensagem: string) {
+  const conn = await Deno.connectTls({ hostname: "smtp.titan.email", port: 465 });
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  let buf = "";
+  const ler = async (): Promise<string> => { // resposta completa: a última linha tem "NNN " (espaço após o código)
+    for (;;) {
+      const ls = buf.split("\r\n");
+      for (let i = 0; i < ls.length - 1; i++) {
+        if (/^\d{3} /.test(ls[i]) || /^\d{3}$/.test(ls[i])) { const r = ls.slice(0, i + 1).join("\n"); buf = ls.slice(i + 1).join("\r\n"); return r; }
+      }
+      const b = new Uint8Array(8192); const n = await conn.read(b);
+      if (n === null) throw new Error("O servidor de e-mail fechou a conexão.");
+      buf += dec.decode(b.subarray(0, n));
+    }
+  };
+  const escrever = async (t: string) => { const d = enc.encode(t); let o = 0; while (o < d.length) o += await conn.write(d.subarray(o, o + 65536)); };
+  const passo = async (cmd: string | null, ok: string[]) => {
+    if (cmd !== null) await escrever(cmd + "\r\n");
+    const r = await ler();
+    if (!ok.some((c) => r.startsWith(c) || r.split("\n").pop()!.startsWith(c))) throw new Error(`SMTP: ${r.split("\n").pop()!.slice(0, 160)}`);
+  };
+  try {
+    await passo(null, ["220"]);
+    await passo("EHLO renovavistoria.com.br", ["250"]);
+    await passo("AUTH PLAIN " + btoa(String.fromCharCode(...enc.encode(`\0${usuario}\0${senha}`))), ["235"]);
+    await passo(`MAIL FROM:<${usuario}>`, ["250"]);
+    await passo(`RCPT TO:<${para}>`, ["250", "251"]);
+    await passo("DATA", ["354"]);
+    // corpo todo em base64: nenhuma linha começa com "." (sem dot-stuffing)
+    await escrever(mensagem + "\r\n.\r\n");
+    await passo(null, ["250"]);
+    try { await escrever("QUIT\r\n"); } catch { /* tanto faz */ }
+  } finally {
+    try { conn.close(); } catch { /* já fechada */ }
+  }
 }

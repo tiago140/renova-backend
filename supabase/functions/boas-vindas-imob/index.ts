@@ -15,6 +15,21 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ message: "use POST" }, 405);
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
+  // Teste (Tiago, 03/12/2026): só servidor→servidor (x-ia-segredo, o mesmo do email-envio) e só para caixas da Renova.
+  // Manda o e-mail como o cliente recebe, com "TESTE" no assunto e sem gerar link de senha (o botão leva ao portal).
+  const segredo = req.headers.get("x-ia-segredo");
+  if (segredo) {
+    const h = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(segredo)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+    const { data: ok } = await admin.rpc("rv_segredo_servico_confere", { p_nome: "ia", p_hash_sha256: h });
+    if (ok !== true) return json({ message: "Segredo inválido." }, 403);
+    let t: any = {}; try { t = await req.json(); } catch { /* vazio */ }
+    const para = String(t.para || "").trim().toLowerCase();
+    if (!t.teste || !/^[^\s@]+@renovavistoria\.com\.br$/.test(para)) return json({ message: "Teste só para e-mails @renovavistoria.com.br." }, 400);
+    try {
+      const r = await enviarBoasVindas({ para, nome: String(t.nome || "Tiago"), imob: "IMOBILIÁRIA TESTE", link: PORTAL, teste: true });
+      return json({ ok: true, teste: true, para, anexos: r.anexos, faltaram: r.faltaram });
+    } catch (e) { return json({ message: String((e as any)?.message || e) }, 500); }
+  }
   const tok = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   const { data: u } = await admin.auth.getUser(tok);
   const quem = (u?.user?.email || "").toLowerCase();
