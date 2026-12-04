@@ -1,1 +1,2 @@
 -- 04/12/2026: rv_cancelar_agendamento sem motivo obrigatório (migração rv_cancelar_sem_motivo_obrigatorio).
+-- 04/12/2026: rv_cancelar_bloqueio: todos cancelam até a liberação (migração rv_cancelar_bloqueio_liberado_para_todos).
