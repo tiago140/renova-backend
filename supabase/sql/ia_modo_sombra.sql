@@ -2,3 +2,4 @@
 -- rv_ia_sombra_registrar, rv_ia_sombra_resumo) e rv_ia_tentar_liberar avaliando sempre. Orçamento IA mensal R$360.
 -- Aplicado pela migração rv_ia_regua_alto_e_modo_sombra (ver Supabase). feita_em = snapshot.vistoria.fim/inicio.
 -- P2 (migração rv_ia_p2_travas_painel): rv_ajustes.ia_regua_alto.pessoa_regra = sem_texto, ambiente_vazio, item_faltando, sem_foto, nao_verificado, medidor, chaves (qualquer gravidade, origem regra) mandam para pessoa.
+-- 03/12 (Tiago): medidor não segura a liberação (o app já exige foto e justificativa). pessoa_regra sem 'medidor'; ignorar_bloqueios = ['medidores'].
