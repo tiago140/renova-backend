@@ -1,0 +1,1 @@
+-- 04/12/2026: rv_app_limpeza2 conta dias de calendário (São Paulo). Migração rv_app_limpeza2_dia_calendario.
