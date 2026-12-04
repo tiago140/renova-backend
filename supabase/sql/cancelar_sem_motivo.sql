@@ -1,0 +1,1 @@
+-- 04/12/2026: rv_cancelar_agendamento sem motivo obrigatório (migração rv_cancelar_sem_motivo_obrigatorio).
