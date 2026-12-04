@@ -884,7 +884,7 @@ interface Veredito {
 
 interface Funil {
   modo: ModoIa;
-  texto: "ia" | "cache" | "vazio";
+  texto: "ia" | "cache" | "vazio" | "app";
   nivel2: number;
   nivel3: number;
   cache: number;
@@ -1268,6 +1268,23 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
       reaproveitar = ignoradas.length === 0 && copilotoOlhouFotos(cop);
     }
   }
+  // Texto já revisado no APP (Tiago, 04/12/2026): a correção e a conferência foto × texto passaram a ser do app (ao sair
+  // do item e na revisão antes de enviar). Se o texto que chegou é exatamente o que a Nova do app conferiu com as fotos,
+  // o servidor NÃO corrige de novo (sem o nível 1): só procura o que é estranho (fotos, item crítico, regras).
+  let textoDoApp = false;
+  let avisosDoApp: string[] = [];
+  if (!comparar) {
+    let o: Json = item.copiloto;
+    if (typeof o === "string") { try { o = JSON.parse(o); } catch { o = null; } }
+    const re = o && typeof o === "object" ? (o as Json).revisao_entrada : null;
+    if (re && texto(re.texto).trim() && texto(re.texto).trim() === textoAtual.trim() && lista(re.fotos_ia).length) {
+      textoDoApp = true;
+      reaproveitar = true;
+      avisosDoApp = lista(re.avisos).map((x) => texto(x)).filter(Boolean);
+    }
+  } else if (reaproveitar) {
+    textoDoApp = true;   // saída: o copiloto do app comparou este mesmo texto com as fotos e nada ficou ignorado
+  }
   const modeloTexto = modeloPara(pol, "painel_texto");
 
   // Texto e fotos da ENTRADA (saída/revistoria): o texto vai no nível 1; as fotos, só no nível 3.
@@ -1346,7 +1363,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   // crítico, que segue o funil inteiro das fotos (nível 2, 3 e revisão humana). Menos custo, mesma cobertura.
   const vistasNoTexto = new Set(critico ? [] : imagensTexto.map((im) => im.id));
   const nivel2Se = (f: FotoItem) => vistasNoTexto.has(idFoto(f)) ? Promise.resolve(null) : nivel2(a, f, nomeItem, "");
-  const textoP = textoAtual || textoEntrada
+  const textoP = !textoDoApp && (textoAtual || textoEntrada)
     ? nivelTexto(a, linhas.join("\n"), "painel_texto", imagensTexto.length ? SYSTEM_TEXTO_FOTOS : SYSTEM_TEXTO, ESQUEMA_TEXTO,
                  imagensTexto.length && pol.modo_efetivo === "completo" ? "medium" : "low", TIMEOUT_TEXTO_MS, imagensTexto,
                  // Textos 100% no Haiku (Tiago, 28/11/2026): item crítico também — o Sonnet do nível crítico fica só nas fotos.
@@ -1354,7 +1371,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     : Promise.resolve(null);
   const fotosP = fotosJa ? emParalelo(fotosItem, PARALELO_FOTOS, nivel2Se) : null;
   const rt = await textoP;
-  funil.texto = rt ? rt.fonte : "vazio";
+  funil.texto = rt ? rt.fonte : textoDoApp ? "app" : "vazio";
   const r: Json = rt?.json ?? { texto: "", alteracoes: [], avisos: [], achados: [], conferir_na_foto: [] };
   const conferir = textosDeLista(r.conferir_na_foto);
 
@@ -1362,7 +1379,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   // padrão, e esses eram ~12% dos apontamentos que ninguém resolvia (21/11/2026).
   const doTexto = achadosDeTexto(r.achados, comparar);
   const achados: Achado[] = [...achadosCopiloto, ...doTexto.filter((x) => x.gravidade !== "baixa")];
-  const avisos = [...textosDeLista(r.avisos), ...doTexto.filter((x) => x.gravidade === "baixa").map((x) => x.descricao)];
+  const avisos = [...textosDeLista(r.avisos), ...avisosDoApp, ...doTexto.filter((x) => x.gravidade === "baixa").map((x) => x.descricao)];
   // o que a IA já escreveu no texto a partir das fotos não vira achado "a foto mostra e o texto não cita"
   const textoNovo = typeof r.texto === "string" ? r.texto.trim() : "";
 
