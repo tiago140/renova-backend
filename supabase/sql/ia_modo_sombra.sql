@@ -1,3 +1,4 @@
 -- 03/12/2026: régua nova do "alto" (rv_ajustes.ia_regua_alto), modo sombra (rv_ia_sombra, rv_ia_avaliar_liberacao,
 -- rv_ia_sombra_registrar, rv_ia_sombra_resumo) e rv_ia_tentar_liberar avaliando sempre. Orçamento IA mensal R$360.
 -- Aplicado pela migração rv_ia_regua_alto_e_modo_sombra (ver Supabase). feita_em = snapshot.vistoria.fim/inicio.
+-- P2 (migração rv_ia_p2_travas_painel): rv_ajustes.ia_regua_alto.pessoa_regra = sem_texto, ambiente_vazio, item_faltando, sem_foto, nao_verificado, medidor, chaves (qualquer gravidade, origem regra) mandam para pessoa.
