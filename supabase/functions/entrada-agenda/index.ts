@@ -107,7 +107,23 @@ async function lerEGuardar(i: { path: string; nome: string | null; imovel: strin
   const bytes = new Uint8Array(await arq.arrayBuffer());
   if (bytes.byteLength > 30 * 1024 * 1024) return json(413, { erro: "PDF maior que 30 MB." });
 
-  const entrada = validarEntradaLaudo({ pdfBase64: b64(bytes), nomeArquivo: i.nome ?? "entrada.pdf" });
+  // PDF acima de ~11 MB (o limite da leitura é ~15 MB em base64): a Nova lê só o TEXTO do laudo, sem as fotos
+  // (Tiago, 05/12/2026: laudos de entrada com fotos embutidas passavam do limite e ficavam sem leitura).
+  let corpoLeitura: Record<string, unknown> = { pdfBase64: b64(bytes), nomeArquivo: i.nome ?? "entrada.pdf" };
+  if (bytes.byteLength > 11 * 1024 * 1024) {
+    try {
+      const { extractText, getDocumentProxy } = await import("npm:unpdf@0.12.1");
+      const doc = await getDocumentProxy(bytes);
+      const { text } = await extractText(doc, { mergePages: true });
+      const t = String(Array.isArray(text) ? text.join("\n") : text ?? "").replace(/[ \t]+/g, " ").trim();
+      if (t.length < 200) return json(422, { erro: `O PDF da ${nomeTipo} é grande demais e não tem texto para ler (parece ser só imagem).` });
+      corpoLeitura = { texto: t.slice(0, 180_000), nomeArquivo: i.nome ?? "entrada.pdf" };
+    } catch (e) {
+      console.error("entrada-agenda: texto do PDF grande", e instanceof Error ? e.message : e);
+      return json(413, { erro: `O PDF da ${nomeTipo} passa do limite de leitura e não deu para tirar o texto dele.` });
+    }
+  }
+  const entrada = validarEntradaLaudo(corpoLeitura);
   if (ehFalha(entrada)) return json(entrada.status, { erro: entrada.mensagem });
   const ia = await chaveIa();
   if (!ia) return json(500, { erro: "Servidor sem a chave da IA." });
