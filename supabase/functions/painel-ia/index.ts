@@ -1769,11 +1769,17 @@ const PALAVRA_PROIBIDA = /(^|[^\p{L}])(velh[oa]s?|usad[oa]s?|danificad[oa]s?|des
 async function achadosDaGarantia(admin: SupabaseClient, v: Vistoria, vigentes: Map<string, string>): Promise<Achado[]> {
   const tipo = semAcento(texto(v.tipo));
   if (tipo !== "entrada" && tipo !== "constatacao") return [];
-  const { data: av } = await admin.from("app_vistorias").select("agenda_id").eq("id", v.id).maybeSingle();
-  const ag = texto(av?.agenda_id);
-  if (!ag) return [];
-  const { data: g } = await admin.from("portal_agenda").select("garantia").eq("id", ag).maybeSingle();
-  const nome = GARANTIAS_NOVO[texto(g?.garantia).trim().toLowerCase()];
+  // A garantia escolhida na vistoria (app) vale; sem ela, a do agendamento.
+  let cod = texto(v.snapshot?.vistoria?.garantia).trim().toLowerCase();
+  if (!cod) {
+    const { data: av } = await admin.from("app_vistorias").select("agenda_id").eq("id", v.id).maybeSingle();
+    const ag = texto(av?.agenda_id);
+    if (ag) {
+      const { data: g } = await admin.from("portal_agenda").select("garantia").eq("id", ag).maybeSingle();
+      cod = texto(g?.garantia).trim().toLowerCase();
+    }
+  }
+  const nome = GARANTIAS_NOVO[cod];
   if (!nome) return [];
   const s = v.snapshot;
   const ambientes = lista(s.ambientes);

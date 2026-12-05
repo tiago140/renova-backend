@@ -135,8 +135,10 @@ Deno.serve(async (req) => {
 
   // Garantia que pede tudo novo (Tiago, 05/12/2026): Seguro fiança, Título, Credaluga, Loft, CredPago, Garantidora.
   // Na entrada, nenhum item sai com velho, usado ou danificado; dano de verdade, a Nova não troca: só avisa.
-  if (pedido.agendaId && !/^(saida|revistoria)$/i.test(String(pedido.tipoVistoria ?? ""))) {
-    const g = await garantiaDaAgenda(pedido.agendaId);
+  // A garantia vem do app (escolhida na vistoria) ou, sem ela, do agendamento.
+  const garantiaApp = String((corpo as Record<string, unknown>)?.garantia ?? "").trim().toLowerCase().slice(0, 20);
+  if ((garantiaApp || pedido.agendaId) && !/^(saida|revistoria)$/i.test(String(pedido.tipoVistoria ?? ""))) {
+    const g = garantiaApp ? (GARANTIAS_NOVO[garantiaApp] ?? null) : await garantiaDaAgenda(pedido.agendaId!);
     if (g) pedido.coresLocador = [pedido.coresLocador, blocoGarantia(g)].filter(Boolean).join("\n");
   }
 
