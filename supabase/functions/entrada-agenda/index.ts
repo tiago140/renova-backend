@@ -42,7 +42,8 @@ Deno.serve(async (req) => {
   if (bruto.cron) {
     const { data: ok } = await admin.rpc("rv_cron_confere", { p_nome: "devolucao_cron", p_valor: String(bruto.cron) });
     if (ok !== true) return json(403, { erro: "Sem permissão." });
-    const { data: pend } = await admin.rpc("rv_entrada_leitura_pendente");
+    const { data: pend, error: ep } = await admin.rpc("rv_entrada_leitura_pendente");
+    if (ep) { console.error("entrada-agenda: pendente", ep.message); return json(500, { erro: ep.message }); }
     const pd = (Array.isArray(pend) ? pend[0] : pend) as { agenda_id: string; path: string; imovel: string | null; tipo: string | null; dono: string } | null;
     if (!pd?.agenda_id) return json(200, { ok: true, nada: true });
     const revC = String(pd.tipo ?? "").toUpperCase().startsWith("REV");
