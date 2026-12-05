@@ -133,6 +133,48 @@ Deno.serve(async (req) => {
   // Cores/tintas definidas pelo locador no agendamento (30/11/2026): a correção feita no app já encaixa a cor certa.
   if (pedido.agendaId) pedido.coresLocador = blocoCoresLocador(await coresLocadorDaAgenda(pedido.agendaId), pedido.item, pedido.tipoVistoria);
 
+  // Garantia que pede tudo novo (Tiago, 05/12/2026): Seguro fiança, Título, Credaluga, Loft, CredPago, Garantidora.
+  // Na entrada, nenhum item sai com velho, usado ou danificado; dano de verdade, a Nova não troca: só avisa.
+  if (pedido.agendaId && !/^(saida|revistoria)$/i.test(String(pedido.tipoVistoria ?? ""))) {
+    const g = await garantiaDaAgenda(pedido.agendaId);
+    if (g) pedido.coresLocador = [pedido.coresLocador, blocoGarantia(g)].filter(Boolean).join("\n");
+  }
+
   const r = await executarItem(chave, pedido);
   return ehFalha(r) ? erro(r.status, r.mensagem) : responder(200, r.corpo);
 });
+
+const GARANTIAS_NOVO: Record<string, string> = {
+  fianca: "Seguro fiança", titulo: "Título de capitalização", credaluga: "Credaluga", loft: "Loft", credpago: "CredPago", garantidora: "Garantidora",
+};
+const garantiasGuardadas = new Map<string, { em: number; g: string | null }>();
+
+/** Garantia do agendamento (portal_agenda.garantia), só se for uma das que pedem tudo novo. Guarda 5 min. */
+async function garantiaDaAgenda(agendaId: string): Promise<string | null> {
+  const url = Deno.env.get("SUPABASE_URL"), chave = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const ag = agendaId.trim().slice(0, 80);
+  if (!url || !chave || !ag) return null;
+  const c = garantiasGuardadas.get(ag);
+  if (c && Date.now() - c.em < 5 * 60_000) return c.g;
+  let g: string | null = null;
+  try {
+    const r = await fetch(`${url}/rest/v1/portal_agenda?id=eq.${encodeURIComponent(ag)}&select=garantia&limit=1`, {
+      headers: { apikey: chave, Authorization: `Bearer ${chave}` },
+    });
+    if (r.ok) {
+      const cod = String((await r.json())?.[0]?.garantia ?? "").trim().toLowerCase();
+      g = GARANTIAS_NOVO[cod] ?? null;
+    }
+  } catch (e) {
+    console.error("descrever-item: garantia", e instanceof Error ? e.message : e);
+  }
+  garantiasGuardadas.set(ag, { em: Date.now(), g });
+  return g;
+}
+
+function blocoGarantia(nome: string): string {
+  return `GARANTIA DA LOCAÇÃO: ${nome}. Nesta vistoria de entrada NENHUM item pode ser descrito como velho, velha, usado, usada, ` +
+    `danificado, danificada ou desgastado (nem pintura usada/velha). Use "em bom estado", "novo" ou "pintura nova" conforme a foto. ` +
+    `Se a foto mostrar um dano real (quebrado, trincado, mancha forte), NÃO troque o estado por conta própria: descreva o defeito ` +
+    `sem essas palavras e avise em "avisos" ("Garantia ${nome}: a foto mostra dano; confira antes de seguir.").`;
+}

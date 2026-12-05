@@ -1759,6 +1759,38 @@ async function fotosCriticasGerais(a: Ambiente, v: Vistoria, fotos: Map<string, 
   return achados;
 }
 
+/** Garantia que pede tudo novo (Tiago, 05/12/2026): na ENTRADA com Seguro fiança, Título, Credaluga, Loft, CredPago ou
+ *  Garantidora, nenhum item pode sair com velho, usado ou danificado. Cada texto assim vira apontamento alto (a liberação
+ *  automática não passa) para o revisor confirmar se é dano real ou trocar a palavra. */
+const GARANTIAS_NOVO: Record<string, string> = {
+  fianca: "Seguro fiança", titulo: "Título de capitalização", credaluga: "Credaluga", loft: "Loft", credpago: "CredPago", garantidora: "Garantidora",
+};
+const PALAVRA_PROIBIDA = /(^|[^\p{L}])(velh[oa]s?|usad[oa]s?|danificad[oa]s?|desgastad[oa]s?)(?![\p{L}])/iu;
+async function achadosDaGarantia(admin: SupabaseClient, v: Vistoria, vigentes: Map<string, string>): Promise<Achado[]> {
+  const tipo = semAcento(texto(v.tipo));
+  if (tipo !== "entrada" && tipo !== "constatacao") return [];
+  const { data: av } = await admin.from("app_vistorias").select("agenda_id").eq("id", v.id).maybeSingle();
+  const ag = texto(av?.agenda_id);
+  if (!ag) return [];
+  const { data: g } = await admin.from("portal_agenda").select("garantia").eq("id", ag).maybeSingle();
+  const nome = GARANTIAS_NOVO[texto(g?.garantia).trim().toLowerCase()];
+  if (!nome) return [];
+  const s = v.snapshot;
+  const ambientes = lista(s.ambientes);
+  const out: Achado[] = [];
+  for (const i of lista(s.itens)) {
+    const id = texto(i.id);
+    const txt = vigentes.get(id) ?? texto(i.descricao);
+    const m = txt.match(PALAVRA_PROIBIDA);
+    if (!m) continue;
+    const a = ambientes.find((x) => texto(x.id) === texto(i.ambiente_id));
+    const rot = `${[texto(a?.nome), texto(a?.complemento)].filter(Boolean).join(" ")} › ${texto(i.nome)}`;
+    out.push({ origem: "regra", tipo: "garantia", gravidade: "alta", item_id: id, ambiente_id: texto(i.ambiente_id),
+      descricao: `${rot}: garantia ${nome} pede tudo novo, mas o texto diz "${m[2]}". Confirme se é dano real ou troque a palavra.` });
+  }
+  return out;
+}
+
 /** O funil da revisão geral: regras + uma passada da IA no texto inteiro + medidores/chaves. */
 async function funilGeral(a: Ambiente, c: Carga): Promise<SaidaFunil> {
   const { pol, funil, gasto } = a;
@@ -1766,6 +1798,7 @@ async function funilGeral(a: Ambiente, c: Carga): Promise<SaidaFunil> {
   const entrada = c.entrada?.v ?? null;
   const modeloGeral = modeloPara(pol, "painel_geral");
   const achados = regras(v, entrada, c.fotos, c.vigentes);
+  achados.push(...await achadosDaGarantia(a.admin, v, c.vigentes).catch((e) => { console.error("painel-ia: garantia", e); return [] as Achado[]; }));
 
   // Uma passada da IA no texto inteiro (Haiku no econômico).
   const s = v.snapshot;
