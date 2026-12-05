@@ -37,6 +37,18 @@ const b64 = (u: Uint8Array) => {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json(405, { erro: "Use POST." });
+  // Nova tentativa automática (cron a cada 10 min): um PDF pendente por chamada.
+  const bruto = await req.clone().json().catch(() => ({})) as { cron?: string };
+  if (bruto.cron) {
+    const { data: ok } = await admin.rpc("rv_cron_confere", { p_nome: "devolucao_cron", p_valor: String(bruto.cron) });
+    if (ok !== true) return json(403, { erro: "Sem permissão." });
+    const { data: pend } = await admin.rpc("rv_entrada_leitura_pendente");
+    const pd = (Array.isArray(pend) ? pend[0] : pend) as { agenda_id: string; path: string; imovel: string | null; tipo: string | null; dono: string } | null;
+    if (!pd?.agenda_id) return json(200, { ok: true, nada: true });
+    const revC = String(pd.tipo ?? "").toUpperCase().startsWith("REV");
+    return await lerEGuardar({ path: pd.path, nome: pd.path.split("/").pop()?.replace(/^\d+-/, "") ?? "vistoria.pdf", imovel: pd.imovel },
+      pd.agenda_id, "", revC, revC ? "saída" : "entrada", pd.dono);
+  }
   const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
   const { data: u } = await admin.auth.getUser(token);
   const email = (u?.user?.email ?? "").toLowerCase();
@@ -82,6 +94,13 @@ Deno.serve(async (req) => {
   // O link do PDF já vale para o app ("Abrir o PDF"), mesmo que a leitura abaixo falhe.
   if (agendaId) await admin.from("portal_agenda").update({ entrada_pdf_path: i.path }).eq("id", agendaId);
 
+  return await lerEGuardar({ path: i.path, nome: i.nome, imovel: i.imovel }, agendaId, rescisaoId, rev, nomeTipo, u!.user!.id);
+});
+
+/** Lê o PDF e guarda a leitura no agendamento (e na rescisão, se for entrada). Usado pelo painel e pela nova tentativa
+ *  automática (cron, Tiago 05/12/2026: PDF anexado cuja leitura falhou ou passou do tempo é lido de novo, até 3 vezes). */
+async function lerEGuardar(i: { path: string; nome: string | null; imovel: string | null }, agendaId: string, rescisaoId: string,
+  rev: boolean, nomeTipo: string, criadoPor: string) {
   const { data: arq, error: e2 } = await admin.storage.from("rescisoes").download(i.path);
   if (e2 || !arq) return json(404, { erro: `Não achei o PDF da ${nomeTipo} no armazenamento.` });
   const bytes = new Uint8Array(await arq.arrayBuffer());
@@ -96,7 +115,7 @@ Deno.serve(async (req) => {
   const l = r.laudo;
 
   const { data: lido, error: e3 } = await admin.from("app_laudos_lidos").insert({
-    criado_por: u!.user!.id, nome_arquivo: i.nome ?? "entrada.pdf", tipo: l.tipo, endereco: l.endereco,
+    criado_por: criadoPor, nome_arquivo: i.nome ?? "entrada.pdf", tipo: l.tipo, endereco: l.endereco,
     codigo_imovel: l.codigoImovel, data_laudo: l.data, dados: l, confianca: l.confianca,
   }).select("id").single();
   if (e3 || !lido) { console.error("entrada-agenda: não guardou a leitura", e3?.message); return json(500, { erro: "Leu, mas não conseguiu guardar a leitura." }); }
@@ -117,4 +136,4 @@ Deno.serve(async (req) => {
       ? (l.tipo !== "saida" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de saída.` } : {})
       : (l.tipo !== "entrada" && l.tipo !== "constatacao" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de entrada.` } : {})),
   });
-});
+}
