@@ -142,7 +142,7 @@ Deno.serve(async (req) => {
       if (ep) console.error("email-envio: fila do portal:", ep.message);
       for (const e of (dp ?? []) as AvisoPortal[]) {
         try {
-          const m = (e.origem ?? "").startsWith("campanha:") ? montarCampanha(e) : montarAviso(e);
+          const m = (e.origem ?? "").startsWith("campanha:") ? montarCampanha(e) : (e.origem ?? "").startsWith("resc_parte") ? montarParte(e) : montarAviso(e);
           await enviarTitan(e.setor === "financeiro" ? "financeiro" : "suporte", e.para, m.assunto, m.texto, m.html);
           await admin.rpc("rv_portal_emails_feito", { p_id: e.id, p_ok: true });
           ok++;
@@ -353,6 +353,28 @@ export function montarAviso(e: AvisoPortal): { assunto: string; html: string; te
     html: casca(e.assunto,
       bloco(`${selo(rot, cor)}${titulo(esc(e.assunto))}${ola}${corpoTexto}`) + caixaValor
       + botao(geral ? "Abrir o portal" : botaoAviso(e.assunto, fin), PORTAL, fin ? LAR : MAR), fin),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Aviso às partes da rescisão (locatário, proprietário e fiador). O texto nunca traz dado pessoal: só a novidade e o
+// link de acompanhamento (a pessoa entra confirmando o CPF). Tiago, 05/12/2026.
+export function montarParte(e: AvisoPortal): { assunto: string; html: string; texto: string } {
+  const texto = (e.texto ?? "").trim();
+  const link = texto.match(/https:\/\/portal\.renovavistoria\.com\.br\/rescisao\?t=[0-9a-f]+/)?.[0] ?? `${PORTAL}/rescisao`;
+  const semLink = texto.replace(link, "").replace(/\n{3,}/g, "\n\n");
+  const paragrafos = semLink.split(/\n\n+/).map((x) => x.trim()).filter(Boolean)
+    .filter((x) => !/^Por segurança, os detalhes ficam/i.test(x) && !/^Para entrar, confirme/i.test(x));
+  const assinatura = paragrafos.length > 1 && /^Renova Vistorias/.test(paragrafos[paragrafos.length - 1]) ? paragrafos.pop()! : "Renova Vistorias";
+  const corpo = paragrafos.map((x) => esc(x).replace(/\n/g, "<br>")).join("<br><br>");
+  const titulo2 = e.assunto.replace(/\s·\srescisão nº.*$/, "");
+  return {
+    assunto: e.assunto,
+    texto,
+    html: casca(titulo2,
+      bloco(`${selo("RESCISÃO", MAR)}${titulo(esc(titulo2))}${corpo}`)
+      + botao("Abrir meu acompanhamento", link, LAR)
+      + `<tr><td style="padding:4px 28px 18px;font-size:12.5px;color:${SUAVE};line-height:19px">Por segurança, os detalhes ficam só no link. Para entrar, confirme com o seu CPF. Este link é pessoal: não compartilhe.<br>${esc(assinatura)}</td></tr>`),
   };
 }
 

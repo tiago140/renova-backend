@@ -156,12 +156,16 @@ async function guardarNosDocs(rid: string, papel: string, nome: string, anexos: 
   } catch (e) { console.error("guardarNosDocs", e); }
 }
 
-// confere o link + CPF; devolve a rescisão e o papel (inquilino/locador)
+// nome de quem está no link (o fiador vê o mesmo que o locatário, sem as ações que são só do locatário)
+const nomeDe = (r: any, papel: string) => papel === "inquilino" ? r.inq_nome : papel === "fiador" ? (r.fiador?.nome || "Fiador") : (r.loc_nome || "Proprietário");
+const rotuloDe = (papel: string) => papel === "locador" ? "proprietário" : papel === "fiador" ? "fiador" : "inquilino";
+// confere o link + CPF; devolve a rescisão e o papel (inquilino/locador/fiador)
 async function entrar(b: any) {
   const t = String(b.t || "").trim(); if (!/^[0-9a-f]{20,64}$/.test(t)) throw Object.assign(new Error("Link inválido."), { st: 404 });
-  const { data: rs } = await db.from("portal_rescisoes").select("*").or(`tok_inq.eq.${t},tok_loc.eq.${t}`).limit(1);
+  const { data: rs } = await db.from("portal_rescisoes").select("*").or(`tok_inq.eq.${t},tok_loc.eq.${t},tok_fia.eq.${t}`).limit(1);
   const r = rs?.[0]; if (!r) throw Object.assign(new Error("Link inválido ou rescisão encerrada."), { st: 404 });
-  const papel = r.tok_inq === t ? "inquilino" : "locador";
+  const papel = r.tok_inq === t ? "inquilino" : r.tok_fia === t ? "fiador" : "locador";
+  if (papel === "fiador" && !String(r.fiador?.nome || "").trim()) throw Object.assign(new Error("Link inválido ou rescisão encerrada."), { st: 404 });
   // Trava de tentativas: uma para o inquilino e outra para o proprietário (o erro de um não bloqueia o outro), e só
   // CPF digitado errado conta. Abrir o link sem CPF apenas pede o CPF (Tiago, 18/11/2026).
   const travas = (r.link_travas && typeof r.link_travas === "object") ? r.link_travas : {};
@@ -183,7 +187,7 @@ async function entrar(b: any) {
     }
     if (tv.n || tv.ate) await db.from("portal_rescisoes").update({ link_travas: { ...travas, [papel]: {} } }).eq("id", r.id);
   }
-  if (b.acao === "abrir") await registrarAcesso(r.id, papel, papel === "inquilino" ? r.inq_nome : (r.loc_nome || "Proprietário"), cpfCad ? "link + CPF conferido" : "link (sem CPF cadastrado)");
+  if (b.acao === "abrir") await registrarAcesso(r.id, papel, nomeDe(r, papel), cpfCad ? "link + CPF conferido" : "link (sem CPF cadastrado)");
   return { r, papel };
 }
 async function visao(r: any, papel: string) {
@@ -203,7 +207,7 @@ async function visao(r: any, papel: string) {
   return {
     papel, numero: r.numero, imobiliaria: im?.nome || "", imob_tel: im?.extra?.telefone || null,
     imovel: r.imovel, cidade: r.cidade, contrato: r.contrato,
-    inquilino: { nome: r.inq_nome, cpf: r.pii_mask?.inq_cpf || "" }, locador: { nome: r.loc_nome || "" },
+    inquilino: { nome: r.inq_nome, cpf: r.pii_mask?.inq_cpf || "" }, locador: { nome: r.loc_nome || "" }, fiador: r.fiador?.nome ? { nome: r.fiador.nome } : null,
     data_aviso: r.data_aviso, prazo_dias: r.prazo_dias, data_limite: r.data_limite, data_desocupacao: r.data_desocupacao,
     vistoria_em: r.vistoria_em, vistoria_obs: r.vistoria_obs, etapa: r.etapa, etapas: r.etapas, status: r.status,
     contas: (r.contas || []).map((c: any) => ({ ...c, comprovante: c.comprovante ? { nome: c.comprovante.nome, url: urls[c.comprovante.path] || null } : null })),
@@ -240,7 +244,7 @@ const RE_PII: [RegExp, string][] = [
 function semPii(t: string, r?: any) {
   let x = String(t || "");
   for (const [re, rot] of RE_PII) x = x.replace(re, rot);
-  const nomes: [string, string][] = [[r?.inq_nome, "Inquilino"], [r?.loc_nome, "Proprietário"]];
+  const nomes: [string, string][] = [[r?.inq_nome, "Inquilino"], [r?.loc_nome, "Proprietário"], [r?.fiador?.nome, "Fiador"]];
   const escRe = (p: string) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   for (const [n, rot] of nomes) { const ps = String(n || "").trim().split(/\s+/).filter(Boolean); if (!ps.length) continue;
     x = x.replace(new RegExp(ps.map(escRe).join("\\s+"), "gi"), rot);
@@ -259,13 +263,13 @@ async function novaMediar(r: any, papel: string, tipo: string, texto: string) {
     const ctx = { hoje, etapa: r.etapa, caminho: r.etapas?._caminho || null, data_aviso: r.data_aviso, data_limite: r.data_limite, vistoria_em: r.vistoria_em, laudo_liberado: !!r.laudo_liberado_em,
       contas: (r.contas || []).map((c: any) => ({ conta: c.nome, status: c.status, informado: c.informado || null })), calculo_publicado: !!r.calculo?.publicado,
       conversa: (evs || []).reverse().filter((e: any) => !e.interno || e.tipo === "nova").map((e: any) => ({ em: e.criado_em, de: e.autor_tipo, tipo: e.tipo, texto: semPii(e.texto, r).slice(0, 500) })) };
-    const system = `Você é a Nova, a assistente de IA da Renova Vistorias. Aqui você atua como MEDIADORA nas rescisões de locação: lê a mensagem nova do ${papel === "locador" ? "proprietário" : "inquilino"} e o histórico, percebe insatisfação, reclamação, tom agressivo, ameaça (Procon, advogado, justiça), discordância sobre cobrança/reparo/laudo, prazo estourando ou mal-entendido, e orienta a IMOBILIÁRIA a evitar o conflito.
+    const system = `Você é a Nova, a assistente de IA da Renova Vistorias. Aqui você atua como MEDIADORA nas rescisões de locação: lê a mensagem nova do ${rotuloDe(papel)} e o histórico, percebe insatisfação, reclamação, tom agressivo, ameaça (Procon, advogado, justiça), discordância sobre cobrança/reparo/laudo, prazo estourando ou mal-entendido, e orienta a IMOBILIÁRIA a evitar o conflito.
 Regras: português do Brasil, simples e cordial. Use a Lei do Inquilinato quando ajudar (art. 23, III: devolver como recebeu, salvo desgaste natural; art. 22, V: laudo de entrada; art. 4º: multa proporcional). Rescisão não é reforma: só se cobra o que difere do laudo de entrada. Não invente fatos. Nunca escreva CPF, RG, telefone, e-mail ou endereço completo. Nunca prometa valor, prazo ou desconto. Não decida pela imobiliária.
 Lições da Renova (siga quando se aplicarem):
 ${ls.length ? ls.slice(-30).map((l: any, i: number) => `${i + 1}. ${l.texto}`).join("\n") : "(nenhuma)"}
 Responda SOMENTE com JSON: {"nivel":"ok|atencao|conflito","motivo":"curto (ex.: discorda da cobrança de pintura)","resumo":"1 a 2 frases do que está acontecendo","dicas":["2 a 4 dicas práticas para a imobiliária conduzir"],"resposta_sugerida":"mensagem calma e neutra que a imobiliária pode mandar no chat do link, ou null se não precisar"}
 "ok" = conversa normal, sem sinal de problema.`;
-    const user = `Mensagem nova (${tipo}) do ${papel === "locador" ? "proprietário" : "inquilino"}: ${semPii(texto, r).slice(0, 2000)}\n\nContexto da rescisão (JSON): ${JSON.stringify(ctx)}`;
+    const user = `Mensagem nova (${tipo}) do ${rotuloDe(papel)}: ${semPii(texto, r).slice(0, 2000)}\n\nContexto da rescisão (JSON): ${JSON.stringify(ctx)}`;
     const txt = await claude(system, user, 1200);
     const i = txt.indexOf("{"), f = txt.lastIndexOf("}"); let o: any; try { o = JSON.parse(txt.slice(i, f + 1)); } catch { return; }
     if (!o || !["atencao", "conflito"].includes(o.nivel)) return;
@@ -274,7 +278,7 @@ Responda SOMENTE com JSON: {"nivel":"ok|atencao|conflito","motivo":"curto (ex.: 
     await db.from("portal_rescisao_eventos").insert({ rescisao_id: r.id, tipo: "nova", autor_tipo: "sistema", autor_nome: "Nova", interno: true,
       texto: `Nova · ${o.nivel === "conflito" ? "risco de conflito" : "atenção"}: ${semPii(String(o.resumo || o.motivo || ""), r).slice(0, 400)}`,
       dados: { nova: { nivel: o.nivel, motivo: semPii(String(o.motivo || ""), r).slice(0, 160), resumo: semPii(String(o.resumo || ""), r).slice(0, 500), dicas, resposta: resp, de: papel, em: new Date().toISOString() } } });
-    const tit = `Nova: ${o.nivel === "conflito" ? "risco de conflito" : "atenção"} na rescisão nº ${r.numero}`, sub = `${papel === "locador" ? "Proprietário" : "Inquilino"} · ${semPii(String(o.motivo || ""), r).slice(0, 120)}`;
+    const tit = `Nova: ${o.nivel === "conflito" ? "risco de conflito" : "atenção"} na rescisão nº ${r.numero}`, sub = `${rotuloDe(papel)} · ${semPii(String(o.motivo || ""), r).slice(0, 120)}`;
     await db.rpc("portal_notificar", { p_para: "imob:" + r.imob_id, p_titulo: tit, p_texto: sub, p_tab: "rescisoes", p_ref: r.id });
     if (o.nivel === "conflito") await db.rpc("portal_notificar", { p_para: "equipe", p_titulo: tit, p_texto: sub, p_tab: "rescisoes", p_ref: r.id });
   } catch (_) { /* a mediação nunca atrapalha o envio da mensagem */ }
@@ -362,20 +366,21 @@ Deno.serve(async (req) => {
       }
       if (b.acao === "ia_licoes") return json({ ok: true, licoes: await licoes() });
       if (b.acao === "avisar_parte") { // aviso sem nenhum dado: "tem novidade, entre pelo seu link". O contato sai do cofre só aqui dentro.
-        const papel = b.papel === "locador" ? "locador" : "inquilino";
+        const papel = b.papel === "locador" ? "locador" : b.papel === "fiador" ? "fiador" : "inquilino";
+        if (papel === "fiador" && !String(r.fiador?.nome || "").trim()) return json({ ok: false, motivo: "Esta rescisão não tem fiador cadastrado." }, 400);
         const desde = new Date(Date.now() - 10 * 60e3).toISOString();
         const { count } = await db.from("portal_emails").select("id", { count: "exact", head: true }).eq("origem", "resc_parte").eq("ref", `${r.id}:${papel}`).gte("criado_em", desde);
-        const { data: pii } = await db.rpc("portal_pii_servico", { p_rid: r.id, p_motivo: `aviso por e-mail ao ${papel === "locador" ? "proprietário" : "inquilino"} (${eu.user.email})` });
-        const email = String(pii?.[papel === "locador" ? "loc_email" : "inq_email"] || "").trim();
+        const { data: pii } = await db.rpc("portal_pii_servico", { p_rid: r.id, p_motivo: `aviso por e-mail ao ${rotuloDe(papel)} (${eu.user.email})` });
+        const email = String(pii?.[papel === "locador" ? "loc_email" : papel === "fiador" ? "fia_email" : "inq_email"] || "").trim();
         const { data: im } = await db.from("portal_imobiliarias").select("nome").eq("id", r.imob_id).maybeSingle();
         if (!email) {
-          if (gest) await db.rpc("portal_notificar", { p_para: "imob:" + r.imob_id, p_titulo: `Mande o link ao ${papel === "locador" ? "proprietário" : "inquilino"} · rescisão nº ${r.numero}`, p_texto: "A Renova escreveu no chat do link. Como o contato é protegido, só a imobiliária pode avisar pelo WhatsApp.", p_tab: "rescisoes", p_ref: r.id });
+          if (gest) await db.rpc("portal_notificar", { p_para: "imob:" + r.imob_id, p_titulo: `Mande o link ao ${rotuloDe(papel)} · rescisão nº ${r.numero}`, p_texto: "A Renova escreveu no chat do link. Como o contato é protegido, só a imobiliária pode avisar pelo WhatsApp.", p_tab: "rescisoes", p_ref: r.id });
           return json({ ok: true, email: false });
         }
         if (!count) {
-          const primeiro = String((papel === "locador" ? r.loc_nome : r.inq_nome) || "").trim().split(/\s+/)[0] || "";
+          const primeiro = String(nomeDe(r, papel) || "").trim().split(/\s+/)[0] || "";
           const novo = b.motivo === "link";
-          const texto = `Olá${primeiro ? ", " + primeiro : ""}.\n\n${novo ? `A ${im?.nome || "imobiliária"} criou, com a Renova Vistorias, o acompanhamento da sua rescisão.` : "Há uma novidade no acompanhamento da sua rescisão."} Por segurança, os detalhes ficam só no seu link de acompanhamento:\n${LINK_BASE}${papel === "locador" ? r.tok_loc : r.tok_inq}\n\nPara entrar, confirme com o seu CPF.\n\nRenova Vistorias, em nome de ${im?.nome || "sua imobiliária"}`;
+          const texto = `Olá${primeiro ? ", " + primeiro : ""}.\n\n${novo ? `A ${im?.nome || "imobiliária"} criou, com a Renova Vistorias, o acompanhamento da sua rescisão.` : "Há uma novidade no acompanhamento da sua rescisão."} Por segurança, os detalhes ficam só no seu link de acompanhamento:\n${LINK_BASE}${papel === "locador" ? r.tok_loc : papel === "fiador" ? r.tok_fia : r.tok_inq}\n\nPara entrar, confirme com o seu CPF.\n\nRenova Vistorias, em nome de ${im?.nome || "sua imobiliária"}`;
           await db.from("portal_emails").insert({ para: email, assunto: `Rescisão nº ${r.numero} · ${novo ? "seu link de acompanhamento" : "nova mensagem"}`, texto, tab: "rescisoes", ref: `${r.id}:${papel}`, origem: "resc_parte", status: "pendente" });
         }
         return json({ ok: true, email: true });
@@ -453,7 +458,7 @@ Deno.serve(async (req) => {
 
     // ===== inquilino / proprietário (link + CPF) =====
     const { r, papel } = await entrar(b);
-    const nome = papel === "inquilino" ? r.inq_nome : (r.loc_nome || "Proprietário");
+    const nome = nomeDe(r, papel);
     if (b.acao === "abrir") return json({ ok: true, ...(await visao(r, papel)) });
     if (b.acao === "ciente") {
       const et = { ...(r.etapas || {}), _ciente: { ...((r.etapas || {})._ciente || {}), [papel]: new Date().toISOString() } };
@@ -496,7 +501,7 @@ Deno.serve(async (req) => {
       if (!texto.trim() && !anexos.length) return json({ ok: false, motivo: "Escreva algo ou anexe um arquivo." }, 400);
       await db.from("portal_rescisao_eventos").insert({ rescisao_id: r.id, tipo, autor_tipo: papel, autor_nome: nome, texto, anexos: encerrada ? [] : anexos });
       if (tipo === "evidencia" && !encerrada) await guardarNosDocs(r.id, papel, nome, anexos);
-      if (tipo === "lgpd") await db.rpc("portal_notificar", { p_para: "imob:" + r.imob_id, p_titulo: `Pedido de privacidade (LGPD) · rescisão nº ${r.numero}`, p_texto: `${papel === "locador" ? "Proprietário" : "Inquilino"}: ${texto.slice(0, 140)}. Responda pelo chat do link.`, p_tab: "rescisoes", p_ref: r.id });
+      if (tipo === "lgpd") await db.rpc("portal_notificar", { p_para: "imob:" + r.imob_id, p_titulo: `Pedido de privacidade (LGPD) · rescisão nº ${r.numero}`, p_texto: `${rotuloDe(papel)}: ${texto.slice(0, 140)}. Responda pelo chat do link.`, p_tab: "rescisoes", p_ref: r.id });
       else if (texto.trim()) emSegundoPlano(novaMediar(r, papel, tipo, texto));
       return json({ ok: true, ...(await visao(r, papel)) });
     }
@@ -504,7 +509,7 @@ Deno.serve(async (req) => {
       const cp = { ...(r.comparativo || {}), status: "pedido", pedidos: [...((r.comparativo || {}).pedidos || []), { por: papel, nome, em: new Date().toISOString(), status: "pedido", texto: texto || null }] };
       await db.from("portal_rescisoes").update({ comparativo: cp, atualizado: new Date().toISOString() }).eq("id", r.id);
       await db.from("portal_rescisao_eventos").insert({ rescisao_id: r.id, tipo: "comparativo", autor_tipo: papel, autor_nome: nome, texto: "Pediu o comparativo entre a vistoria de entrada e a de saída." + (texto ? " " + texto : ""), anexos });
-      await db.rpc("portal_notificar", { p_para: "equipe", p_titulo: "Pedido de comparativo", p_texto: `${nome} (${papel === "inquilino" ? "inquilino" : "proprietário"}) · rescisão nº ${r.numero}`, p_tab: "rescisoes", p_ref: r.id });
+      await db.rpc("portal_notificar", { p_para: "equipe", p_titulo: "Pedido de comparativo", p_texto: `${nome} (${rotuloDe(papel)}) · rescisão nº ${r.numero}`, p_tab: "rescisoes", p_ref: r.id });
       await db.rpc("portal_notificar", { p_para: "imob:" + r.imob_id, p_titulo: "Pedido de comparativo", p_texto: `${nome} pediu o comparativo · rescisão nº ${r.numero}`, p_tab: "rescisoes", p_ref: r.id });
       return json({ ok: true, ...(await visao({ ...r, comparativo: cp }, papel)) });
     }
@@ -518,6 +523,7 @@ Deno.serve(async (req) => {
       await guardarNosDocs(r.id, papel, nome, anexos, contas[i].nome);
       return json({ ok: true, ...(await visao({ ...r, contas }, papel)) });
     }
+    if (b.acao === "orcamento" && papel === "fiador") return json({ ok: false, motivo: "O pedido de orçamento é feito pelo locatário." }, 403);
     if (b.acao === "orcamento") {
       if (!texto.trim()) return json({ ok: false, motivo: "Descreva o que precisa de reparo." }, 400);
       let fixin: any = null, aviso = "";
