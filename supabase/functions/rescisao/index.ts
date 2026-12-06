@@ -309,12 +309,20 @@ Esteira padrão: ${ETAPAS_TXT}. Prazo final = data do aviso + prazo (normalmente
 Regras: siga a Lei do Inquilinato (multa proporcional ao tempo que falta, art. 4º; imóvel devolvido como recebido salvo desgaste natural, art. 23). Não invente fatos que não estão nos dados. Seja firme e cordial com o inquilino e o proprietário. Nunca prometa valores que não estão no cálculo.
 Lições que a Renova já ensinou (siga sempre que se aplicarem):
 ${ls.length ? ls.slice(-40).map((l: any, i: number) => `${i + 1}. ${l.texto}`).join("\n") : "(nenhuma ainda)"}
+Status da rescisão (campo "status"): "tranquila" = andando sem atrito; "risco" = sinais de que vai virar conflito (reclamação, tom irritado, discordância de valores ou da vistoria, parte sumida perto do prazo, atraso); "conflito" = já há disputa aberta (contestação forte, negociação, recusa de pagar, ameaça); "sinistro" = garantia acionada ou a caminho; "satisfatorio" = concluída ou praticamente concluída sem disputa.
 Responda SOMENTE com um JSON válido, sem texto fora dele, neste formato:
-{"situacao":"ok|atencao|critico","resumo":"2 a 4 frases sobre onde a rescisão está","riscos":[{"nivel":"alto|medio|baixo","texto":"..."}],"proximas_acoes":[{"acao":"...","quem":"Renova|Imobiliária|Inquilino|Proprietário","ate":"AAAA-MM-DD ou null"}],"etapa_sugerida":"chave da etapa que deveria estar em andamento","mensagens":{"inquilino":"mensagem de WhatsApp pronta ou null","proprietario":"mensagem pronta ou null"},"resposta":"resposta à pergunta da equipe, ou null"}`;
+{"situacao":"ok|atencao|critico","status":"tranquila|risco|conflito|sinistro|satisfatorio","status_motivo":"1 frase: por que este status","resumo":"2 a 4 frases sobre onde a rescisão está","riscos":[{"nivel":"alto|medio|baixo","texto":"..."}],"proximas_acoes":[{"acao":"...","quem":"Renova|Imobiliária|Inquilino|Proprietário","ate":"AAAA-MM-DD ou null"}],"etapa_sugerida":"chave da etapa que deveria estar em andamento","mensagens":{"inquilino":"mensagem de WhatsApp pronta ou null","proprietario":"mensagem pronta ou null"},"resposta":"resposta à pergunta da equipe, ou null"}`;
   const user = `Quem está pedindo: ${quem}.\n${pergunta ? "Pergunta da equipe: " + pergunta + "\n" : ""}Dados da rescisão (JSON):\n${JSON.stringify(ctx)}`;
   const txt = await claude(system, user);
   const i = txt.indexOf("{"), f = txt.lastIndexOf("}"); let out: any = null; try { out = JSON.parse(txt.slice(i, f + 1)); } catch { out = { situacao: "atencao", resumo: txt.slice(0, 1500), riscos: [], proximas_acoes: [], mensagens: {} }; }
   return { ...out, em: new Date().toISOString() };
+}
+
+const STATUS_OK = ["tranquila", "risco", "conflito", "sinistro", "satisfatorio"];
+async function salvarIa(r: any, ia: any) {
+  const st = STATUS_OK.includes(ia.status) ? ia.status : null;
+  await db.from("portal_rescisoes").update({ calculo: { ...(r.calculo || {}), ia_ultima: { situacao: ia.situacao, resumo: ia.resumo, em: ia.em } },
+    ia_situacao: st, ia_motivo: String(ia.status_motivo || ia.resumo || "").slice(0, 400) || null, ia_em: ia.em }).eq("id", r.id);
 }
 
 Deno.serve(async (req) => {
@@ -322,6 +330,20 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ ok: false, motivo: "use POST" }, 405);
   let b: any = {}; try { b = await req.json(); } catch { return json({ ok: false, motivo: "pedido inválido" }, 400); }
   try {
+    // ===== IA sozinha (pg_cron a cada 15 min → rv_resc_ia_disparar): analisa as rescisões com movimento novo =====
+    if (b.acao === "ia_lote") {
+      const seg = req.headers.get("x-ia-segredo") || "";
+      const { data: ok } = await db.rpc("rv_segredo_servico_confere", { p_nome: "ia", p_hash_sha256: await hashHex(seg) });
+      if (!seg || ok !== true) return json({ ok: false, motivo: "Segredo inválido." }, 403);
+      const { data: ids } = await db.rpc("rv_resc_ia_candidatas", { p_lim: 4 });
+      const feitas: any[] = [];
+      for (const id of (ids || []) as string[]) {
+        const { data: r } = await db.from("portal_rescisoes").select("*").eq("id", id).maybeSingle(); if (!r) continue;
+        try { const ia = await iaAnalisar(r, "", "rotina automática"); await salvarIa(r, ia); feitas.push({ id, status: ia.status }); }
+        catch (e) { await db.from("portal_rescisoes").update({ ia_em: new Date().toISOString() }).eq("id", id); feitas.push({ id, erro: String(e).slice(0, 200) }); }
+      }
+      return json({ ok: true, feitas });
+    }
     // ===== equipe Renova / imobiliária (login do portal) =====
     if (["avisar_parte", "orcamento_equipe", "fixin_atualizar", "ia_analisar", "ia_aprender", "ia_licoes", "relatorio", "sinistro_analisar", "sinistro_enviar", "sinistro_zip", "corretora_chave", "importar_pdf", "anexar_contestacao"].includes(b.acao)) {
       const auth = req.headers.get("Authorization") || "";
@@ -361,7 +383,7 @@ Deno.serve(async (req) => {
       if (!r) return json({ ok: false, motivo: "Rescisão não encontrada." }, 404);
       if (b.acao === "ia_analisar") {
         const ia = await iaAnalisar(r, String(b.pergunta || "").slice(0, 1500), gest ? "equipe Renova" : "imobiliária");
-        if (!b.pergunta) await db.from("portal_rescisoes").update({ calculo: { ...(r.calculo || {}), ia_ultima: { situacao: ia.situacao, resumo: ia.resumo, em: ia.em } } }).eq("id", r.id);
+        if (!b.pergunta) await salvarIa(r, ia);
         return json({ ok: true, ia });
       }
       if (b.acao === "ia_licoes") return json({ ok: true, licoes: await licoes() });
