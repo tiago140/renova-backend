@@ -610,6 +610,13 @@ Deno.serve(async (req) => {
         await log('nota fiscal sem boleto pedida ' + b.imob, { mes: b.mes, nota: nf.id, valor: nf.valor }, true);
         return res({ ok: true, nota_fiscal: nf });
       }
+      // Regra: com boleto, a nota sai sozinha no pagamento. Antes disso, só quem está na lista de emissão antecipada (Tiago, 07/12/2026).
+      const pago = ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH'].includes(cobL.status) || !!lote.recebido;
+      if (!pago && c.nf_quando !== 'criacao') {
+        const { data: pode } = await user.rpc('portal_pode_emitir_nota');
+        if (pode !== true) return res({ ok: false, motivo: 'A nota deste fechamento sai sozinha quando o boleto for pago. Antes disso, só quem está na lista de emissão antecipada pode emitir.' }, 403);
+        const { data: eu } = await user.auth.getUser(); await log('nota fiscal antecipada pedida ' + b.imob, { mes: b.mes, por: eu?.user?.email || 'equipe' }, true);
+      }
       const nf = await emitirNota(c, b.mes, b.imob, cobL); return res({ ok: true, nota_fiscal: nf });
     }
     if (b.acao === 'testar') {

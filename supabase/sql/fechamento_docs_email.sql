@@ -1,0 +1,6 @@
+-- Documentos do fechamento por e-mail (fatura, boleto e nota fiscal) e emissão antecipada da nota.
+-- Aplicado no banco em 07/12/2026 pelas migrations: imob_contatos_fechamento, nota_manual_quem, fechamento_docs_email.
+--  - portal_imobiliarias: contato_fin_nome/email, contato_op_nome/email, contato_dono_nome/email
+--  - portal_nota_manual_quem + portal_pode_emitir_nota(): quem pode emitir a nota antes do pagamento
+--  - portal_fechamento_envios, portal_fechamento_docs_cfg (ativo/desde), portal_fechamento_docs_pedir(), gatilho portal_lote_docs
+-- Ligar o envio automático: update portal_fechamento_docs_cfg set ativo = true, desde = now() where id = 1;

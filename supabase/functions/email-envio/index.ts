@@ -14,6 +14,7 @@
 //                             Chamada pelo pg_cron a cada minuto (rv_emails_disparar), só quando há pendente.
 // Quem pode chamar: servidor→servidor (header x-ia-segredo, mesmo segredo da IA) ou gestor logado.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { PDFDocument, StandardFonts, rgb } from "npm:pdf-lib@1.17.1";
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
 
 const CORS = {
@@ -156,22 +157,22 @@ Deno.serve(async (req) => {
       return json({ ok: true, enviados: ok, falhas });
     }
     if (acao === "fechamento_docs") {
-      // Documentos do fechamento aprovado, pela caixa do financeiro: boleto e nota fiscal em anexo (PDF).
+      // Documentos do fechamento aprovado, pela caixa do financeiro, em anexo (PDF): fatura, boleto e nota fiscal.
+      // tipo "docs" (padrão) = fatura + boleto (+ nota, se já existir); tipo "nota" = só a nota, quando sai depois.
       // `para` (lista) = envio de teste só para esses endereços; sem `para`, vai aos contatos do cadastro
       // (responsável financeiro, gestor da operação e dono; na falta, o e-mail financeiro).
-      const mes = String(corpo?.mes ?? ""), imob = String(corpo?.imob ?? "");
+      const mes = String(corpo?.mes ?? ""), imob = String(corpo?.imob ?? ""); const tipo = corpo?.tipo === "nota" ? "nota" : "docs";
       if (!/^\d{4}-\d{2}$/.test(mes) || !imob) throw new ErroHttp(400, "Informe mes (AAAA-MM) e imob.");
       const [{ data: lote }, { data: im }] = await Promise.all([
-        admin.from("portal_lotes").select("mes,imob_id,total,desconto_portal,aprovado,cobranca,nota_fiscal,pix,vencimento").eq("mes", mes).eq("imob_id", imob).maybeSingle(),
-        admin.from("portal_imobiliarias").select("id,nome,email_fin,contato_fin_nome,contato_fin_email,contato_op_email,contato_dono_email").eq("id", imob).maybeSingle()]);
+        admin.from("portal_lotes").select("mes,imob_id,total,desconto_valor,desconto_desc,desconto_portal,desconto_pct,desconto_motivo,aprovado,aprovado_em,cobranca,nota_fiscal,pix,vencimento").eq("mes", mes).eq("imob_id", imob).maybeSingle(),
+        admin.from("portal_imobiliarias").select("id,nome,cidade,regiao,cnpj,extra,email_fin,contato_fin_nome,contato_fin_email,contato_op_email,contato_dono_email").eq("id", imob).maybeSingle()]);
       if (!lote || !im) throw new ErroHttp(404, "Fechamento não encontrado.");
       const teste = Array.isArray(corpo?.para) && corpo.para.length > 0;
       if (!teste && !lote.aprovado) throw new ErroHttp(400, "O fechamento ainda não foi aprovado.");
       const ehEmail = (x: unknown) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(x ?? "").trim());
       const dest = [...new Set((teste ? corpo.para : [im.contato_fin_email, im.contato_op_email, im.contato_dono_email]).map((x: unknown) => String(x ?? "").trim().toLowerCase()).filter(ehEmail))] as string[];
-      if (!dest.length && !teste) for (const x of String(im.email_fin ?? "").split(/[;,\s]+/)) if (ehEmail(x)) dest.push(x.toLowerCase());
+      if (!dest.length && !teste) for (const x of String(im.email_fin ?? "").split(/[;,\s]+/)) if (ehEmail(x) && !dest.includes(x.toLowerCase())) dest.push(x.toLowerCase());
       if (!dest.length) throw new ErroHttp(400, "Cadastre os contatos da imobiliária (financeiro, operação ou dono) para enviar os documentos.");
-      const m = montarFechamentoDocs(lote, im, teste);
       const baixar = async (u: string | null | undefined, nome: string): Promise<Anexo | null> => {
         if (!u || !/^https:\/\//.test(u)) return null;
         try {
@@ -182,13 +183,24 @@ Deno.serve(async (req) => {
         } catch { return null; }
       };
       const ref = `${im.nome} ${mes}`.replace(/[^\w .-]+/g, "-");
-      const anexos = (await Promise.all([
-        baixar(lote.cobranca?.boleto, `Boleto ${ref}.pdf`),
-        baixar(lote.nota_fiscal?.pdf, `Nota fiscal ${lote.nota_fiscal?.numero ?? ""} ${ref}.pdf`.replace(/\s+/g, " ")),
-      ])).filter(Boolean) as Anexo[];
+      const notaOk = !!(lote.nota_fiscal?.pdf && !["ERRO", "ERROR", "CANCELED"].includes(lote.nota_fiscal.status));
+      const nota = notaOk ? await baixar(lote.nota_fiscal.pdf, `Nota fiscal ${lote.nota_fiscal?.numero ?? ""} ${ref}.pdf`.replace(/\s+/g, " ")) : null;
+      if (tipo === "nota" && !nota) throw new ErroHttp(400, "A nota fiscal deste fechamento ainda não tem PDF.");
+      const anexos: Anexo[] = [];
+      if (tipo === "docs") {
+        const { data: linhas, error: el } = await admin.from("portal_vistorias").select("inicio,imovel,tipo,frustrada,m2,m2_txt,valor_manual,moveis,ativo").eq("mes", mes).eq("imob_id", imob).eq("cobrar", true).order("inicio");
+        if (el) throw new ErroHttp(500, `Linhas do fechamento: ${el.message}`);
+        // deno-lint-ignore no-explicit-any
+        const vivas = (linhas ?? []).filter((r: any) => r.ativo !== false);
+        if (vivas.length) anexos.push({ filename: `Fatura ${ref}.pdf`, content: await faturaPdf(lote, im, vivas), contentType: "application/pdf" });
+        const boleto = await baixar(lote.cobranca?.boleto, `Boleto ${ref}.pdf`); if (boleto) anexos.push(boleto);
+      }
+      if (nota) anexos.push(nota);
+      const m = montarFechamentoDocs(lote, im, { teste, tipo, fatura: anexos.some((a) => a.filename.startsWith("Fatura")), boleto: anexos.some((a) => a.filename.startsWith("Boleto")), nota: !!nota });
       let ok = 0; const falhou: string[] = [];
       for (const para of dest) { try { await enviarTitan("financeiro", para, m.assunto, m.texto, m.html, anexos); ok++; } catch (e) { falhou.push(e instanceof Error ? e.message : String(e)); } }
-      return json({ ok: falhou.length === 0, enviados: ok, falhas: falhou.length, erros: falhou.slice(0, 3), anexos: anexos.map((a) => a.filename), teste });
+      if (!teste) await admin.from("portal_fechamento_envios").upsert({ mes, imob_id: imob, tipo, em: new Date().toISOString(), para: dest.length, enviados: ok, com_nota: !!nota, anexos: anexos.map((a) => a.filename), erro: falhou[0] ?? null }, { onConflict: "mes,imob_id,tipo" });
+      return json({ ok: falhou.length === 0, enviados: ok, falhas: falhou.length, erros: falhou.slice(0, 3), anexos: anexos.map((a) => a.filename), teste, tipo });
     }
     throw new ErroHttp(400, "Ação desconhecida.");
   } catch (e) {
@@ -271,23 +283,101 @@ const mesExtenso = (m: string) => `${MESES[Number(m.slice(5, 7)) - 1] ?? m} de $
 const diaBr = (d: unknown) => { const t = String(d ?? "").slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(t) ? t.split("-").reverse().join("/") : ""; };
 /** E-mail dos documentos do fechamento aprovado (caixa do financeiro). */
 // deno-lint-ignore no-explicit-any
-export function montarFechamentoDocs(lote: any, im: any, teste = false): { assunto: string; html: string; texto: string } {
+export function montarFechamentoDocs(lote: any, im: any, o: { teste?: boolean; tipo?: string; fatura?: boolean; boleto?: boolean; nota?: boolean } = {}): { assunto: string; html: string; texto: string } {
   const mes = mesExtenso(String(lote.mes)); const cob = lote.cobranca ?? null; const nf = lote.nota_fiscal ?? null;
   const valor = cob?.valor ?? (Number(lote.total ?? 0) - Number(lote.desconto_portal ?? 0));
-  const venc = diaBr(cob?.vencimento ?? lote.vencimento);
-  const temNota = !!(nf?.pdf && !["ERRO", "ERROR", "CANCELED"].includes(nf.status));
-  const nome = primeiroNome(im.contato_fin_nome);
-  const frase = temNota
-    ? "Seguem <b>em anexo (PDF)</b> o boleto e a nota fiscal. A fatura detalhada, com todas as vistorias do mês, está no portal."
-    : "Segue <b>em anexo (PDF)</b> o boleto. A fatura detalhada, com todas as vistorias do mês, está no portal. <b>A nota fiscal será enviada em outro e-mail assim que for emitida.</b>";
-  const html = casca(`Fechamento de ${mes}: boleto${temNota ? ", nota fiscal" : ""} e fatura.`,
-    bloco(`${teste ? selo("E-MAIL DE TESTE", LAR) + " " : ""}${selo("FECHAMENTO APROVADO", PETROLEO)}${titulo(`Documentos do fechamento de ${esc(mes)}`)}${nome ? `Olá, ${esc(nome)}.` : "Olá."} O fechamento de <b>${esc(im.nome)}</b> referente a ${esc(mes)} foi aprovado. ${frase}`)
-    + ficha([["Imobiliária", String(im.nome ?? "")], ["Referência", mes], ["Valor", reais(valor)], ["Vencimento", venc], ["Nota fiscal", temNota ? (nf.numero ? `nº ${nf.numero}` : "em anexo") : "será enviada depois"]])
+  const venc = diaBr(cob?.vencimento ?? lote.pix?.vencimento ?? lote.vencimento);
+  const nome = primeiroNome(im.contato_fin_nome); const ola = nome ? `Olá, ${esc(nome)}.` : "Olá.";
+  const tag = o.teste ? selo("E-MAIL DE TESTE", LAR) + " " : "";
+  if (o.tipo === "nota") {
+    const html = casca(`Nota fiscal do fechamento de ${mes}.`,
+      bloco(`${tag}${selo("NOTA FISCAL", PETROLEO)}${titulo(`Nota fiscal do fechamento de ${esc(mes)}`)}${ola} Segue <b>em anexo (PDF)</b> a nota fiscal do fechamento de <b>${esc(im.nome)}</b> referente a ${esc(mes)}.`)
+      + ficha([["Imobiliária", String(im.nome ?? "")], ["Referência", mes], ["Nota fiscal", nf?.numero ? `nº ${nf.numero}` : "em anexo"], ["Valor", reais(valor)]])
+      + bloco(`<span style="font-size:13px;color:${SUAVE}">A fatura e o boleto deste fechamento foram enviados no e-mail anterior.</span>`), true);
+    return { assunto: `Nota fiscal do fechamento de ${mes} | ${im.nome}`, html,
+      texto: `${o.teste ? "[E-MAIL DE TESTE] " : ""}Olá${nome ? ", " + nome : ""}. Segue em anexo a nota fiscal${nf?.numero ? " nº " + nf.numero : ""} do fechamento de ${im.nome} referente a ${mes}.\n\nRenova Vistorias · Financeiro` };
+  }
+  const lista = [o.fatura ? "a fatura" : "", o.boleto ? "o boleto" : "", o.nota ? "a nota fiscal" : ""].filter(Boolean);
+  const juntos = lista.length > 1 ? lista.slice(0, -1).join(", ") + " e " + lista[lista.length - 1] : (lista[0] ?? "");
+  const frase = (juntos ? `${lista.length > 1 ? "Seguem" : "Segue"} <b>em anexo (PDF)</b> ${juntos}.` : "Os documentos estão no portal.")
+    + (o.nota ? "" : " <b>A nota fiscal será enviada em outro e-mail assim que for emitida.</b>");
+  const html = casca(`Fechamento de ${mes}: ${lista.map((x) => x.replace(/^(a|o) /, "")).join(", ") || "documentos"}.`,
+    bloco(`${tag}${selo("FECHAMENTO APROVADO", PETROLEO)}${titulo(`Documentos do fechamento de ${esc(mes)}`)}${ola} O fechamento de <b>${esc(im.nome)}</b> referente a ${esc(mes)} foi aprovado. ${frase}`)
+    + ficha([["Imobiliária", String(im.nome ?? "")], ["Referência", mes], ["Valor", reais(valor)], ["Vencimento", venc], ["Nota fiscal", o.nota ? (nf?.numero ? `nº ${nf.numero}` : "em anexo") : "será enviada depois"]])
     + (cob?.link ? botao("Pagar por boleto ou Pix", String(cob.link), PETROLEO) : "")
-    + botao("Ver a fatura no portal", `${PORTAL}/`, MAR)
+    + botao("Conferir no portal", `${PORTAL}/`, MAR)
     + bloco(`<span style="font-size:13px;color:${SUAVE}">Em caso de divergência, responda este e-mail antes do vencimento.</span>`), true);
-  const texto = `${teste ? "[E-MAIL DE TESTE] " : ""}Olá${nome ? ", " + nome : ""}. O fechamento de ${im.nome} referente a ${mes} foi aprovado.\n\nValor: ${reais(valor)}${venc ? `\nVencimento: ${venc}` : ""}\n${temNota ? "Em anexo: boleto e nota fiscal." : "Em anexo: boleto. A nota fiscal será enviada em outro e-mail assim que for emitida."}\nA fatura detalhada está no portal: ${PORTAL}/${cob?.link ? `\nPagamento (boleto ou Pix): ${cob.link}` : ""}\n\nRenova Vistorias · Financeiro`;
+  const texto = `${o.teste ? "[E-MAIL DE TESTE] " : ""}Olá${nome ? ", " + nome : ""}. O fechamento de ${im.nome} referente a ${mes} foi aprovado.\n\nValor: ${reais(valor)}${venc ? `\nVencimento: ${venc}` : ""}\nEm anexo: ${lista.map((x) => x.replace(/^(a|o) /, "")).join(", ") || "nenhum documento"}.${o.nota ? "" : "\nA nota fiscal será enviada em outro e-mail assim que for emitida."}\nPortal: ${PORTAL}/${cob?.link ? `\nPagamento (boleto ou Pix): ${cob.link}` : ""}\n\nRenova Vistorias · Financeiro`;
   return { assunto: `Fechamento de ${mes} | ${im.nome}`, html, texto };
+}
+
+const TIPO_FAT: Record<string, string> = { ENTRADA: "Entrada", SAIDA: "Saída", REVISTORIA: "Revistoria", CONSTATACAO: "Constatação", TELHADO: "Telhado", AVULSA: "Avulsa" };
+/** Fatura do fechamento em PDF (mesmos dados da "Fatura (PDF)" do portal: linhas cobradas, descontos, taxa e total). */
+// deno-lint-ignore no-explicit-any
+export async function faturaPdf(lote: any, im: any, linhas: any[]): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create(); const f = await pdf.embedFont(StandardFonts.Helvetica); const fb = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const L = 595.28, A = 841.89, M = 40; const marinho = rgb(0.094, 0.184, 0.314), cinza = rgb(0.37, 0.42, 0.49), linhaCor = rgb(0.86, 0.89, 0.93), fundo = rgb(0.96, 0.97, 0.98), verde = rgb(0.06, 0.43, 0.43);
+  // só caracteres que a fonte padrão do PDF tem
+  const limpo = (t: unknown) => String(t ?? "").replace(/[‐-―]/g, "-").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").replace(/[^\x20-\x7E -ÿ]/g, "").trim();
+  // deno-lint-ignore no-explicit-any
+  const cabe = (t: string, fonte: any, tam: number, larg: number) => { let x = limpo(t); if (fonte.widthOfTextAtSize(x, tam) <= larg) return x; while (x.length > 1 && fonte.widthOfTextAtSize(x + "...", tam) > larg) x = x.slice(0, -1); return x + "..."; };
+  const dia = (t: unknown) => { const x = String(t ?? "").slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(x) ? x.split("-").reverse().join("/") : limpo(t).slice(0, 10); };
+  const mes = mesExtenso(String(lote.mes)); const cob = lote.cobranca ?? null;
+  const sub = linhas.reduce((s, r) => s + Number(r.valor_manual ?? 0) + Number(r.moveis ?? 0), 0);
+  const desc = Number(lote.desconto_valor ?? 0), descP = Number(lote.desconto_portal ?? 0), taxa = Number(cob?.taxa ?? 0);
+  const total = (lote.total != null ? Number(lote.total) : sub - desc) - descP;
+  const aPagar = taxa && cob?.valor ? Number(cob.valor) : total;
+  const venc = diaBr(cob?.vencimento ?? lote.pix?.vencimento ?? lote.vencimento);
+  const num = `FAT-${String(lote.mes).replace("-", "")}-${String(lote.imob_id).slice(0, 12).toUpperCase()}`;
+  let pg = pdf.addPage([L, A]); let y = A;
+  // deno-lint-ignore no-explicit-any
+  const txt = (t: string, x: number, yy: number, tam = 9, fonte: any = f, cor = marinho) => pg.drawText(limpo(t), { x, y: yy, size: tam, font: fonte, color: cor });
+  // deno-lint-ignore no-explicit-any
+  const dir = (t: string, xDir: number, yy: number, tam = 9, fonte: any = f, cor = marinho) => { const x = limpo(t); pg.drawText(x, { x: xDir - fonte.widthOfTextAtSize(x, tam), y: yy, size: tam, font: fonte, color: cor }); };
+  // cabeçalho
+  pg.drawRectangle({ x: 0, y: A - 62, width: L, height: 62, color: marinho }); pg.drawRectangle({ x: 0, y: A - 66, width: L, height: 4, color: verde });
+  txt("Renova", M, A - 38, 20, fb, rgb(1, 1, 1)); txt("VISTORIAS · FINANCEIRO", M + 78, A - 36, 8, f, rgb(0.79, 0.82, 0.89));
+  dir(`Nº ${num}`, L - M, A - 30, 10, fb, rgb(1, 1, 1)); dir(`Emissão: ${new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}`, L - M, A - 46, 8.5, f, rgb(0.79, 0.82, 0.89));
+  y = A - 96; txt("Fatura de serviços", M, y, 17, fb); y -= 15; txt(`Vistorias imobiliárias · fechamento de ${mes}`, M, y, 9.5, f, cinza);
+  if (venc) { dir(`Vencimento: ${venc}`, L - M, A - 92, 10.5, fb); }
+  if (lote.aprovado) dir(`Aprovada pela imobiliária${lote.aprovado_em ? " em " + dia(lote.aprovado_em) : ""}`, L - M, A - 107, 8.5, fb, verde);
+  // prestador e tomador
+  y -= 18; const hCx = 62; pg.drawRectangle({ x: M, y: y - hCx, width: L - 2 * M, height: hCx, color: fundo });
+  const meio = L / 2 + 6;
+  txt("Prestador", M + 10, y - 14, 8.5, fb); txt("RENOVA GESTÃO DE SERVIÇOS IMOBILIÁRIOS LTDA", M + 10, y - 26, 8); txt("CNPJ 31.821.337/0001-93", M + 10, y - 37, 8, f, cinza); txt("Av. Ipanema, 348 · Sala 01 · Vila Nova Sorocaba · Sorocaba/SP", M + 10, y - 48, 7.5, f, cinza);
+  const cnpjT = String(im.extra?.cnpj ?? im.cnpj ?? "");
+  txt("Tomador", meio, y - 14, 8.5, fb); txt(cabe(String(im.extra?.razao_social || im.nome || lote.imob_id), f, 8, L - M - meio - 10), meio, y - 26, 8);
+  if (cnpjT) txt(`CNPJ ${cnpjT}`, meio, y - 37, 8, f, cinza); if (im.cidade || im.regiao) txt(String(im.cidade || im.regiao), meio, y - (cnpjT ? 48 : 37), 8, f, cinza);
+  y -= hCx + 18;
+  // tabela
+  const cData = M + 4, cImov = M + 58, cTipo = M + 322, dM2 = M + 412, dVal = M + 468, dMov = L - M - 4; const lImov = cTipo - cImov - 8;
+  const cabecalho = () => { pg.drawRectangle({ x: M, y: y - 5, width: L - 2 * M, height: 17, color: marinho }); const br = rgb(1, 1, 1);
+    txt("Data", cData, y, 8, fb, br); txt("Imóvel", cImov, y, 8, fb, br); txt("Tipo", cTipo, y, 8, fb, br); dir("M2", dM2, y, 8, fb, br); dir("Valor", dVal, y, 8, fb, br); dir("Móveis", dMov, y, 8, fb, br); y -= 18; };
+  const novaPagina = () => { pg = pdf.addPage([L, A]); y = A - M - 8; };
+  cabecalho();
+  for (const r of linhas) {
+    if (y < M + 30) { novaPagina(); cabecalho(); }
+    txt(dia(r.inicio), cData, y, 8); txt(cabe(String(r.imovel ?? ""), f, 8, lImov), cImov, y, 8);
+    txt(r.frustrada ? "Frustrada" : (TIPO_FAT[String(r.tipo)] ?? limpo(r.tipo)), cTipo, y, 8); dir(String(r.m2 ?? r.m2_txt ?? ""), dM2, y, 8, f, cinza);
+    dir(reais(r.valor_manual), dVal, y, 8, fb); if (Number(r.moveis ?? 0)) dir(reais(r.moveis), dMov, y, 8);
+    pg.drawLine({ start: { x: M, y: y - 4 }, end: { x: L - M, y: y - 4 }, thickness: 0.5, color: linhaCor }); y -= 14;
+  }
+  // totais
+  const porTipo = new Map<string, number>(); for (const r of linhas) { const k = r.frustrada ? "Frustrada" : (TIPO_FAT[String(r.tipo)] ?? limpo(r.tipo)); porTipo.set(k, (porTipo.get(k) ?? 0) + 1); }
+  const resumo: [string, string][] = [[`${linhas.length} vistorias (${[...porTipo].map(([k, n]) => `${k}: ${n}`).join(" · ")})`, reais(sub)]];
+  if (desc) resumo.push([`Desconto${lote.desconto_desc ? " · " + lote.desconto_desc : ""}`, `- ${reais(desc)}`]);
+  if (descP) resumo.push([`Desconto${lote.desconto_pct ? " de " + String(Number(lote.desconto_pct)).replace(".", ",") + "%" : ""}${lote.desconto_motivo ? " · " + lote.desconto_motivo : ""}`, `- ${reais(descP)}`]);
+  if (taxa) resumo.push([`Taxa do boleto${cob?.com_nota ? " e da nota fiscal" : ""}`, `+ ${reais(taxa)}`]);
+  if (y < M + 40 + resumo.length * 15 + 70) novaPagina();
+  y -= 8; const xT = L / 2 - 20;
+  for (const [a, b] of resumo) { txt(cabe(a, f, 8.5, L - M - xT - 80), xT, y, 8.5, f, cinza); dir(b, L - M - 6, y, 9, fb); pg.drawLine({ start: { x: xT, y: y - 5 }, end: { x: L - M, y: y - 5 }, thickness: 0.5, color: linhaCor }); y -= 16; }
+  pg.drawRectangle({ x: xT - 6, y: y - 8, width: L - M - xT + 6, height: 22, color: marinho }); txt("TOTAL A PAGAR", xT, y - 1, 9.5, fb, rgb(1, 1, 1)); dir(reais(aPagar), L - M - 6, y - 2, 12, fb, rgb(1, 1, 1));
+  y -= 36; txt("Pagamento", M, y, 11, fb); y -= 14;
+  txt(`Pagamento${venc ? " até " + venc : ""}, ${lote.pix && !cob ? "por Pix" : "por boleto bancário ou Pix"}, conforme o contrato.`, M, y, 8.5); y -= 12;
+  txt("Em caso de atraso, a partir do dia seguinte ao vencimento: multa de 2% e juros de 1% ao mês.", M, y, 8.5); y -= 16;
+  txt("Relatório detalhado das vistorias disponível no Portal Renova (Financeiro), onde cada linha pode ser conferida e comentada.", M, y, 7.5, f, cinza);
+  const pags = pdf.getPages(); pags.forEach((p, k) => { const t = `Renova Vistorias · ${num} · página ${k + 1} de ${pags.length}`; p.drawText(limpo(t), { x: M, y: 22, size: 7, font: f, color: cinza }); });
+  return await pdf.save();
 }
 
 export function montarEmail(e: DadosEmail): { assunto: string; html: string; texto: string } {
