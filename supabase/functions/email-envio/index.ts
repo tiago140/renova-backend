@@ -155,6 +155,41 @@ Deno.serve(async (req) => {
       }
       return json({ ok: true, enviados: ok, falhas });
     }
+    if (acao === "fechamento_docs") {
+      // Documentos do fechamento aprovado, pela caixa do financeiro: boleto e nota fiscal em anexo (PDF).
+      // `para` (lista) = envio de teste só para esses endereços; sem `para`, vai aos contatos do cadastro
+      // (responsável financeiro, gestor da operação e dono; na falta, o e-mail financeiro).
+      const mes = String(corpo?.mes ?? ""), imob = String(corpo?.imob ?? "");
+      if (!/^\d{4}-\d{2}$/.test(mes) || !imob) throw new ErroHttp(400, "Informe mes (AAAA-MM) e imob.");
+      const [{ data: lote }, { data: im }] = await Promise.all([
+        admin.from("portal_lotes").select("mes,imob_id,total,desconto_portal,aprovado,cobranca,nota_fiscal,pix,vencimento").eq("mes", mes).eq("imob_id", imob).maybeSingle(),
+        admin.from("portal_imobiliarias").select("id,nome,email_fin,contato_fin_nome,contato_fin_email,contato_op_email,contato_dono_email").eq("id", imob).maybeSingle()]);
+      if (!lote || !im) throw new ErroHttp(404, "Fechamento não encontrado.");
+      const teste = Array.isArray(corpo?.para) && corpo.para.length > 0;
+      if (!teste && !lote.aprovado) throw new ErroHttp(400, "O fechamento ainda não foi aprovado.");
+      const ehEmail = (x: unknown) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(x ?? "").trim());
+      const dest = [...new Set((teste ? corpo.para : [im.contato_fin_email, im.contato_op_email, im.contato_dono_email]).map((x: unknown) => String(x ?? "").trim().toLowerCase()).filter(ehEmail))] as string[];
+      if (!dest.length && !teste) for (const x of String(im.email_fin ?? "").split(/[;,\s]+/)) if (ehEmail(x)) dest.push(x.toLowerCase());
+      if (!dest.length) throw new ErroHttp(400, "Cadastre os contatos da imobiliária (financeiro, operação ou dono) para enviar os documentos.");
+      const m = montarFechamentoDocs(lote, im, teste);
+      const baixar = async (u: string | null | undefined, nome: string): Promise<Anexo | null> => {
+        if (!u || !/^https:\/\//.test(u)) return null;
+        try {
+          const r = await fetch(u, { signal: AbortSignal.timeout(20000) }); if (!r.ok) return null;
+          const b = new Uint8Array(await r.arrayBuffer());
+          if (b.length < 5 || b.length > 8_000_000 || String.fromCharCode(...b.slice(0, 4)) !== "%PDF") return null;
+          return { filename: nome, content: b, contentType: "application/pdf" };
+        } catch { return null; }
+      };
+      const ref = `${im.nome} ${mes}`.replace(/[^\w .-]+/g, "-");
+      const anexos = (await Promise.all([
+        baixar(lote.cobranca?.boleto, `Boleto ${ref}.pdf`),
+        baixar(lote.nota_fiscal?.pdf, `Nota fiscal ${lote.nota_fiscal?.numero ?? ""} ${ref}.pdf`.replace(/\s+/g, " ")),
+      ])).filter(Boolean) as Anexo[];
+      let ok = 0; const falhou: string[] = [];
+      for (const para of dest) { try { await enviarTitan("financeiro", para, m.assunto, m.texto, m.html, anexos); ok++; } catch (e) { falhou.push(e instanceof Error ? e.message : String(e)); } }
+      return json({ ok: falhou.length === 0, enviados: ok, falhas: falhou.length, erros: falhou.slice(0, 3), anexos: anexos.map((a) => a.filename), teste });
+    }
     throw new ErroHttp(400, "Ação desconhecida.");
   } catch (e) {
     const status = e instanceof ErroHttp ? e.status : 500;
@@ -228,6 +263,31 @@ function nps(token: string) {
 <tr><td style="font-size:13px;color:${SUAVE};padding:0 4px 10px">De 0 a 10, quanto você recomendaria a Renova Vistorias? É só tocar na nota.</td></tr>
 <tr><td><table cellpadding="0" cellspacing="0" align="center"><tr>${cel}</tr></table></td></tr>
 <tr><td style="font-size:11px;color:${SUAVE};padding:6px 4px 0"><span style="float:left">Nada provável</span><span style="float:right">Muito provável</span></td></tr></table></td></tr>`;
+}
+
+const reais = (v: unknown) => "R$ " + Number(v ?? 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const mesExtenso = (m: string) => `${MESES[Number(m.slice(5, 7)) - 1] ?? m} de ${m.slice(0, 4)}`;
+const diaBr = (d: unknown) => { const t = String(d ?? "").slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(t) ? t.split("-").reverse().join("/") : ""; };
+/** E-mail dos documentos do fechamento aprovado (caixa do financeiro). */
+// deno-lint-ignore no-explicit-any
+export function montarFechamentoDocs(lote: any, im: any, teste = false): { assunto: string; html: string; texto: string } {
+  const mes = mesExtenso(String(lote.mes)); const cob = lote.cobranca ?? null; const nf = lote.nota_fiscal ?? null;
+  const valor = cob?.valor ?? (Number(lote.total ?? 0) - Number(lote.desconto_portal ?? 0));
+  const venc = diaBr(cob?.vencimento ?? lote.vencimento);
+  const temNota = !!(nf?.pdf && !["ERRO", "ERROR", "CANCELED"].includes(nf.status));
+  const nome = primeiroNome(im.contato_fin_nome);
+  const frase = temNota
+    ? "Seguem <b>em anexo (PDF)</b> o boleto e a nota fiscal. A fatura detalhada, com todas as vistorias do mês, está no portal."
+    : "Segue <b>em anexo (PDF)</b> o boleto. A fatura detalhada, com todas as vistorias do mês, está no portal. <b>A nota fiscal será enviada em outro e-mail assim que for emitida.</b>";
+  const html = casca(`Fechamento de ${mes}: boleto${temNota ? ", nota fiscal" : ""} e fatura.`,
+    bloco(`${teste ? selo("E-MAIL DE TESTE", LAR) + " " : ""}${selo("FECHAMENTO APROVADO", PETROLEO)}${titulo(`Documentos do fechamento de ${esc(mes)}`)}${nome ? `Olá, ${esc(nome)}.` : "Olá."} O fechamento de <b>${esc(im.nome)}</b> referente a ${esc(mes)} foi aprovado. ${frase}`)
+    + ficha([["Imobiliária", String(im.nome ?? "")], ["Referência", mes], ["Valor", reais(valor)], ["Vencimento", venc], ["Nota fiscal", temNota ? (nf.numero ? `nº ${nf.numero}` : "em anexo") : "será enviada depois"]])
+    + (cob?.link ? botao("Pagar por boleto ou Pix", String(cob.link), PETROLEO) : "")
+    + botao("Ver a fatura no portal", `${PORTAL}/`, MAR)
+    + bloco(`<span style="font-size:13px;color:${SUAVE}">Em caso de divergência, responda este e-mail antes do vencimento.</span>`), true);
+  const texto = `${teste ? "[E-MAIL DE TESTE] " : ""}Olá${nome ? ", " + nome : ""}. O fechamento de ${im.nome} referente a ${mes} foi aprovado.\n\nValor: ${reais(valor)}${venc ? `\nVencimento: ${venc}` : ""}\n${temNota ? "Em anexo: boleto e nota fiscal." : "Em anexo: boleto. A nota fiscal será enviada em outro e-mail assim que for emitida."}\nA fatura detalhada está no portal: ${PORTAL}/${cob?.link ? `\nPagamento (boleto ou Pix): ${cob.link}` : ""}\n\nRenova Vistorias · Financeiro`;
+  return { assunto: `Fechamento de ${mes} | ${im.nome}`, html, texto };
 }
 
 export function montarEmail(e: DadosEmail): { assunto: string; html: string; texto: string } {
