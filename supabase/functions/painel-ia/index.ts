@@ -2478,7 +2478,7 @@ async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: 
 
 async function completarLote(admin: SupabaseClient, vistoriaId: string): Promise<Json> {
   const inicio = Date.now(); const memo: Memo = new Map();
-  let ok = 0, igual = 0, falhou = 0;
+  let ok = 0, igual = 0, falhou = 0; let cheio = false;
   const v = await carregarVistoria(admin, vistoriaId);
   if (/^(saida|revistoria)$/.test(semAcento(texto(v.tipo)))) throw new ErroHttp(400, "A correção completa pelas fotos vale para entrada e constatação.");
   while (Date.now() - inicio < COMPLETAR_FOLEGO_MS) {
@@ -2498,7 +2498,10 @@ async function completarLote(admin: SupabaseClient, vistoriaId: string): Promise
       if (situacao === "ok") ok++; else if (situacao === "igual") igual++; else falhou++;
       const { error: em } = await admin.rpc("rv_completar_marcar", { p_vistoria: vistoriaId, p_item: itemId, p_situacao: situacao, p_erro: erro });
       if (em) console.error("painel-ia: rv_completar_marcar", em);
+      if (situacao === "repetir") cheio = true;
     }));
+    // a IA pediu para esperar (limite por minuto): respira antes da próxima rodada em vez de martelar
+    if (cheio) { cheio = false; await new Promise((r) => setTimeout(r, 6000)); }
   }
   return { ok: true, feitos: ok, iguais: igual, falhas: falhou, ms: Date.now() - inicio };
 }
