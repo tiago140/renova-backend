@@ -16,11 +16,26 @@ returns boolean language sql stable security definer set search_path = '' as $$
       or exists (select 1 from public.gestores g where lower(g.email) = public.app_meu_email())
 $$;
 
+-- A mesma conferência de email_vistoriador_ok(), sem o limitador público (que grava): app_pode_baixar() é STABLE e
+-- roda em transação só de leitura (PostgREST e Storage); gravando, falhava com "read-only transaction" (HTTP 405)
+-- para o vistoriador que baixa a vistoria de um colega (06/12/2026). Quem chama já está logado (e-mail do JWT).
+create or replace function public.rv_email_eh_vistoriador(p_email text)
+returns boolean language sql stable security definer set search_path = '' as $$
+  with e as (select lower(trim(coalesce(p_email, ''))) as v)
+  select e.v ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' and e.v not like '%@pendente.local' and (
+      e.v like '%@renovavistoria.com.br'
+      or exists (select 1 from public.portal_agenda a where lower(trim(a.vist_email)) = e.v)
+      or exists (select 1 from public.portal_membros m where lower(trim(m.email)) = e.v and coalesce(m.ativo, true))
+      or exists (select 1 from public.gestores g where lower(trim(g.email)) = e.v))
+  from e
+$$;
+revoke all on function public.rv_email_eh_vistoriador(text) from public, anon, authenticated;
+
 -- Vistoriador da Renova (pode buscar a entrada feita por outro vistoriador).
 create or replace function public.app_pode_baixar()
 returns boolean language sql stable security definer set search_path = '' as $$
   select public.app_eh_gestor()
-      or public.email_vistoriador_ok(public.app_meu_email())
+      or public.rv_email_eh_vistoriador(public.app_meu_email())
       or (public.app_meu_email() like '%@pendente.local'
           and exists (select 1 from auth.users u
                       where lower(u.email) = public.app_meu_email() and u.email_confirmed_at is not null))
