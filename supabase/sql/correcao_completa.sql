@@ -1,0 +1,7 @@
+-- Correção completa pelas fotos, no servidor (Tiago, 07/12/2026). Aplicado em produção pela migração
+-- `correcao_completa_fila`. Objetos: tabela rv_completar_fila; funções rv_completar_interno, rv_completar_disparar,
+-- rv_completar_pegar, rv_completar_marcar, rv_completar_pedir, rv_completar_situacao; cron `renova-completar` (30 s).
+-- Quem trabalha a fila: função painel-ia, ação completar_lote (backend/supabase/functions/painel-ia/index.ts).
+-- O texto vigente de cada item COM FOTO vai para a NOVA junto das fotos; o resultado entra em rv_correcoes como
+-- correção da IA de fato, "aplicada" (a conferir). Só entrada e constatação; liberadas ficam fora.
+-- A definição completa está na migração (supabase_migrations) com o mesmo nome.

@@ -2409,8 +2409,8 @@ async function descreverUmaVez(admin: SupabaseClient, email: string, vistoriaId:
 
 /** "Descrever com IA" na correção (Tiago, 27/11/2026): escreve o texto do item do zero pelas fotos e pelos campos, como o
  *  "Descrever" do app (mesmo núcleo, _compartilhado/vistoria.ts). Só devolve o texto: quem revisa confere e salva. */
-async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, itemId: string): Promise<Json> {
-  const c = await carregar(admin, vistoriaId);
+async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, itemId: string, textoAtual = "", memo?: Memo): Promise<Json> {
+  const c = await carregar(admin, vistoriaId, memo);
   const s = c.v.snapshot;
   const item = lista(s.itens).find((i) => texto(i?.id) === itemId);
   if (!item) throw new ErroHttp(404, "Item não encontrado nesta vistoria.");
@@ -2430,6 +2430,8 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   const coresNota = !corLocador ? blocoCoresLocador({ nota: (c.cores ?? {}).nota }, nomeItem, tipo) : "";
   const pedido = validar({
     modo: "descrever", tipoVistoria: tipo, ambiente: nomeAmb.slice(0, 200), item: nomeItem.slice(0, 200),
+    // correção completa: o que o vistoriador já escreveu vai junto ("aproveite o que for correto") e a NOVA continua dali
+    ...(textoAtual.trim() ? { textoAtual: textoAtual.trim().slice(0, 6000) } : {}),
     quantidade: Math.max(1, Math.min(9999, Math.round(Number(item.quantidade) || 1))),
     material: texto(item.material).slice(0, 200), pintura: texto(item.pintura).slice(0, 200),
     cor: (corLocador || texto(item.cor)).slice(0, 200), estado: texto(item.estado).slice(0, 200),
@@ -2443,7 +2445,62 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   const r = await executarItem(chave, pedido);
   if (ehFalha(r)) throw new ErroHttp(r.status, r.mensagem);
   const corpo = r.corpo as Json;
-  return { ok: true, texto: texto(corpo.texto), avisos: textosDeLista(corpo.avisos), cor_locador: corLocador || null, fotos: imgs.length };
+  return { ok: true, texto: texto(corpo.texto), avisos: textosDeLista(corpo.avisos), cor_locador: corLocador || null, fotos: imgs.length, ambiente: nomeAmb, item: nomeItem };
+}
+
+// ===== Correção completa pelas fotos, no servidor (Tiago, 07/12/2026) =====
+// Cada item COM FOTO da vistoria é descrito pela NOVA olhando as fotos e partindo do que o vistoriador já escreveu
+// (item sem texto é escrito do zero). O resultado entra em rv_correcoes como correção da IA de FATO, "aplicada": fica
+// "a conferir" e quem revisa aceita ou desfaz item por item. Roda inteiro no servidor (fila rv_completar_fila, disparada
+// por rv_completar_disparar via pg_net/pg_cron): não depende da aba do navegador aberta. Só entrada e constatação —
+// na saída o texto do item é o que mudou em relação à entrada, outra conversa.
+const COMPLETAR_PARALELO = 6;
+const COMPLETAR_FOLEGO_MS = 95_000;
+
+async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: string, memo: Memo): Promise<"ok" | "igual"> {
+  const c = await carregar(admin, vistoriaId, memo);
+  const item = lista(c.v.snapshot.itens).find((i) => texto(i?.id) === itemId);
+  if (!item) throw new ErroHttp(404, "Item não encontrado nesta vistoria.");
+  const vigente = (c.vigentes.get(itemId) ?? texto(item.descricao)).trim();
+  const r = await descreverItemPainel(admin, vistoriaId, itemId, vigente, memo);
+  const novo = texto(r.texto).trim();
+  if (!novo) throw new ErroHttp(502, "A IA não devolveu texto para este item.");
+  if (novo === vigente) return "igual";
+  const { error } = await admin.from("rv_correcoes").insert({
+    vistoria_id: vistoriaId, item_id: itemId, ambiente: texto(r.ambiente), item: texto(r.item),
+    texto_original: vigente, texto_corrigido: novo, por: "IA", origem: "ia", situacao: "aplicada", tipo: "fato",
+    alteracoes: [{ tipo: "fato", de: "", para: "", motivo: vigente ? "correção completa pelas fotos (continuou o texto do vistoriador)" : "item sem texto: descrito pelas fotos" }],
+    avisos: r.avisos ?? [],
+  });
+  if (error) { console.error("painel-ia: completar gravar", error); throw new ErroHttp(500, "Não foi possível gravar o texto do item."); }
+  return "ok";
+}
+
+async function completarLote(admin: SupabaseClient, vistoriaId: string): Promise<Json> {
+  const inicio = Date.now(); const memo: Memo = new Map();
+  let ok = 0, igual = 0, falhou = 0;
+  const v = await carregarVistoria(admin, vistoriaId);
+  if (/^(saida|revistoria)$/.test(semAcento(texto(v.tipo)))) throw new ErroHttp(400, "A correção completa pelas fotos vale para entrada e constatação.");
+  while (Date.now() - inicio < COMPLETAR_FOLEGO_MS) {
+    const { data: itens, error } = await admin.rpc("rv_completar_pegar", { p_vistoria: vistoriaId, p_n: COMPLETAR_PARALELO });
+    if (error) { console.error("painel-ia: rv_completar_pegar", error); throw new ErroHttp(500, "Não foi possível ler a fila da correção completa."); }
+    const ids = (Array.isArray(itens) ? itens : []).map((x) => texto(typeof x === "string" ? x : (x as Json)?.item_id ?? (x as Json)?.rv_completar_pegar)).filter(Boolean);
+    if (!ids.length) break;
+    await Promise.all(ids.map(async (itemId) => {
+      let situacao = "ok"; let erro: string | null = null;
+      try { situacao = await completarItem(admin, vistoriaId, itemId, memo); }
+      catch (e) {
+        const st = e instanceof ErroHttp ? e.status : 500;
+        erro = (e instanceof Error ? e.message : String(e)).slice(0, 300);
+        // sem foto no servidor não adianta repetir; o resto (limite da IA, rede) volta para a fila até 3 tentativas
+        situacao = st === 400 || st === 404 ? "sem_foto" : "repetir";
+      }
+      if (situacao === "ok") ok++; else if (situacao === "igual") igual++; else falhou++;
+      const { error: em } = await admin.rpc("rv_completar_marcar", { p_vistoria: vistoriaId, p_item: itemId, p_situacao: situacao, p_erro: erro });
+      if (em) console.error("painel-ia: rv_completar_marcar", em);
+    }));
+  }
+  return { ok: true, feitos: ok, iguais: igual, falhas: falhou, ms: Date.now() - inicio };
 }
 
 Deno.serve(async (req) => {
@@ -2523,6 +2580,10 @@ Deno.serve(async (req) => {
         await conferirLimiteGestor(admin, email);
         return json(await descreverUmaVez(admin, email, vistoriaId, itemId));
       }
+      case "completar_lote":
+        // disparada pelo banco (rv_completar_disparar, com o segredo); o master também pode chamar direto
+        if (email !== "servidor-ia" && !master) throw new ErroHttp(403, "A correção completa é disparada pelo painel (só o ADM master).");
+        return json(await completarLote(admin, vistoriaId));
       case "pendentes": {
         const { data, error } = await admin.rpc("rv_ia_situacao", { p_vistoria_id: vistoriaId });
         if (error) throw new ErroHttp(500, "Não foi possível ler a situação da IA.");
