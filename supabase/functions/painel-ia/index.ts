@@ -73,6 +73,10 @@ const MAX_FOTOS_ITEM = 6;
 const MAX_FOTOS_ENTRADA = 2; // nível 3 na saída: até 2 fotos da entrada por item
 const MAX_FOTOS_MEDIDOR = 2;
 const MAX_BYTES_FOTO = 3_500_000;
+// Foto pesada (as do iPhone até 07/12/2026 vinham com 12 MP, 2,5 a 5 MB, e sem a versão da IA): abrir uma dessas para
+// reduzir aqui estoura o limite de processamento da função (erro 546) e derruba a revisão inteira. Acima disso, a foto
+// não é aberta: vai a miniatura do app no lugar.
+const BYTES_FOTO_PESADA = 1_200_000;
 const MAX_TEXTO_GERAL = 60_000;
 const LADO_NIVEL2 = 512;
 const LADO_NIVEL3 = 1024;
@@ -714,6 +718,7 @@ async function baixarFoto(admin: SupabaseClient, caminho: string, lado: number, 
     }
   } else {
     r = await tentar(caminho);
+    if (r && r.b.length > BYTES_FOTO_PESADA) r = await tentar(miniaturaDe(caminho)); // pesada: não abre (ver BYTES_FOTO_PESADA)
     const menor = r && orc ? await reduzirNoServidor(r.b, lado, orc) : null;
     if (menor) r = { b: menor, t: "image/jpeg" };
     // sem tempo para reduzir: a original custa caro (até ~2,4 mil tokens) e pesa na memória —
@@ -2008,7 +2013,12 @@ async function fotoDoBucket(admin: SupabaseClient, bucket: string, caminho: stri
     let b = new Uint8Array(await data.arrayBuffer());
     let t = tipoImagem(b);
     if (!t) continue;
-    const menor = await reduzirNoServidor(b, LADO_FOTO_CONTESTACAO, orc);
+    if (b.length > BYTES_FOTO_PESADA && bucket === BUCKET && p === caminho) { // pesada: não abre; vai a miniatura do app
+      const mini = await admin.storage.from(bucket).download(miniaturaDe(caminho));
+      if (mini.error || !mini.data) continue;
+      b = new Uint8Array(await mini.data.arrayBuffer()); t = tipoImagem(b); if (!t) continue;
+    }
+    const menor = b.length > BYTES_FOTO_PESADA ? null : await reduzirNoServidor(b, LADO_FOTO_CONTESTACAO, orc);
     if (menor) { b = menor; t = "image/jpeg"; }
     if (b.length <= MAX_BYTES_FOTO) return { data: base64(b), tipo: t };
   }
