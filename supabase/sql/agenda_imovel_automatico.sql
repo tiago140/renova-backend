@@ -1,0 +1,5 @@
+-- Aplicado no banco em 08/12/2026 (migration agenda_imovel_automatico).
+-- Todo agendamento que entra sem imóvel do cadastro único (agenda externa, arquivo JSON/Excel, planilha) ganha o imóvel
+-- na hora: rv_imovel_da_agenda() acha o que já existe (mesma imobiliária e mesmo endereço) ou cadastra um novo, e o
+-- gatilho rv_agenda_imovel (antes de inserir/alterar em portal_agenda) preenche imovel_id. Falha no cadastro do imóvel
+-- nunca impede o agendamento.
