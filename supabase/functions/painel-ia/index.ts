@@ -90,7 +90,7 @@ const BUCKET = "vistorias";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Versões dos prompts: mudou o prompt, muda a chave de cache (veredito/texto antigo não é reaproveitado).
 const VERSAO_FOTO = "f1";
-const VERSAO_TEXTO = "t9"; // t9: mancha só vista na foto é ignorada, pintura nova não é trocada por mancha, quantidade contada nas fotos entra quando falta; t8: cores só as do app (metal "cromado" existe; pintura "cromo" → "cinza crômio"; "bege" em parede/teto/porta/janela → "areia"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
+const VERSAO_TEXTO = "t10"; // t10: seguro fiança e afins — peça em bom estado não ganha defeito pela foto; t9: mancha só vista na foto é ignorada, pintura nova não é trocada por mancha, quantidade contada nas fotos entra quando falta; t8: cores só as do app (metal "cromado" existe; pintura "cromo" → "cinza crômio"; "bege" em parede/teto/porta/janela → "areia"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
 // Lote: orçamento de tempo por chamada da função (a Edge Function tem limite de parede) e tamanho do lote.
 const LOTE_TEMPO_MS = 45_000;
 const LOTE_MAX_PEDIDOS = 200;
@@ -202,6 +202,7 @@ Agora você VÊ o item. Vale mais que os LIMITES da seção 15 sobre fotos (os o
 - Defeito visível na foto que o texto não cita — risco, trinca, fissura, umidade, mofo, descascado, quebrado, solto, faltando, amassado, oxidado, sujeira impregnada: escreva no texto no formato do padrão (o quê, onde, tamanho aproximado quando der) e ajuste o estado de conservação ao que a foto mostra. Cada um vai em "alteracoes" com tipo "fato" e motivo "defeito na foto" — o revisor confere estes.
 - MANCHA (Tiago, 10/12/2026): mancha ou sujeira leve vista só na foto, que o vistoriador não escreveu, NÃO entra no texto e NÃO vira apontamento: ignore. Pintura escrita como "nova" continua "nova" mesmo que a foto mostre manchas; não troque, não aponte, não suavize. Só entra mancha que o próprio vistoriador citou (mantenha como ele escreveu).
 - QUANTIDADE (Tiago, 10/12/2026): se o texto não traz a quantidade de um componente contável (tomadas, interruptores, janelas, portas, lâmpadas, torneiras, ralos…), conte nas fotos e escreva a quantidade que você contou (motivo "foto"). Se o vistoriador já escreveu a quantidade, mantenha a dele.
+- BOM ESTADO NA GARANTIA (Tiago, 10/12/2026): em garantia que pede tudo novo (Seguro fiança, Título, Credaluga, Loft, CredPago, Garantidora), item ou peça que o vistoriador escreveu "em bom estado" (maçaneta, puxador, tomada…) não ganha defeito pela foto: mantenha "em bom estado". Só aponte se o dano for evidente e grave.
 - Na SAÍDA e na REVISTORIA, defeito visto na foto que não está no texto da ENTRADA é mudança: escreva com o reparo no imperativo (motivo "defeito na foto").
 - Nunca melhore o estado nem tire defeito, quantidade, reparo ou veredito que o vistoriador escreveu porque a foto não mostra: a foto pode não pegar tudo.
 - TODO item e componente precisa de estado de conservação. Se a foto mostra o item/componente sem defeito aparente e o texto não diz o estado, escreva "em bom estado" (motivo "foto"). Com defeito aparente, o estado que a foto mostra ("com desgastes", "danificado"…) e o defeito (motivo "defeito na foto").
@@ -1773,19 +1774,27 @@ const GARANTIAS_NOVO: Record<string, string> = {
   fianca: "Seguro fiança", titulo: "Título de capitalização", credaluga: "Credaluga", loft: "Loft", credpago: "CredPago", garantidora: "Garantidora",
 };
 const PALAVRA_PROIBIDA = /(^|[^\p{L}])(velh[oa]s?|usad[oa]s?|danificad[oa]s?|desgastad[oa]s?)(?![\p{L}])/iu;
+// Setorização (Tiago, 10/12/2026): em SOROCABA, área externa pode ter uso (não vira apontamento) e a interna precisa
+// ser nova, sem detalhes: a lista de palavras é ampliada (envelhecida, rachadura, trincada, quebrada, descascando, lasca).
+// Nas demais regiões fica a regra de sempre (velho, usado, danificado, desgastado, em qualquer ambiente).
+const PALAVRA_PROIBIDA_SOROCABA = /(^|[^\p{L}])(velh[oa]s?|usad[oa]s?|danificad[oa]s?|desgastad[oa]s?|envelhecid[oa]s?|rachadur[ao]s?|rachad[oa]s?|trincad[oa]s?|quebrad[oa]s?|descascand[oa]|descascad[oa]s?|lascas?|lascad[oa]s?)(?![\p{L}])/iu;
+const AMBIENTE_EXTERNO = /(externa|externo|fachada|fundos|quintal|garagem|terra[cç]o|cobertura|telhado|cal[cç]ada|muro|jardim|port[aã]o|[aá]rea de servi[cç]o|lavanderia descoberta)/i;
 async function achadosDaGarantia(admin: SupabaseClient, v: Vistoria, vigentes: Map<string, string>): Promise<Achado[]> {
   const tipo = semAcento(texto(v.tipo));
   if (tipo !== "entrada" && tipo !== "constatacao") return [];
   // A garantia escolhida na vistoria (app) vale; sem ela, a do agendamento.
   let cod = texto(v.snapshot?.vistoria?.garantia).trim().toLowerCase();
-  if (!cod) {
+  let grupo = "";
+  {
     const { data: av } = await admin.from("app_vistorias").select("agenda_id").eq("id", v.id).maybeSingle();
     const ag = texto(av?.agenda_id);
     if (ag) {
-      const { data: g } = await admin.from("portal_agenda").select("garantia").eq("id", ag).maybeSingle();
-      cod = texto(g?.garantia).trim().toLowerCase();
+      const { data: g } = await admin.from("portal_agenda").select("garantia, grupo").eq("id", ag).maybeSingle();
+      grupo = semAcento(texto(g?.grupo)).trim().toUpperCase();
+      if (!cod) cod = texto(g?.garantia).trim().toLowerCase();
     }
   }
+  const sorocaba = grupo === "SOROCABA";
   const nome = GARANTIAS_NOVO[cod];
   if (!nome) return [];
   const s = v.snapshot;
@@ -1794,9 +1803,10 @@ async function achadosDaGarantia(admin: SupabaseClient, v: Vistoria, vigentes: M
   for (const i of lista(s.itens)) {
     const id = texto(i.id);
     const txt = vigentes.get(id) ?? texto(i.descricao);
-    const m = txt.match(PALAVRA_PROIBIDA);
-    if (!m) continue;
     const a = ambientes.find((x) => texto(x.id) === texto(i.ambiente_id));
+    if (sorocaba && AMBIENTE_EXTERNO.test(`${texto(a?.nome)} ${texto(a?.complemento)}`)) continue;
+    const m = txt.match(sorocaba ? PALAVRA_PROIBIDA_SOROCABA : PALAVRA_PROIBIDA);
+    if (!m) continue;
     const rot = `${[texto(a?.nome), texto(a?.complemento)].filter(Boolean).join(" ")} › ${texto(i.nome)}`;
     out.push({ origem: "regra", tipo: "garantia", gravidade: "alta", item_id: id, ambiente_id: texto(i.ambiente_id),
       descricao: `${rot}: garantia ${nome} pede tudo novo, mas o texto diz "${m[2]}". Confirme se é dano real ou troque a palavra.` });
