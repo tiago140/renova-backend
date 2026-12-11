@@ -1,0 +1,41 @@
+# Índice das Edge Functions por área
+
+Gerado a partir de `supabase/functions/`. Pastas que começam com `_` são código compartilhado.
+
+- `acesso-imob` → portal
+- `agenda-app` → painel-rv
+- `agenda-drive` → painel-rv
+- `agenda-push` → painel-rv
+- `api-integracao` → geral
+- `asaas` → geral
+- `boas-vindas-imob` → portal
+- `cadastro` → geral
+- `cadastro-cliente` → geral
+- `cadastro-imob-link` → portal
+- `campo` → app
+- `comparativo-nova` → geral
+- `corretora` → portal
+- `descrever-item` → geral
+- `devolucao` → geral
+- `email-envio` → geral
+- `entrada-agenda` → painel-rv
+- `equipe` → painel-rv
+- `financeiro` → financeiro
+- `fixin` → geral
+- `geocodificar` → geral
+- `identificar-item` → geral
+- `imob-usuarios` → portal
+- `integracao-parceiros` → geral
+- `intel-dados` → geral
+- `ler-foto` → app
+- `ler-laudo` → painel-rv
+- `nova-api` → geral
+- `painel-ia` → ia
+- `painel-laudo-dados` → painel-rv
+- `painel-publico` → painel-rv
+- `planilha-pdf` → geral
+- `push-avisar` → app
+- `rescisao` → portal
+- `sync-drive` → app
+- `treino-importar` → backup-teste
+- `whatsapp` → geral
