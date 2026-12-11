@@ -1,83 +1,41 @@
 # Índice dos scripts SQL por área
 
-Gerado automaticamente pelo nome do arquivo. Os arquivos não foram movidos (outros documentos citam os caminhos). A área é uma indicação: confira antes de usar.
+Os arquivos não foram movidos (outros documentos citam os caminhos). A área foi definida pelo nome do arquivo e revisada à mão para os scripts que não eram óbvios. Se um script estiver na área errada, corrija aqui.
 
-## app (5)
+## app (17)
 - `app_desempenho.sql`
+- `app_limpeza_dia_calendario.sql`
 - `aviso_cadastros.sql`
 - `avisos_app.sql`
 - `avisos_leitura_rapida.sql`
+- `cancelar_pelo_app.sql`
+- `fotos_conferencia_servidor.sql`
+- `frustrada_desfazer.sql`
+- `geocodificar.sql`
 - `gps_app_todos.sql`
+- `gps_horario_checkin.sql`
+- `guess_importar_zip.sql`
+- `nuvem_app.sql`
+- `reenvio_vistoria.sql`
+- `revistoria_app.sql`
+- `visita_frustrada.sql`
+- `zip_entrada.sql`
 
-## financeiro (3)
+## crm (1)
+- `campanha_nova_renova.sql`
+
+## financeiro (4)
+- `financeiro_dia6_dia12.sql`
 - `liberar_com_nota.sql`
 - `notas_livres.sql`
 - `telhado_cobranca.sql`
 
-## geral (40)
-- `atribuicao_auto.sql`
-- `cad_vist_parecidos.sql`
-- `cadastro_cliente.sql`
-- `cancelar_pelo_app.sql`
-- `cancelar_sem_motivo.sql`
-- `chaves_condominio.sql`
-- `codigo_cliente.sql`
-- `correcao_area.sql`
-- `correcao_completa.sql`
-- `correcao_concluida_libera.sql`
-- `correcoes_empate.sql`
-- `edicao_apos_liberar.sql`
-- `emails_por_setor.sql`
-- `emails_selecao.sql`
-- `erros_internos.sql`
-- `frustrada_desfazer.sql`
-- `geocodificar.sql`
-- `gestor_lista_explicita.sql`
-- `gps_horario_checkin.sql`
-- `guess_importar_zip.sql`
-- `imovel_obrigatorio.sql`
-- `indicadores.sql`
-- `integracao_parceiros.sql`
-- `itens_novos.sql`
-- `liberacao_baixos_medios.sql`
-- `liberar_nao_concluida_controle.sql`
-- `nuvem_app.sql`
-- `orcamento_devolucao.sql`
+## geral (1)
 - `pacote_2026_11_28_tarde.sql`
-- `padrao_escrita_miguel.sql`
-- `partes_cpf_completo.sql`
-- `pre_orcamento_classificado.sql`
-- `publico_limites.sql`
-- `renomear_ambiente.sql`
-- `reordenar_ambientes.sql`
-- `saida_classificacao_conferida.sql`
-- `substituir_textos.sql`
-- `visao_geral.sql`
-- `visita_frustrada.sql`
-- `zip_entrada.sql`
 
-## ia (60)
-- `aceite_vistoria.sql`
-- `agenda_edicao_so_tiago.sql`
-- `apagar_vistoria_teste.sql`
+## ia (26)
 - `api_nova_reserva_uso.sql`
-- `app_limpeza_dia_calendario.sql`
-- `assinatura_renova_signatario.sql`
-- `auditoria_alteracoes.sql`
-- `avaliacao_vistoriador.sql`
-- `avisos_vistoria.sql`
-- `avisos_vistoria_todos.sql`
-- `cadastro_vistoriador.sql`
-- `campanha_nova_renova.sql`
 - `correcao_nova_lote.sql`
-- `equipe_vistoria.sql`
-- `equipe_vistoria_seguranca.sql`
-- `equipe_vistoria_teste.sql`
-- `financeiro_dia6_dia12.sql`
-- `fotos_conferencia_servidor.sql`
-- `garantia_credaluga.sql`
-- `garantia_do_laudo.sql`
-- `garantia_editar.sql`
 - `ia_agora_chave_valida.sql`
 - `ia_autonoma.sql`
 - `ia_custo_ajuste.sql`
@@ -97,31 +55,18 @@ Gerado automaticamente pelo nome do arquivo. Os arquivos não foram movidos (out
 - `ia_uma_execucao_por_item.sql`
 - `ia_validar_estado.sql`
 - `ia_vazamento.sql`
-- `imob_autonomia.sql`
 - `inteligencia_dados.sql`
-- `juntar_vistoriador.sql`
-- `liberacao_ia_partes_garantia.sql`
-- `midias_painel.sql`
 - `nova_autonomia.sql`
 - `nova_biblioteca.sql`
 - `nova_menos_apontamentos.sql`
-- `padrao_regiao_piracicaba.sql`
-- `reenvio_vistoria.sql`
-- `regioes_vistoriadores.sql`
-- `reiniciar_contestacao.sql`
-- `restaurar_vistoria.sql`
-- `revistoria_app.sql`
-- `treino_vistoriador.sql`
-- `vistoria_controle.sql`
-- `vistoria_inicial.sql`
-- `vistoria_web.sql`
-- `vistorias_painel.sql`
-- `vistorias_painel_tabela.sql`
+- `padrao_escrita_miguel.sql`
 
-## painel-rv (52)
+## painel-rv (99)
+- `aceite_vistoria.sql`
 - `agenda_app.sql`
 - `agenda_cores_pintura.sql`
 - `agenda_drive_obs.sql`
+- `agenda_edicao_so_tiago.sql`
 - `agenda_editar_apos_subir.sql`
 - `agenda_extras.sql`
 - `agenda_horario_livre_lista.sql`
@@ -130,9 +75,19 @@ Gerado automaticamente pelo nome do arquivo. Os arquivos não foram movidos (out
 - `agenda_vist_nome.sql`
 - `agendamento_base.sql`
 - `ambientes_painel.sql`
+- `apagar_vistoria_teste.sql`
 - `assinatura_desenhada.sql`
+- `assinatura_renova_signatario.sql`
 - `assinaturas_renova.sql`
+- `atribuicao_auto.sql`
+- `avaliacao_vistoriador.sql`
+- `avisos_vistoria.sql`
+- `avisos_vistoria_todos.sql`
+- `cad_vist_parecidos.sql`
+- `cadastro_vistoriador.sql`
 - `cancelar_agendamento.sql`
+- `cancelar_sem_motivo.sql`
+- `chaves_condominio.sql`
 - `chaves_do_laudo.sql`
 - `codigo_revist.sql`
 - `contestacao_duas_partes.sql`
@@ -144,16 +99,33 @@ Gerado automaticamente pelo nome do arquivo. Os arquivos não foram movidos (out
 - `contestacao_prazo_resposta.sql`
 - `contestacao_procede.sql`
 - `contestacao_resposta_v2.sql`
+- `correcao_area.sql`
+- `correcao_completa.sql`
+- `correcao_concluida_libera.sql`
 - `correcao_liberacao_equipe.sql`
+- `correcoes_empate.sql`
 - `data_laudo_gestor.sql`
+- `edicao_apos_liberar.sql`
 - `equipe_historico_app.sql`
 - `equipe_troca_lider.sql`
+- `equipe_vistoria.sql`
+- `equipe_vistoria_seguranca.sql`
+- `equipe_vistoria_teste.sql`
 - `exclusoes_laudo.sql`
 - `frustrada_painel.sql`
+- `garantia_credaluga.sql`
+- `garantia_do_laudo.sql`
+- `garantia_editar.sql`
+- `imovel_obrigatorio.sql`
+- `itens_novos.sql`
+- `juntar_vistoriador.sql`
 - `laudo_data_alterada.sql`
 - `laudo_fora_do_automatico.sql`
 - `laudo_pdf_versao_reservada.sql`
 - `laudo_pregerado.sql`
+- `liberacao_baixos_medios.sql`
+- `liberacao_ia_partes_garantia.sql`
+- `liberar_nao_concluida_controle.sql`
 - `links_do_laudo.sql`
 - `links_do_laudo_na_revisao.sql`
 - `master_libera_so_concluida.sql`
@@ -164,25 +136,50 @@ Gerado automaticamente pelo nome do arquivo. Os arquivos não foram movidos (out
 - `medidores_por_laudo.sql`
 - `medidores_posicao.sql`
 - `medidores_servidor.sql`
+- `midias_painel.sql`
 - `operacao.sql`
 - `operacao_2.sql`
+- `orcamento_devolucao.sql`
+- `padrao_regiao_piracicaba.sql`
 - `painel_rv.sql`
+- `partes_cpf_completo.sql`
+- `pre_orcamento_classificado.sql`
 - `refazer_correcoes.sql`
 - `refazer_feito_reabrir.sql`
+- `regioes_vistoriadores.sql`
+- `reiniciar_contestacao.sql`
+- `renomear_ambiente.sql`
+- `reordenar_ambientes.sql`
 - `replicar_agendamento.sql`
+- `restaurar_vistoria.sql`
 - `rv_escrita_so_por_rpc.sql`
+- `saida_classificacao_conferida.sql`
+- `substituir_textos.sql`
+- `treino_vistoriador.sql`
+- `vistoria_controle.sql`
+- `vistoria_inicial.sql`
+- `vistoria_web.sql`
+- `vistorias_painel.sql`
+- `vistorias_painel_tabela.sql`
 
-## portal (22)
+## portal (30)
+- `cadastro_cliente.sql`
 - `cadastro_imob_link.sql`
+- `codigo_cliente.sql`
 - `edicao_imob_admin.sql`
+- `emails_por_setor.sql`
+- `emails_selecao.sql`
 - `fechamento_docs_email.sql`
+- `imob_autonomia.sql`
 - `imob_editar_agendamento.sql`
 - `imob_inclui_ambiente_item.sql`
 - `imob_niveis.sql`
 - `imobs_apagadas.sql`
 - `imovel_sem_mistura_entre_imobs.sql`
 - `imovel_separado_por_imob.sql`
+- `indicadores.sql`
 - `indices_pessoa.sql`
+- `integracao_parceiros.sql`
 - `laudo_contrato_e_avisos.sql`
 - `liberacao_auto_por_imob.sql`
 - `masters_permissoes.sql`
@@ -195,8 +192,13 @@ Gerado automaticamente pelo nome do arquivo. Os arquivos não foram movidos (out
 - `rescisao_partes_atribuicao.sql`
 - `rescisao_termo_chaves.sql`
 - `rescisao_whatsapp_fixin.sql`
+- `visao_geral.sql`
 
-## seguranca (3)
+## seguranca (7)
+- `auditoria_alteracoes.sql`
+- `erros_internos.sql`
 - `funcoes_sem_anon.sql`
+- `gestor_lista_explicita.sql`
+- `publico_limites.sql`
 - `seguranca_1.sql`
 - `seguranca_2.sql`
