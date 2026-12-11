@@ -1,7 +1,7 @@
 -- APP_SYNC_ESTADO: resumo de sincronização de cada celular (Android e iPhone) para a gerência (pedido do Tiago, 11/12/2026).
 -- O app grava, no máximo 1x por minuto, uma linha por usuário e aparelho (upsert por id). Melhor esforço: sem a tabela o app ignora o erro.
 -- Só números e nomes técnicos (nenhum dado de cliente, endereço ou foto). Formato: renova-app/docs/SYNC_ESTADO.md.
--- Aditivo: tabela nova e políticas novas. Nada existente muda. NÃO aplicado: aguarda o "pode aplicar" do Tiago.
+-- Aditivo: tabela nova e políticas novas. Nada existente muda. APLICADO em 11/12/2026 (com o "pode aplicar" do Tiago), projeto Painel Gestão.
 
 create table if not exists public.app_sync_estado (
   id text primary key,
@@ -27,6 +27,7 @@ create table if not exists public.app_sync_estado (
 create index if not exists app_sync_estado_atualizado on public.app_sync_estado (atualizado_em desc);
 
 alter table public.app_sync_estado enable row level security;
+revoke all on table public.app_sync_estado from anon;
 
 -- O vistoriador só grava a própria linha (insert e update, pois o app faz upsert).
 drop policy if exists app_sync_estado_insert on public.app_sync_estado;
