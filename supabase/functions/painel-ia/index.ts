@@ -2518,6 +2518,132 @@ async function completarLote(admin: SupabaseClient, vistoriaId: string): Promise
   return { ok: true, feitos: ok, iguais: igual, falhas: falhou, ms: Date.now() - inicio };
 }
 
+// ---------------------------------------------------------------------------
+// Mobília e planejados (Fechamentos das imobiliárias): olha as fotos de quarto/dormitório/suíte, sala e cozinha e diz
+// se o imóvel tem móveis e/ou planejados. Resultado em rv_ia_mobilia (ia_mobilia.sql); a cobrança é decidida no portal.
+// Custo: Haiku (modelo da rota painel_foto), fotos de ~512 px, no máximo 8 fotos numa chamada só, cache pelo SHA-256 das
+// fotos (mesmas fotos = nenhuma chamada), custo em rv_ia_custos (item_id "mobilia"). Nenhum dado de pessoa é guardado.
+const VERSAO_MOBILIA = "m1";
+const AMBIENTES_MOBILIA = /\b(quarto|dormitorio|suite|sala|cozinha)/;
+const MAX_FOTOS_AMBIENTE_MOBILIA = 2;
+const MAX_FOTOS_MOBILIA = 8;
+
+const REGRAS_MOBILIA = `Você olha fotos de dormitórios, salas e cozinhas de um imóvel e diz se ele tem MÓVEIS e/ou PLANEJADOS. Responda só o que se vê nas fotos.
+- planejados: marcenaria sob medida e fixa — armário embutido ou roupeiro até o teto, armário de cozinha sob medida, painel de TV ou bancada/estante feitos sob medida, cabeceira ou closet embutidos.
+- moveis: móveis soltos do morador — cama, colchão, sofá, mesa, cadeiras, guarda-roupa de módulos soltos, estante, rack, criado-mudo, e também geladeira/fogão só valem como móveis se houver outros móveis (eletrodoméstico sozinho NÃO conta).
+- Armário simples de cozinha de fábrica (modulado), prateleiras ou pia com gabinete NÃO são planejados, a menos que pareçam claramente feitos sob medida.
+- Na dúvida, responda false e confiança baixa. Não descreva pessoas, documentos ou objetos pessoais; no resumo cite só o tipo de móvel e o ambiente.`;
+
+const ESQUEMA_MOBILIA = {
+  type: "object",
+  properties: {
+    tem_moveis: { type: "boolean" },
+    tem_planejados: { type: "boolean" },
+    confianca: { type: "number" },
+    ambientes_vistos: { type: "array", items: { type: "string" } },
+    resumo: { type: "string" },
+  },
+  required: ["tem_moveis", "tem_planejados", "confianca", "ambientes_vistos", "resumo"],
+  additionalProperties: false,
+};
+
+/** Detecta mobília de UMA vistoria. forcar = refaz mesmo com o mesmo conjunto de fotos. */
+async function detectarMobilia(admin: SupabaseClient, vistoriaId: string, forcar = false): Promise<Json> {
+  const pol = await politicaIa();
+  if (pol.bloqueado) throw new ErroHttp(429, pol.motivo || "Teto do mês da IA atingido; nenhuma chamada nova agora.");
+  const v = await carregarVistoria(admin, vistoriaId);
+  const s = v.snapshot ?? {};
+  const ambientes = lista(s.ambientes).filter((a) =>
+    AMBIENTES_MOBILIA.test(semAcento([texto(a?.nome), texto(a?.complemento)].filter(Boolean).join(" "))));
+  const itens = lista(s.itens);
+  const porItem = await fotosPorItem(admin, v);
+  const escolhidas: { f: FotoItem; amb: string }[] = [];
+  const ambientesComFoto = new Set<string>();
+  for (const a of ambientes) {
+    const nome = [texto(a?.nome), texto(a?.complemento)].filter(Boolean).join(" ");
+    const fotos = itens.filter((i) => texto(i.ambiente_id) === texto(a.id))
+      .flatMap((i) => porItem.get(texto(i.id)) ?? [])
+      .filter((f) => f.caminho)
+      .sort((x, y) => (y.nitidez ?? 0) - (x.nitidez ?? 0))
+      .slice(0, MAX_FOTOS_AMBIENTE_MOBILIA);
+    for (const f of fotos) escolhidas.push({ f, amb: nome });
+    if (fotos.length) ambientesComFoto.add(nome);
+  }
+  const usadas = escolhidas.slice(0, MAX_FOTOS_MOBILIA);
+  const resultado = async (r: Json, chave: string | null, modelo: string) => {
+    const { error } = await admin.from("rv_ia_mobilia").upsert({
+      vistoria_id: vistoriaId, tem_moveis: r.tem_moveis === true, tem_planejados: r.tem_planejados === true,
+      confianca: Math.max(0, Math.min(1, Number(r.confianca) || 0)), evidencia: r.evidencia ?? {}, chave, modelo,
+      atualizado_em: new Date().toISOString(),
+    }, { onConflict: "vistoria_id" });
+    if (error) {
+      console.error("painel-ia: rv_ia_mobilia", error.message);
+      throw new ErroHttp(500, "Não foi possível gravar o resultado da mobília.");
+    }
+  };
+  if (!usadas.length) {
+    const r = { tem_moveis: false, tem_planejados: false, confianca: 0, evidencia: { motivo: "sem_fotos", ambientes_vistos: [], fotos: 0 } };
+    await resultado(r, null, "nenhum");
+    return { ok: true, vistoria_id: vistoriaId, sem_fotos: true, ...r };
+  }
+  const chave = await sha256Hex(`${VERSAO_MOBILIA}|${usadas.map((x) => idFoto(x.f)).sort().join(",")}`);
+  if (!forcar) {
+    const { data: ant } = await admin.from("rv_ia_mobilia").select("chave, tem_moveis, tem_planejados, confianca, evidencia, modelo")
+      .eq("vistoria_id", vistoriaId).maybeSingle();
+    if (ant && ant.chave === chave) return { ok: true, vistoria_id: vistoriaId, fonte: "cache", ...ant };
+  }
+  const a = novoAmbiente(admin, pol, vistoriaId, "mobilia");
+  const conteudo: unknown[] = [];
+  let n = 0;
+  for (let i = 0; i < usadas.length; i += PARALELO_FOTOS) {
+    const lote = usadas.slice(i, i + PARALELO_FOTOS);
+    const imgs = await Promise.all(lote.map((x) => baixarFoto(admin, x.f.caminho!, LADO_NIVEL2, a.orc, true)));
+    lote.forEach((x, k) => {
+      const img = imgs[k];
+      if (!img) return;
+      n++;
+      conteudo.push({ type: "text", text: `Foto ${n} — ${x.amb}` });
+      conteudo.push({ type: "image", source: { type: "base64", media_type: img.tipo, data: img.data } });
+    });
+  }
+  if (!n) throw new ErroHttp(502, "Não foi possível abrir as fotos da vistoria agora. Tente de novo.");
+  conteudo.push({ type: "text", text: `Responda só JSON {tem_moveis, tem_planejados, confianca (0 a 1), ambientes_vistos, resumo}. Fotos: ${n}.` });
+  const modelo = modeloPara(pol, "painel_foto");
+  const r = await chamarIa({
+    rota: "painel_foto", nivel: 2, modelo, modo: pol.modo_efetivo, system: REGRAS_MOBILIA, esquema: ESQUEMA_MOBILIA,
+    esforco: "low", pensamento: "desligado", maxTokens: modelo === HAIKU ? 500 : 1500, timeoutMs: TIMEOUT_FOTO_MS,
+    conteudo, vistoriaId, itemId: "mobilia", gasto: a.gasto,
+  });
+  if (r.recusada || !r.json) throw new ErroHttp(502, "A IA não conseguiu avaliar as fotos desta vistoria.");
+  const j = r.json;
+  const vistos = [...new Set(lista(j.ambientes_vistos).map((x) => texto(x)).filter(Boolean))].slice(0, 12);
+  const evidencia = {
+    ambientes_vistos: vistos.length ? vistos : [...ambientesComFoto], fotos: n, resumo: texto(j.resumo).slice(0, 400),
+    custo_brl: Math.round(a.gasto.brl * 10000) / 10000,
+  };
+  const final = { tem_moveis: j.tem_moveis === true, tem_planejados: j.tem_planejados === true, confianca: Number(j.confianca) || 0, evidencia };
+  await resultado(final, chave, r.modelo);
+  return { ok: true, vistoria_id: vistoriaId, fonte: "ia", modelo: r.modelo, ...final };
+}
+
+/** Disparo automático: processa as vistorias da fila (rv_ia_mobilia_pendentes), poucas por chamada. */
+async function mobiliaRodar(admin: SupabaseClient, limite = 5): Promise<Json> {
+  const { data, error } = await admin.rpc("rv_ia_mobilia_pendentes", { p_limite: limite });
+  if (error) throw new ErroHttp(500, "Não foi possível ler a fila da mobília.");
+  const feitas: string[] = [];
+  const falhas: { vistoria_id: string; erro: string }[] = [];
+  for (const l of (data ?? []) as { vistoria_id: string }[]) {
+    try {
+      await detectarMobilia(admin, l.vistoria_id);
+      feitas.push(l.vistoria_id);
+    } catch (e) {
+      falhas.push({ vistoria_id: l.vistoria_id, erro: e instanceof Error ? e.message : "erro" });
+      if (e instanceof ErroHttp && e.status === 429) break;
+    }
+  }
+  return { feitas: feitas.length, falhas };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ erro: "Use POST." }, 405);
@@ -2568,6 +2694,10 @@ Deno.serve(async (req) => {
     if (acao === "lote_colher") return json({ ok: true, ...(await loteColher(admin)) });
     if (acao === "lote_rodar") return json({ ok: true, ...(await loteRodar(admin)) });
     if (acao === "agora_rodar") return json({ ok: true, ...(await agoraRodar(admin)) });
+    if (acao === "mobilia_rodar") {
+      if (email !== "servidor-ia" && !master) throw new ErroHttp(403, "A fila da mobília roda pelo servidor ou pelo ADM master.");
+      return json({ ok: true, ...(await mobiliaRodar(admin, Math.min(Number(b?.limite) || 5, 10))) });
+    }
 
     const vistoriaId = texto(b?.vistoria_id);
     if (!UUID.test(vistoriaId)) throw new ErroHttp(400, "Informe a vistoria (vistoria_id).");
@@ -2579,6 +2709,9 @@ Deno.serve(async (req) => {
         await conferirLimiteGestor(admin, email);
         return await revisarItem(admin, email, vistoriaId, itemId, b.forcar === true);
       }
+      case "detectar_mobilia":
+        await conferirLimiteGestor(admin, email);
+        return json(await detectarMobilia(admin, vistoriaId, b.forcar === true));
       case "revisar_geral":
         await conferirLimiteGestor(admin, email);
         return await revisarGeral(admin, email, vistoriaId);

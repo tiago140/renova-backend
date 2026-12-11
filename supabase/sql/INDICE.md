@@ -42,6 +42,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `ia_custo_ajuste.sql`
 - `ia_custos.sql`
 - `ia_custos_2.sql`
+- `ia_mobilia.sql` (mobília e planejados detectados pela IA; view portal_vistorias_vid; **ainda não aplicado**)
 - `ia_descrever_uma_vez.sql`
 - `ia_intervencao.sql`
 - `ia_invasiva_agora.sql`
