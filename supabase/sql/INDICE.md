@@ -17,6 +17,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `guess_importar_zip.sql`
 - `nuvem_app.sql`
 - `reenvio_vistoria.sql`
+- `reenvio_vistoria_que_nao_chegou.sql`
 - `revistoria_app.sql`
 - `visita_frustrada.sql`
 - `zip_entrada.sql`
