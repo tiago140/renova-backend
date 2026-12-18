@@ -1824,6 +1824,33 @@ async function achadosDaGarantia(admin: SupabaseClient, v: Vistoria, vigentes: M
   return out;
 }
 
+/** Peças de banheiro que as fotos já mostram (vereditos guardados por foto) mas que não têm item na vistoria. */
+async function itensFaltantesPelasFotos(admin: SupabaseClient, v: Vistoria, fotos: Map<string, FotoItem[]>): Promise<Achado[]> {
+  const PECAS: { nome: string; foto: RegExp; item: RegExp }[] = [
+    { nome: "vaso sanitário", foto: /\b(vaso|bacia)\b/, item: /\b(vaso|bacia)\b/ },
+    { nome: "box ou chuveiro", foto: /\b(box|chuveiro|ducha)\b/, item: /\b(box|chuveiro|ducha)\b/ },
+  ];
+  const out: Achado[] = [];
+  const itens = lista(v.snapshot?.itens);
+  for (const a of lista(v.snapshot?.ambientes)) {
+    if (!/^(banheiro|lavabo|wc)\b/.test(semAcento(texto(a.nome)))) continue;
+    const doAmb = itens.filter((i) => texto(i.ambiente_id) === texto(a.id));
+    const shas = [...new Set(doAmb.flatMap((i) => (fotos.get(texto(i.id)) ?? []).map((f) => f.sha256)).filter(Boolean))];
+    if (!shas.length) continue;
+    const { data, error } = await admin.from("rv_ia_foto_veredito").select("sha256, motivo").in("sha256", shas.slice(0, 200));
+    if (error || !data?.length) continue;
+    const motivos = data.map((d) => semAcento(texto((d as Json).motivo)));
+    for (const peca of PECAS) {
+      if (doAmb.some((i) => peca.item.test(semAcento(texto(i.nome))))) continue;
+      const n = motivos.filter((m) => peca.foto.test(m)).length;
+      if (!n) continue;
+      out.push({ origem: "regra", tipo: "item_faltando", gravidade: "alta", ambiente_id: texto(a.id),
+                 descricao: `${texto(a.nome)}: ${n} ${n === 1 ? "foto mostra" : "fotos mostram"} ${peca.nome}, mas não há item para ele. Crie o item e descreva.` });
+    }
+  }
+  return out;
+}
+
 /** O funil da revisão geral: regras + uma passada da IA no texto inteiro + medidores/chaves. */
 async function funilGeral(a: Ambiente, c: Carga): Promise<SaidaFunil> {
   const { pol, funil, gasto } = a;
@@ -1831,6 +1858,7 @@ async function funilGeral(a: Ambiente, c: Carga): Promise<SaidaFunil> {
   const entrada = c.entrada?.v ?? null;
   const modeloGeral = modeloPara(pol, "painel_geral");
   const achados = regras(v, entrada, c.fotos, c.vigentes);
+  achados.push(...await itensFaltantesPelasFotos(a.admin, v, c.fotos).catch((e) => { console.error("painel-ia: itens pelas fotos", e); return [] as Achado[]; }));
   achados.push(...await achadosDaGarantia(a.admin, v, c.vigentes).catch((e) => { console.error("painel-ia: garantia", e); return [] as Achado[]; }));
 
   // Uma passada da IA no texto inteiro (Haiku no econômico).
