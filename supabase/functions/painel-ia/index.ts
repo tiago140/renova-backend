@@ -1610,6 +1610,16 @@ function regras(v: Vistoria, entrada: Vistoria | null, fotos: Map<string, FotoIt
       achados.push({ origem: "regra", tipo: "ambiente_vazio", gravidade: "alta", ambiente_id: texto(a.id),
                      descricao: `${nomeAmb(a)}: ambiente sem nenhum item.` });
     }
+    // Banheiro, lavabo e WC têm vaso sanitário: sem item "vaso" e sem o vaso no texto de nenhum item, ele ficou sem
+    // registro (18/12/2026: só 4 em cada 10 banheiros de entrada traziam o vaso).
+    if (doAmb.length && /^(banheiro|lavabo|wc)\b/.test(semAcento(texto(a.nome)))) {
+      const citaVaso = doAmb.some((i) => /\b(vaso|bacia)\b|^sanitario/.test(
+        semAcento(`${texto(i.nome)} ${vigentes.get(texto(i.id)) ?? texto(i.descricao)} ${texto(i.ficha)}`)));
+      if (!citaVaso) {
+        achados.push({ origem: "regra", tipo: "item_faltando", gravidade: "alta", ambiente_id: texto(a.id),
+                       descricao: `${nomeAmb(a)}: falta o vaso sanitário (nenhum item nem descrição cita o vaso).` });
+      }
+    }
     for (const i of doAmb) {
       const id = texto(i.id);
       const rot = `${nomeAmb(a)} › ${texto(i.nome)}`;
