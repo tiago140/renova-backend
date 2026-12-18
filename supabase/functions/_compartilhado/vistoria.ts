@@ -6,6 +6,7 @@
 //  - nova-api (API pública com chave; formato público próprio, ver docs/API_NOVA.md).
 // Nada aqui grava o conteúdo dos pedidos (texto, fotos): só loga o uso (tokens, tempo).
 
+import { tipoSemReparoNoTexto, tirarReparoDaEntrada } from "./sem_reparo_entrada.ts";
 import { blocoPadraoImob, termosDoPadrao } from "./padrao_imob.ts";
 import { chamarAnthropic, ehFalha, falha, type FalhaIa, MODELO, sha256Curto, textoBruto, type Uso, usoDe } from "./anthropic.ts";
 import { gravarCacheComparar, HAIKU, lerCacheComparar, modeloPara, type Origem, politicaIa, registrarCusto, sha256Hex } from "./custos.ts";
@@ -920,11 +921,19 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
   if (dados.stop_reason === "max_tokens") return falha(502, "A resposta da IA veio incompleta. Tente de novo.");
 
   const json = textoDaResposta(dados);
-  const resultado = texto(json?.texto);
+  let resultado = texto(json?.texto);
   if (!resultado) return falha(502, "A IA respondeu fora do formato esperado. Tente de novo.");
 
   const alteracoes = pedido.modo === "corrigir" ? listaDeAlteracoes(json?.alteracoes) : [];
   const avisos = listaDeTextos(json?.avisos);
+  // ENTRADA nunca leva reparo no texto (Tiago, 14/12/2026): o defeito fica, a ordem de reparo sai.
+  if (tipoSemReparoNoTexto(pedido.tipoVistoria)) {
+    const sem = tirarReparoDaEntrada(resultado);
+    if (sem.removidos.length) {
+      resultado = sem.texto;
+      avisos.push(`Entrada não leva reparo: tirei "${sem.removidos.join('"; "')}" do texto. O defeito continua descrito.`);
+    }
+  }
   if (cortouPorOrcamento) avisos.unshift(AVISO_MINIMO);
   if (pedido.modo === "corrigir") {
     for (const n of numerosPerdidos(pedido.textoAtual, resultado)) {
