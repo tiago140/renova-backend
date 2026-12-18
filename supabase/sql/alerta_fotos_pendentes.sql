@@ -1,0 +1,3 @@
+-- Alerta: vistoria concluída/enviada com fotos que não chegaram há mais de 15 min (aviso à equipe, 1 por 6 h). Aditivo.
+-- Aplicado como migração alerta_fotos_pendentes_15min; cron renova-alerta-fotos-pendentes (*/10).
+-- Ver a definição da função em rv_alerta_fotos_pendentes() no banco.
