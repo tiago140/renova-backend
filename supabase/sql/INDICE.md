@@ -61,6 +61,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `nova_autonomia.sql`
 - `nova_biblioteca.sql`
 - `nova_menos_apontamentos.sql`
+- `nova_tudo.sql` (feedback, sugestões e suporte, anexos por 30 dias; escrito, aguarda aplicar)
 - `padrao_escrita_miguel.sql`
 
 ## painel-rv (99)
