@@ -123,7 +123,7 @@ const TIPO_ACHADO_GARANTIA = "garantia";
 //     do revisor (o banco marca assim quando há "defeito na foto" nas alterações).
 const TEXTO_PROPOSTO = { ligado: true, exigirAceitar: false };
 // D3. Gravidade da regra do banheiro sem vaso (sem foto). "alta" trava a liberação automática até alguém resolver.
-const GRAVIDADE_BANHEIRO_SEM_VASO: "alta" | "media" | "baixa" = "alta";
+const GRAVIDADE_BANHEIRO_SEM_VASO: "alta" | "media" | "baixa" = "media"; // Tiago (20/12/2026): só aponta, não trava a liberação
 const FOLGA_INVENTARIO_MS = 30_000;
 const INVENTARIO_PEDIDO_MIN_MS = 20_000;
 const BUCKET = "vistorias";

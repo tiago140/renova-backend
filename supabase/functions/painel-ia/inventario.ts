@@ -200,7 +200,7 @@ export interface AchadoInv {
 /** Gravidade dos apontamentos do inventário (decisão do Tiago pendente: "alta" trava a liberação automática até alguém
  *  resolver). itemFaltandoFixo vale para peça fixa do imóvel ou essencial no ambiente (vaso no banheiro, pia na cozinha). */
 export const GRAVIDADE_INVENTARIO: { itemFaltandoFixo: "alta" | "media" | "baixa"; itemFaltandoOutros: "alta" | "media" | "baixa"; naoDescrito: "alta" | "media" | "baixa" } =
-  { itemFaltandoFixo: "alta", itemFaltandoOutros: "media", naoDescrito: "media" };
+  { itemFaltandoFixo: "media", itemFaltandoOutros: "media", naoDescrito: "media" };
 
 /** Confiança mínima para virar apontamento; abaixo dela (e a partir de CONF_AVISO) vira aviso da revisão. */
 export const CONF_APONTAR = 0.7;
