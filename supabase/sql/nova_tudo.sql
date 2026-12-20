@@ -73,6 +73,10 @@ create table if not exists public.rv_nova_sugestoes (
   criado_em timestamptz not null default now()
 );
 create index if not exists rv_nova_sugestoes_status on public.rv_nova_sugestoes (status, criado_em desc);
+-- Tela de aprovação (Ajustes): a direção responde o pedido ao suporte. A resposta fica aqui; se a decisão N9 (politicas.ts)
+-- for "na_proxima_conversa", a NOVA conta a resposta à pessoa e marca resposta_vista_em. Só colunas novas (aditivo).
+alter table public.rv_nova_sugestoes add column if not exists resposta text check (resposta is null or char_length(resposta) <= 1500);
+alter table public.rv_nova_sugestoes add column if not exists resposta_vista_em timestamptz;
 alter table public.rv_nova_sugestoes enable row level security;
 create policy rv_nova_sugestoes_gestor on public.rv_nova_sugestoes for all using ((select app_eh_gestor())) with check ((select app_eh_gestor()));
 

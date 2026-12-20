@@ -17,6 +17,10 @@ const TELAS: Tela[] = [
   { caminho: /^\/vistorias\/importar-guess$/, equipe: true },
   { caminho: /^\/rescisoes$/, equipe: false },
   { caminho: /^\/rescisoes\/nova$/, equipe: false },
+  { caminho: /^\/rescisoes\/[0-9a-f-]{36}$/, equipe: false },
+  { caminho: /^\/rescisoes\/[0-9a-f-]{36}\/agendar$/, equipe: false },
+  { caminho: /^\/contestacoes\/[0-9a-f-]{36}$/, equipe: true },
+  { caminho: /^\/ajustes$/, equipe: true },
   { caminho: /^\/contestacoes$/, equipe: false },
   { caminho: /^\/orcamentos$/, equipe: false },
   { caminho: /^\/busca$/, equipe: false },
@@ -45,9 +49,9 @@ export const MAPA_TELAS = `# Telas do portal (use em "abrir.caminho"; só estes 
 /imoveis: cadastro de imóveis; busca por endereço e botão para novo imóvel. /imoveis/<id>: ficha do imóvel (endereço, metragem, mobília).
 /vistorias: lista de vistorias com situação, link do documento e das fotos. /vistorias/<id>: revisão da vistoria (texto, fotos, Versões e histórico, liberar).
 /vistorias/importar-guess (equipe): importar vistorias de entrada antigas. A entrada de um agendamento (PDF, JSON, zip de fotos) é anexada pelo menu da linha na lista de vistorias, em Importar entrada (equipe).
-/rescisoes: rescisões com etapa, responsável e prazo. /rescisoes/nova: abrir rescisão.
-/contestacoes: contestações abertas e prazos. /orcamentos: orçamentos de reparo.
+/rescisoes: rescisões com etapa, responsável e prazo. /rescisoes/nova: abrir rescisão. /rescisoes/<id>: ficha da rescisão (etapas, mensagens, documentos). /rescisoes/<id>/agendar: agendar a vistoria de saída.
+/contestacoes: contestações abertas e prazos. /contestacoes/<id> (equipe): responder a contestação. /orcamentos: orçamentos de reparo.
 /operacao (equipe): vistorias em campo. /operacao/relatorio (equipe): relatório da operação. /correcao (equipe): vistorias aguardando correção.
-/imobiliarias e /imobiliarias/<id> (equipe): cadastro, contatos e tabela de preços. /indicadores (equipe): números da operação. /avulsas (equipe): pedidos avulsos.
+/imobiliarias e /imobiliarias/<id> (equipe): cadastro, contatos e tabela de preços. /indicadores (equipe): números da operação. /ajustes (equipe): ajustes, aprovação das lições e sugestões da NOVA. /avulsas (equipe): pedidos avulsos.
 /comparativo/?vistoria=<id> (equipe): comparativo entre entrada e saída. O fechamento do mês fica no menu do portal (Fechamento do mês), fora do painel.
 Ao explicar um caminho na tela, diga o nome do menu e do botão, e ofereça o Abrir.`;

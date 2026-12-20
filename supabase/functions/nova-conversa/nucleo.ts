@@ -30,6 +30,50 @@ export async function chamarRpc(token: string, nome: string, args: Record<string
   }
 }
 
+/** Insere uma linha com o token da PRÓPRIA pessoa (o mesmo insert que a tela faz; as regras do banco decidem). */
+export async function inserir(token: string, tabela: string, linha: Record<string, unknown>, campos = ""): Promise<{ ok: boolean; dado: unknown; msg: string }> {
+  try {
+    const r = await fetch(`${URL_BANCO}/rest/v1/${tabela}${campos ? `?select=${campos}` : ""}`, { method: "POST", signal: AbortSignal.timeout(10000), headers: { apikey: pub(), Authorization: `Bearer ${token}`, "Content-Type": "application/json", Prefer: campos ? "return=representation" : "return=minimal" }, body: JSON.stringify(linha) });
+    const j = campos ? await r.json().catch(() => null) : null;
+    if (!r.ok) { const e = campos ? j : await r.json().catch(() => null); return { ok: false, dado: null, msg: String((e as { message?: string } | null)?.message ?? "O sistema não aceitou.") }; }
+    return { ok: true, dado: Array.isArray(j) ? j[0] : j, msg: "" };
+  } catch {
+    return { ok: false, dado: null, msg: "O sistema demorou para responder. Confira na tela antes de tentar de novo." };
+  }
+}
+
+/** Chama outra Edge Function do sistema com o token da pessoa (o mesmo caminho que a tela usa, ex.: devolucao). */
+export async function chamarFuncao(token: string, nome: string, corpo: Record<string, unknown>, ms = 30000): Promise<{ ok: boolean; dado: Record<string, unknown> | null; msg: string }> {
+  try {
+    const r = await fetch(`${URL_BANCO}/functions/v1/${nome}`, { method: "POST", signal: AbortSignal.timeout(ms), headers: { apikey: pub(), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
+    const j = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+    const ok = r.ok && j?.ok !== false;
+    return { ok, dado: j, msg: ok ? "" : String(j?.motivo ?? j?.erro ?? "O sistema não aceitou.") };
+  } catch {
+    return { ok: false, dado: null, msg: "O sistema demorou para responder. Confira na tela antes de tentar de novo." };
+  }
+}
+
+/** Link temporário de um arquivo do depósito, pedido com o token da pessoa (o banco decide se ela pode ver). */
+export async function urlAssinada(token: string, bucket: string, caminho: string, segundos: number): Promise<string | null> {
+  try {
+    const r = await fetch(`${URL_BANCO}/storage/v1/object/sign/${bucket}/${caminho.split("/").map(encodeURIComponent).join("/")}`, { method: "POST", signal: AbortSignal.timeout(6000), headers: { apikey: pub(), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ expiresIn: segundos }) });
+    if (!r.ok) return null;
+    const j = (await r.json().catch(() => null)) as { signedURL?: string } | null;
+    return j?.signedURL ? `${URL_BANCO}/storage/v1${j.signedURL}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** CPF com dígitos verificadores (o mesmo teste da tela). */
+export function cpfValido(v: string): boolean {
+  const c = String(v ?? "").replace(/\D/g, "");
+  if (c.length !== 11 || /^(\d)\1{10}$/.test(c)) return false;
+  const dv = (n: number) => { let s = 0; for (let i = 0; i < n; i++) s += Number(c[i]) * (n + 1 - i); const r = (s * 10) % 11; return r === 10 ? 0 : r; };
+  return dv(9) === Number(c[9]) && dv(10) === Number(c[10]);
+}
+
 /** Grava uma linha nas tabelas rv_nova_* (chave de serviço). */
 export async function gravar(tabela: string, linha: Record<string, unknown>): Promise<boolean> {
   try {
@@ -48,4 +92,5 @@ export interface Proposta {
   texto: string; // o que a IA lê (nunca o usuário diretamente)
   confirmar?: Record<string, unknown>; // vira o botão Confirmar na tela
   abrir?: { rotulo: string; caminho: string }[];
+  arquivos?: { rotulo: string; url: string }[]; // PDF e outros arquivos com link temporário
 }

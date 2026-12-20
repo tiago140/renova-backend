@@ -3,6 +3,7 @@
 // com o token DELA -> o resultado é registrado em rv_nova_acoes. A NOVA nunca escreve em tabela do sistema.
 import { POLITICAS } from "./politicas.ts";
 import { chamarRpc, consultar, ehUuid, gravar, semAcento, semDadoPessoal, termo, type Proposta, type Quem } from "./nucleo.ts";
+import { ESPECIAIS } from "./acoes_mais.ts";
 
 const TIPOS = ["ENTRADA", "SAIDA", "REVISTORIA", "CONSTATACAO"];
 const hojeSP = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
@@ -101,11 +102,18 @@ export async function proporReagendamento(token: string, q: Quem, acao: Obj): Pr
   const row = (await chamarRpc(token, "rv_agendamento", { agenda_id: d.agenda_id })).dado as Obj;
   const a: Obj = Array.isArray(row) ? row[0] : row;
   if (!a || !a.id) return { texto: "Não achei esse agendamento.", abrir };
-  if (!a.imovel_id) return { texto: "Este agendamento não tem imóvel vinculado: o reagendamento precisa ser feito na tela.", abrir };
+  if (!a.imovel_id && !ehUuid(d.imovel_id)) return { texto: "Este agendamento não tem imóvel vinculado: o reagendamento precisa ser feito na tela.", abrir };
   const hora = String(d.hora ?? "") || String(a.inicio ?? "").slice(11, 16);
   if (!hora) return { texto: "Falta o horário (HH:MM)." };
-  const dados = { id: a.id, imovel_id: a.imovel_id, dia: d.dia, hora, tipo: a.tipo, acompanhada: a.acompanhada ?? false, imob_id: a.imob_id ?? null, vist_email: a.vist_email ?? null, m2: a.m2 ?? null, mobilia: a.mobilia ?? null, planejados: a.planejados ?? null, chaves_local: a.chaves_local ?? null, chaves_contato: a.chaves_contato ?? null, locacao_id: a.locacao_id ?? null, garantia: a.garantia ?? null, obs: a.obs ?? null };
-  const resumo = `Mudar ${a.tipo} de ${a.imovel}${a.cidade ? ", " + a.cidade : ""} (${a.empresa ?? "imobiliária"}) de ${dataBr(String(a.dia))} ${String(a.inicio ?? "").slice(11, 16)} para ${dataBr(String(d.dia))} às ${hora}${a.vist_nome ? "; vistoriador atual: " + a.vist_nome : ""}`;
+  // trocar o endereço do agendamento = vincular outro imóvel já cadastrado (o mesmo que escolher o imóvel na tela)
+  let novoEnd = "";
+  if (ehUuid(d.imovel_id) && d.imovel_id !== a.imovel_id) {
+    const im = ((await chamarRpc(token, "rv_rescisao_imoveis", { p_imob: a.imob_id ?? "", p_busca: "", p_id: d.imovel_id })).dado as Obj[] | null)?.[0];
+    if (!im) return { texto: "O imóvel novo não foi encontrado entre os da imobiliária deste agendamento: cadastre antes (propor_imovel).", abrir };
+    novoEnd = String(im.texto ?? "");
+  }
+  const dados = { id: a.id, imovel_id: novoEnd ? d.imovel_id : a.imovel_id, dia: d.dia, hora, tipo: a.tipo, acompanhada: a.acompanhada ?? false, imob_id: a.imob_id ?? null, vist_email: a.vist_email ?? null, m2: a.m2 ?? null, mobilia: a.mobilia ?? null, planejados: a.planejados ?? null, chaves_local: a.chaves_local ?? null, chaves_contato: a.chaves_contato ?? null, locacao_id: a.locacao_id ?? null, garantia: a.garantia ?? null, obs: a.obs ?? null };
+  const resumo = `Mudar ${a.tipo} de ${a.imovel}${a.cidade ? ", " + a.cidade : ""} (${a.empresa ?? "imobiliária"}) de ${dataBr(String(a.dia))} ${String(a.inicio ?? "").slice(11, 16)} para ${dataBr(String(d.dia))} às ${hora}${novoEnd ? `; endereço passa a ser ${novoEnd}` : ""}${a.vist_nome ? "; vistoriador atual: " + a.vist_nome : ""}`;
   return { texto: `Proposta pronta: ${resumo}. Nada foi gravado. Se há vistoriador definido, avise que ele continua o mesmo e vale conferir a disponibilidade dele.`,
     confirmar: { acao: "reagendar_equipe", args: { dados }, resumo, rotulo: "Confirmar novo horário" }, abrir };
 }
@@ -184,33 +192,37 @@ export async function itensVistoria(token: string, q: Quem, vistoriaId: string, 
   return l.map((i) => `- item_id ${i.id} | ${amb.get(String(i.ambiente_id)) ?? "ambiente"} › ${i.nome ?? "item"} | texto atual: ${String(r.vigente.get(i.id) ?? i.descricao ?? "").slice(0, 400)}`).join("\n");
 }
 
+/** Item 7 (Tiago): "corrigir ou direcionar para a correção": toda resposta de correção leva o botão para a revisão. */
+export const abrirRevisao = (id: unknown) => [...(ehUuid(id) ? [{ rotulo: "Abrir para a revisão", caminho: `/vistorias/${id}` }] : []), { rotulo: "Abrir a fila de correção", caminho: "/correcao" }];
+
 export async function proporCorrecao(token: string, q: Quem, acao: Obj): Promise<Proposta> {
-  if (!q.equipe) return { texto: "Corrigir a vistoria só a equipe Renova faz. Oriente a abrir a contestação ou falar com a Renova." };
   const d = json(acao.dados);
-  if (!d || !ehUuid(d.vistoria_id) || !Array.isArray(d.trocas) || !d.trocas.length) return { texto: "Faltam a vistoria e as trocas [{item_id, texto_novo}]. Busque os itens (itens_vistoria) antes." };
-  if (d.trocas.length > 20) return { texto: "No máximo 20 itens por proposta." };
+  const abrir = abrirRevisao(d?.vistoria_id);
+  if (!q.equipe) return { texto: "Corrigir a vistoria só a equipe Renova faz. Oriente a abrir a contestação ou falar com a Renova.", abrir: ehUuid(d?.vistoria_id) ? abrirVistoria(d.vistoria_id) : undefined };
+  if (!d || !ehUuid(d.vistoria_id) || !Array.isArray(d.trocas) || !d.trocas.length) return { texto: "Faltam a vistoria e as trocas [{item_id, texto_novo}]. Busque os itens (itens_vistoria) antes. Ofereça também abrir a revisão.", abrir };
+  if (d.trocas.length > POLITICAS.corrigirMaxItens) return { texto: `No máximo ${POLITICAS.corrigirMaxItens} itens por proposta.`, abrir };
   const r = await itensDaVistoria(token, d.vistoria_id);
-  if (!r) return { texto: "Vistoria não encontrada para este login." };
+  if (!r) return { texto: "Vistoria não encontrada para este login.", abrir };
   const amb = new Map(r.ambientes.map((a) => [String(a.id), String(a.nome ?? "")]));
   const trocas: Obj[] = [], linhas: string[] = [];
   for (const t of d.trocas) {
     const it = r.itens.find((i) => i.id === t?.item_id);
-    if (!it) return { texto: `O item ${String(t?.item_id).slice(0, 40)} não existe nesta vistoria.` };
+    if (!it) return { texto: `O item ${String(t?.item_id).slice(0, 40)} não existe nesta vistoria.`, abrir };
     const antes = String(r.vigente.get(it.id) ?? it.descricao ?? "").trim(), novo = String(t.texto_novo ?? "").trim();
-    if (!novo) return { texto: "O texto novo não pode ficar vazio." };
+    if (!novo) return { texto: "O texto novo não pode ficar vazio.", abrir };
     if (novo === antes) continue;
     // regra interna: a correção nunca melhora o estado nem retira defeito, dano, reparo ou quantidade
     const perdeu = (antes.match(DEFEITO) ?? []).filter((w) => !new RegExp(w.slice(0, 5), "i").test(novo));
     const nums = (antes.match(/\d+/g) ?? []).filter((n) => !new RegExp(`(^|\\D)${n}(\\D|$)`).test(novo));
-    if (perdeu.length || nums.length) return { texto: `A troca em "${it.nome}" retira informação que o vistoriador escreveu (${[...new Set([...perdeu, ...nums])].slice(0, 5).join(", ")}). A correção só ajusta o texto, nunca melhora o estado nem tira defeito, dano, reparo ou quantidade: refaça mantendo isso, ou deixe para o revisor.` };
+    if (perdeu.length || nums.length) return { texto: `A troca em "${it.nome}" retira informação que o vistoriador escreveu (${[...new Set([...perdeu, ...nums])].slice(0, 5).join(", ")}). A correção só ajusta o texto, nunca melhora o estado nem tira defeito, dano, reparo ou quantidade: refaça mantendo isso, ou direcione ao revisor (botão Abrir para a revisão).`, abrir };
     const nome = amb.get(String(it.ambiente_id)) ?? "";
     trocas.push({ item_id: it.id, ambiente: nome, item: it.nome ?? "", texto_antes: antes, texto_novo: novo });
     linhas.push(`${nome} › ${it.nome}: de "${antes.slice(0, 160)}" para "${novo.slice(0, 160)}"`);
   }
-  if (!trocas.length) return { texto: "Nada muda: o texto novo é igual ao atual." };
+  if (!trocas.length) return { texto: "Nada muda: o texto novo é igual ao atual.", abrir };
   const resumo = `Corrigir o texto de ${trocas.length} item(ns). Fotos e itens não são tocados; a versão anterior fica no histórico (Versões e histórico).`;
   return { texto: `Proposta pronta: ${resumo}\n${linhas.join("\n")}\nNada foi gravado. Peça a confirmação; o botão mostra as mudanças.`,
-    confirmar: { acao: "corrigir_texto", args: { p_vistoria: d.vistoria_id, p_trocas: trocas }, resumo, linhas, rotulo: "Confirmar correção" }, abrir: abrirVistoria(d.vistoria_id) };
+    confirmar: { acao: "corrigir_texto", args: { p_vistoria: d.vistoria_id, p_trocas: trocas }, resumo, linhas, rotulo: "Confirmar correção" }, abrir };
 }
 
 // ---------------------------------------------------------------- liberar (só equipe; com pendência, segunda confirmação)
@@ -328,7 +340,7 @@ const EXEC: Record<string, Exec> = {
   imovel_imob: { rpc: "rv_imob_imovel_editar", equipe: false, valida: (a) => typeof a.p_imob === "string" && a.p_dados ? null : "dados incompletos", alvo: (r) => typeof r === "string" ? r : "", rotulo: "Imóvel salvo" },
   imovel_equipe: { rpc: "rv_upsert_imovel", equipe: true, valida: (a) => a.dados && typeof a.dados === "object" ? null : "dados incompletos", alvo: (r) => typeof r === "string" ? r : "", rotulo: "Imóvel salvo" },
   endereco_vistoria: { rpc: "rv_painel_vistoria_endereco", equipe: false, valida: (a) => ehUuid(a.p_vistoria) && typeof a.p_agenda === "string" ? null : "dados incompletos", alvo: (_r, a) => a.p_vistoria, rotulo: "Endereço da vistoria trocado" },
-  corrigir_texto: { rpc: "rv_substituir_textos", equipe: true, valida: (a) => ehUuid(a.p_vistoria) && Array.isArray(a.p_trocas) && a.p_trocas.length > 0 && a.p_trocas.length <= 20 ? null : "dados incompletos", alvo: (_r, a) => a.p_vistoria, rotulo: "Texto corrigido" },
+  corrigir_texto: { rpc: "rv_substituir_textos", equipe: true, valida: (a) => ehUuid(a.p_vistoria) && Array.isArray(a.p_trocas) && a.p_trocas.length > 0 && a.p_trocas.length <= POLITICAS.corrigirMaxItens ? null : "dados incompletos", alvo: (_r, a) => a.p_vistoria, rotulo: "Texto corrigido" },
   liberar: { rpc: "rv_liberar", equipe: true, valida: (a) => ehUuid(a.vistoria_id) ? null : "dados incompletos", alvo: (_r, a) => a.vistoria_id, rotulo: "Vistoria liberada" },
 };
 
@@ -338,7 +350,18 @@ export async function executarConfirmado(token: string, q: Quem, c: Obj): Promis
     if (t.length < 8) return { status: 400, corpo: { erro: "Pedido vazio." } };
     const ok = await gravar("rv_nova_sugestoes", { tipo: "suporte", texto: t, email: q.email, perfil: q.equipe ? "equipe" : "imobiliaria_ou_vistoriador", tela: q.tela || null });
     await gravar("rv_nova_acoes", { email: q.email, acao: "suporte", detalhe: {}, resultado: ok ? "ok" : "falhou" });
-    return { status: 200, corpo: { resposta: ok ? "Pronto, encaminhei o pedido ao suporte da Renova. Eles respondem por aqui assim que olharem." : "Não consegui encaminhar agora. Tente de novo em instantes.", feito: ok } };
+    return { status: 200, corpo: { resposta: ok ? `Pronto, encaminhei o pedido ao suporte da Renova.${POLITICAS.respostaSuporte === "na_proxima_conversa" ? " Quando responderem, eu conto aqui na próxima conversa." : " A equipe Renova avalia o pedido."}` : "Não consegui encaminhar agora. Tente de novo em instantes.", feito: ok } };
+  }
+  const es = ESPECIAIS[String(c?.acao)];
+  if (es) {
+    if (!c.args || typeof c.args !== "object") return { status: 400, corpo: { erro: "Não entendi o que confirmar." } };
+    if (es.equipe && !q.equipe) return { status: 403, corpo: { erro: "Esta ação é só da equipe Renova." } };
+    if (c.segunda_confirmacao === true && c.segunda_confirmacao_feita !== true) return { status: 400, corpo: { erro: "Esta ação exige a segunda confirmação." } };
+    const f = await es.fazer(token, q, c);
+    // registro sem dado pessoal: nem o texto das mensagens nem os campos digitados (CPF, contatos) vão para o registro
+    await gravar("rv_nova_acoes", { email: q.email, acao: String(c.acao), alvo: f.alvo ? String(f.alvo).slice(0, 200) : null, detalhe: f.detalhe ?? {}, resultado: f.ok ? "ok" : f.msg.slice(0, 300) });
+    if (!f.ok) return { status: 200, corpo: { resposta: `Não consegui concluir: ${f.msg}`, feito: false } };
+    return { status: 200, corpo: { resposta: f.resposta ?? "Pronto.", feito: true } };
   }
   const ex = EXEC[String(c?.acao)];
   if (!ex || !c.args || typeof c.args !== "object") return { status: 400, corpo: { erro: "Não entendi o que confirmar." } };
@@ -353,7 +376,7 @@ export async function executarConfirmado(token: string, q: Quem, c: Obj): Promis
   return { status: 200, corpo: { resposta: `Pronto: ${ex.rotulo.toLowerCase()}. ${String(c.resumo ?? "").slice(0, 300)}${extra}`.trim(), feito: true } };
 }
 
-/** Registro (feito pelo navegador, que roda a importação) do resultado da entrada importada. */
-export async function registrarEntrada(q: Quem, agendaId: string, resultado: string): Promise<void> {
-  await gravar("rv_nova_acoes", { email: q.email, acao: "importar_entrada", alvo: agendaId, detalhe: {}, resultado: resultado.slice(0, 300) });
+/** Registro (feito pelo navegador, que roda a ação no painel) do resultado: importar a entrada e trocar foto. */
+export async function registrarLocal(q: Quem, acao: "importar_entrada" | "trocar_foto", alvo: string, resultado: string): Promise<void> {
+  await gravar("rv_nova_acoes", { email: q.email, acao, alvo, detalhe: { local: true }, resultado: resultado.slice(0, 300) });
 }
