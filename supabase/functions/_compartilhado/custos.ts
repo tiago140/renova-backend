@@ -20,7 +20,7 @@ export type Rota =
   // Segunda passada da conversa da NOVA (pergunta difícil, dúvida dela, consulta vazia ou com falha): mais raciocínio
   | "nova_conversa_dificil"
   // Inventário do ambiente na revisão geral (painel-ia): todas as fotos do ambiente em miniatura, lista o que aparece
-  // (vaso, box, tomadas, eletrodomésticos…) para comparar com os itens e os textos. Modelo do nível crítico.
+  // (vaso, box, tomadas, eletrodomésticos…) para comparar com os itens e os textos. Modelo intermediário (decisão do Tiago, 20/12/2026).
   | "painel_inventario";
 export type ModoIa = "economico" | "completo" | "minimo";
 

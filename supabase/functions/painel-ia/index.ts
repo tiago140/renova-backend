@@ -102,7 +102,7 @@ const LADO_NIVEL3 = 1024;
 // gravada pelo app), até MAX_MINIATURAS_ITEM — com as médias, no máximo 92 imagens, dentro do limite de 100 imagens
 // por pedido da API (em 12/2026 o item com mais fotos tinha 55). Antes: correção 8 fotos de 1024 px pedidas e só 4
 // usadas (corte de MAX_FOTOS_DESCREVER), sem miniaturas; revisão 6 de 512 px + até 30 miniaturas.
-// Custo (Haiku, preços de rv_ajustes.ia_precos, médias de 12/2026: 6,98 médias e 1,76 miniaturas por item da correção):
+// Custo (modelo da correção, preços de rv_ajustes.ia_precos, médias de 12/2026: 6,98 médias e 1,76 miniaturas por item da correção):
 // correção ~R$ 0,0064 → ~R$ 0,0076 por item (médias em 768 px) ou ~R$ 0,0094 (médias na versão de 1024 px, quando acaba
 // o orçamento de redução); por vistoria (52 itens) ~R$ 0,34 → R$ 0,40 a R$ 0,49.
 const FOTOS_MEDIAS_ITEM = 12;
@@ -3010,21 +3010,22 @@ const COMPLETAR_PARALELO = 6;
 // Orçamento de tempo da fila (20/12/2026; o equivalente ao da revisão geral): a função tem ~150 s (LIMITE_FUNCAO_MS) e o
 // banco espera 145 s. Cada um dos COMPLETAR_PARALELO trabalhadores pega UM item por vez; só pega outro se ainda couber
 // um pedido inteiro (COMPLETAR_PEDIDO_MIN_MS) antes do prazo (limite − COMPLETAR_FOLGA_MS, que sobra para gravar).
-// O pedido à IA leva no máximo COMPLETAR_TIMEOUT_MS e nunca passa do prazo. O que sobrar fica na fila para a próxima
+// O pedido à IA leva no máximo COMPLETAR_TIMEOUT_MS e reserva COMPLETAR_BAIXAR_MS para baixar as fotos antes dele. O que sobrar fica na fila para a próxima
 // chamada (o cron dispara a cada 30 s, até 2 chamadas por vez). Medido em 12/2026 (4 fotos): 6,5 s em média, 14 s no
 // p95; com até 12 médias e as miniaturas, estimado ~2x.
 const COMPLETAR_FOLGA_MS = 20_000;
 const COMPLETAR_PEDIDO_MIN_MS = 45_000;
 const COMPLETAR_TIMEOUT_MS = 70_000;
+const COMPLETAR_BAIXAR_MS = 20_000; // tempo reservado para baixar até 92 imagens e ler o inventário antes do pedido à IA
 
 async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: string, memo: Memo, orc: OrcamentoCpu, prazo: number): Promise<"ok" | "igual"> {
   const c = await carregar(admin, vistoriaId, memo);
   const item = lista(c.v.snapshot.itens).find((i) => texto(i?.id) === itemId);
   if (!item) throw new ErroHttp(404, "Item não encontrado nesta vistoria.");
   const vigente = (c.vigentes.get(itemId) ?? texto(item.descricao)).trim();
-  // o pedido à IA nunca passa do prazo da chamada (o tempo de baixar as fotos já saiu do que sobrou)
+  // o pedido à IA fica dentro do prazo: desconta o tempo de baixar as fotos (COMPLETAR_BAIXAR_MS) e uma folga de 5 s
   const r = await descreverItemPainel(admin, vistoriaId, itemId, vigente, memo, orc,
-                                      Math.max(15_000, Math.min(COMPLETAR_TIMEOUT_MS, prazo - Date.now() - 5_000)));
+                                      Math.max(15_000, Math.min(COMPLETAR_TIMEOUT_MS, prazo - Date.now() - COMPLETAR_BAIXAR_MS - 5_000)));
   const novo = texto(r.texto).trim();
   if (!novo) throw new ErroHttp(502, "A IA não devolveu texto para este item.");
   if (novo === vigente) return "igual";

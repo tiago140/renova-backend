@@ -36,7 +36,7 @@ export function amostraEspalhada<T>(lista: readonly T[], n: number, prioridade?:
 // Escolha por ângulo (Tiago, 20/12/2026: "use mais fotos, e ângulos não fica melhor?"). As fotos que vão em tamanho
 // médio são escolhidas para cobrir ângulos e partes DIFERENTES do item, sem repetir quase a mesma foto:
 //   1) quase-duplicatas saem: mesmo sha256, ou hash perceptual (dHash de 64 bits das miniaturas) com até
-//      LIMIAR_DUPLICATA bits diferentes. Sem hash, só o sha conta: a hora sozinha não serve (na REVIST-2026-00489,
+//      LIMIAR_DUPLICATA bits diferentes. Sem hash, só o sha conta: a hora sozinha não serve (numa vistoria real de 12/2026,
 //      metade das fotos seguidas tinha 1 a 2 s de diferença e eram partes diferentes do item).
 //      Do grupo de repetidas fica uma: a marcada pelo vistoriador, senão a mais nítida, senão a primeira.
 //   2) ordem de escolha: fotos com marcação do vistoriador (até metade), as fotos em X (Canto 1 a 4, a visão geral do
