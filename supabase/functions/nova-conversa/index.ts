@@ -14,7 +14,7 @@ import { modeloPara, politicaIa, registrarCusto } from "../_compartilhado/custos
 import { AVISO_LEI, BOAS_PRATICAS, GERAL, LEI, PERSONA } from "./conhecimento.ts";
 import { MAPA_TELAS, enderecoDaTela } from "./telas.ts";
 import type { Quem } from "./nucleo.ts";
-import { SERVICO, URL_BANCO, cab, chamarRpc, consultar, gravar, semDadoPessoal, vistoriasPorCodigo } from "./nucleo.ts";
+import { SERVICO, URL_BANCO, cab, chamarRpc, consultar, gravar, semDadoPessoal, vistoriasPorCodigo, consultarPorIds } from "./nucleo.ts";
 import { abrirRevisao, acharImob, buscarAgendamento, buscarImoveis, compararVistorias, executarConfirmado, itensVistoria, operacao, proporAgendamento, proporCorrecao, proporEnderecoVistoria, proporEntrada, proporImovel, proporLiberacao, proporReagendamento, proporSuporte, registrarLocal, registrarSugestao } from "./acoes.ts";
 import { buscarRescisao, contestacoesVistoria, documentosVistoria, fotosVistoria, orcamentoFixin, proporAgendarRescisao, proporAtribuicao, proporCancelamento, proporEnvioVistoria, proporEtapaRescisao, proporFixin, proporMensagem, proporNomes, proporRemoverFoto, proporRemoverItem, proporRenomearItem, proporRescisao, proporRespostaContestacao, proporTrocarFoto, sugerirVistoriadores } from "./acoes_mais.ts";
 import { POLITICAS } from "./politicas.ts";
@@ -288,14 +288,11 @@ async function executarAcao(token: string, acao: any, quem: { email: string; equ
       // deno-lint-ignore no-explicit-any
       const ag = (await consultar(token, `portal_agenda?select=id,dia,tipo,vist_nome,empresa,grupo,cidade&dia=gte.${de}&dia=lte.${ate}&order=dia.asc&limit=2000`)) as any[];
       if (!ag.length) return `Nenhum agendamento visível para este login ${de === ate ? "em " + de : `de ${de} a ${ate}`}.`;
-      const ids = ag.map((x) => `"${x.id}"`);
+      const ids = ag.map((x) => String(x.id));
+      const rVs = await consultarPorIds(token, "app_vistorias", "agenda_id,status", "agenda_id", ids);
+      const rFr = await consultarPorIds(token, "rv_visitas_frustradas", "agenda_id", "agenda_id", ids, "situacao=neq.anulada");
       // deno-lint-ignore no-explicit-any
-      const vs: any[] = [], frs: any[] = [];
-      for (let i = 0; i < ids.length; i += 200) {
-        const lista = ids.slice(i, i + 200).join(",");
-        vs.push(...((await consultar(token, `app_vistorias?select=agenda_id,status&agenda_id=in.(${lista})&limit=1000`)) as unknown[]));
-        frs.push(...((await consultar(token, `rv_visitas_frustradas?select=agenda_id&situacao=neq.anulada&agenda_id=in.(${lista})`)) as unknown[]));
-      }
+      const vs = rVs.linhas as any[], frs = rFr.linhas as any[];
       const fr = new Set(frs.map((f) => f.agenda_id));
       const st = new Map(vs.map((v) => [v.agenda_id, v.status]));
       const sit = (x: { id: string }) => fr.has(x.id) ? "frustrada" : !st.has(x.id) ? "nao_iniciada" : st.get(x.id) === "emAndamento" ? "andamento" : "feita";
@@ -304,6 +301,7 @@ async function executarAcao(token: string, acao: any, quem: { email: string; equ
       let txt = `${de === ate ? de + (de === hojeD ? " (hoje)" : "") : `De ${de} a ${ate}`}: ${cont(ag)}. "Feita" = finalizada pelo vistoriador no app.`;
       if (de !== ate) txt += "\nPor dia: " + [...new Set(ag.map((x) => x.dia))].map((d) => `${d}: ${ag.filter((x) => x.dia === d).filter((x) => sit(x) === "feita").length} feitas de ${ag.filter((x) => x.dia === d).length}`).join("; ") + ".";
       txt += `\nPor tipo: ${por("tipo")}.\nPor vistoriador: ${por("vist_nome")}.\nPor região: ${por("grupo")}.\nPor cidade: ${por("cidade")}.`;
+      if (rVs.falhou || rFr.falhou) txt += "\n(Atenção: parte da consulta não voltou a tempo; os números podem estar incompletos.)";
       return txt;
     }
     if (acao.nome === "resumo_vistorias") {

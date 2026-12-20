@@ -2,7 +2,7 @@
 // Molde único: a IA PROPÕE (nada é gravado) -> a pessoa clica Confirmar -> executarConfirmado chama a função do banco
 // com o token DELA -> o resultado é registrado em rv_nova_acoes. A NOVA nunca escreve em tabela do sistema.
 import { POLITICAS } from "./politicas.ts";
-import { chamarRpc, consultar, ehUuid, garantiaCodigo, gravar, horarioAgendamento, semAcento, semDadoPessoal, termo, vistoriasPorCodigo, type Proposta, type Quem } from "./nucleo.ts";
+import { chamarRpc, consultar, ehUuid, garantiaCodigo, gravar, horarioAgendamento, semAcento, semDadoPessoal, termo, vistoriasPorCodigo, consultarPorIds, type Proposta, type Quem } from "./nucleo.ts";
 import { ESPECIAIS } from "./acoes_mais.ts";
 
 const TIPOS = ["ENTRADA", "SAIDA", "REVISTORIA", "CONSTATACAO"];
@@ -301,9 +301,12 @@ export async function operacao(token: string, q: Quem, financeiro: () => Promise
   const P = POLITICAS.operacao, agora = Date.now(), hoje = hojeSP();
   const de = new Date(agora - P.janelaDias * 86400000).toISOString().slice(0, 10);
   const ag = (await consultar(token, `portal_agenda?select=id,dia,inicio,tipo,empresa,vist_nome,imovel&dia=gte.${de}&dia=lte.${hoje}&order=dia.desc&limit=1000`)) as Obj[];
-  const lista = ag.map((a) => `"${a.id}"`).join(",");
-  const vs = ag.length ? (await consultar(token, `app_vistorias?select=agenda_id,status&agenda_id=in.(${lista})&limit=2000`)) as Obj[] : [];
-  const fr = new Set((ag.length ? (await consultar(token, `rv_visitas_frustradas?select=agenda_id&situacao=neq.anulada&agenda_id=in.(${lista})`)) as Obj[] : []).map((f) => f.agenda_id));
+  const idsAg = ag.map((a) => String(a.id));
+  const rVs = await consultarPorIds(token, "app_vistorias", "agenda_id,status", "agenda_id", idsAg);
+  const rFr = await consultarPorIds(token, "rv_visitas_frustradas", "agenda_id", "agenda_id", idsAg, "situacao=neq.anulada");
+  const vs = rVs.linhas as Obj[];
+  const fr = new Set((rFr.linhas as Obj[]).map((f) => f.agenda_id));
+  const incompleto = rVs.falhou || rFr.falhou;
   const porAg = new Map(vs.map((v) => [v.agenda_id, v.status]));
   const venceu = (a: Obj) => { const i = String(a.inicio ?? ""); const t = Date.parse(i.length > 10 ? `${i.slice(0, 16)}:00-03:00` : `${a.dia}T23:59:00-03:00`); return Number.isFinite(t) && agora - t >= P.naoSubiuAposHoras * 3600000; };
   const sem = ag.filter((a) => !fr.has(a.id) && venceu(a) && (!porAg.has(a.id) || porAg.get(a.id) === "emAndamento"));
@@ -312,14 +315,15 @@ export async function operacao(token: string, q: Quem, financeiro: () => Promise
   let s = `Janela: últimos ${P.janelaDias} dias. "Não subiu" = agendada, vencida há ${P.naoSubiuAposHoras} horas ou mais, sem a vistoria finalizada no app e sem visita frustrada registrada.\n`;
   s += `Não subiram: ${sem.length} (${nunca.length} sem nada no app; ${andamento.length} iniciadas e não finalizadas).`;
   if (sem.length) s += `\nPor vistoriador: ${por(sem, "vist_nome")}.\nPor imobiliária: ${por(sem, "empresa")}.\nMais antigas:\n` + sem.slice(-8).reverse().map((a) => `- ${a.dia} ${String(a.inicio ?? "").slice(11, 16)} | ${a.tipo} | ${a.imovel} | ${a.empresa ?? ""} | ${a.vist_nome ?? "sem vistoriador"}`).join("\n");
+  if (incompleto) s += "\n(Atenção: parte da consulta demorou e não voltou; os números de não subidas podem estar incompletos.)";
   const rev = (await consultar(token, `rv_revisoes?select=vistoria_id,atualizado_em&situacao=eq.em_revisao&order=atualizado_em.asc&limit=10`)) as Obj[];
   const ct = (await consultar(token, `rv_contestacoes?select=vistoria_id,responder_ate&situacao=eq.aberta&limit=200`)) as Obj[];
   const venc = ct.filter((c) => c.responder_ate && String(c.responder_ate).slice(0, 10) < hoje).length;
   s += `\nEm revisão pela Renova: ${rev.length}${rev.length ? ` (a mais antiga parada desde ${String(rev[0].atualizado_em).slice(0, 10)})` : ""}. Contestações abertas: ${ct.length}, com prazo vencido: ${venc}.`;
   // quem demora mais: por vistoriador, com o mais rápido da base como referência
   const lib = (await consultar(token, `rv_revisoes?select=vistoria_id,liberada_em&liberada_em=gte.${de}&limit=500`)) as Obj[];
-  const av = lib.length ? (await consultar(token, `app_vistorias?select=id,agenda_id&id=in.(${lib.map((l) => l.vistoria_id).join(",")})&limit=500`)) as Obj[] : [];
-  const dd = av.length ? (await consultar(token, `portal_agenda?select=id,dia,vist_nome&id=in.(${av.map((x) => `"${x.agenda_id}"`).join(",")})&limit=500`)) as Obj[] : [];
+  const av = (await consultarPorIds(token, "app_vistorias", "id,agenda_id", "id", lib.map((l) => String(l.vistoria_id)), "", false)).linhas as Obj[];
+  const dd = (await consultarPorIds(token, "portal_agenda", "id,dia,vist_nome", "id", av.map((x) => String(x.agenda_id)))).linhas as Obj[];
   const soma: Record<string, { n: number; d: number }> = {};
   for (const l of lib) { const v = av.find((x) => x.id === l.vistoria_id), a = dd.find((x) => x.id === v?.agenda_id); if (!a) continue; const dias = Math.max(0, (Date.parse(l.liberada_em) - Date.parse(`${a.dia}T12:00:00-03:00`)) / 86400000); const k = a.vist_nome ?? "sem nome"; soma[k] = soma[k] ?? { n: 0, d: 0 }; soma[k].n++; soma[k].d += dias; }
   const med = Object.entries(soma).filter(([, x]) => x.n >= 2).map(([n, x]) => ({ n, m: x.d / x.n, c: x.n })).sort((a, b) => a.m - b.m);

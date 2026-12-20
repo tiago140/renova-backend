@@ -142,3 +142,20 @@ export async function vistoriasPorCodigo(token: string, texto: string): Promise<
   if (ag.length) for (const v of (await consultar(token, `app_vistorias?select=id&agenda_id=in.(${ag.map((a) => `"${a.id}"`).join(",")})&limit=10`)) as { id: string }[]) ids.add(v.id);
   return [...ids];
 }
+
+/** Consulta por lista de ids em lotes de 100 (lista longa estoura o endereço ou o tempo). Um lote que falhar não derruba
+ *  os outros: `falhou` avisa que a resposta pode estar incompleta. */
+export async function consultarPorIds(token: string, tabela: string, select: string, campo: string, ids: string[], extra = "", aspas = true): Promise<{ linhas: Record<string, unknown>[]; falhou: boolean }> {
+  const linhas: Record<string, unknown>[] = [];
+  let falhou = false;
+  const unicos = [...new Set(ids.filter(Boolean))];
+  for (let i = 0; i < unicos.length; i += 100) {
+    const lista = unicos.slice(i, i + 100).map((x) => aspas ? `"${x}"` : x).join(",");
+    try {
+      linhas.push(...((await consultar(token, `${tabela}?select=${select}&${campo}=in.(${lista})${extra ? "&" + extra : ""}&limit=1000`)) as Record<string, unknown>[]));
+    } catch {
+      falhou = true;
+    }
+  }
+  return { linhas, falhou };
+}
