@@ -92,7 +92,8 @@ export interface OpcoesChamada {
   pensamento?: "adaptativo" | "desligado";
   system: string;
   esquema: unknown;
-  esforco: "low" | "medium";
+  /** "high" só na segunda passada da conversa da NOVA (pergunta difícil ou consulta vazia). */
+  esforco: "low" | "medium" | "high";
   conteudo: unknown[];
   timeoutMs: number;
   maxTokens: number;

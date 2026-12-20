@@ -16,7 +16,9 @@ export type Rota =
   // Inteligência de dados (intel-dados): classificar os problemas dos itens de uma vistoria liberada (só texto)
   | "intel"
   // Conversa livre com a NOVA no portal (nova-conversa): só texto
-  | "nova_conversa";
+  | "nova_conversa"
+  // Segunda passada da conversa da NOVA (pergunta difícil, dúvida dela, consulta vazia ou com falha): mais raciocínio
+  | "nova_conversa_dificil";
 export type ModoIa = "economico" | "completo" | "minimo";
 
 export const HAIKU = "claude-haiku-5-5";
@@ -39,6 +41,7 @@ export const MODELOS_ECONOMICO: Record<Rota, string> = {
   painel_geral: HAIKU,
   intel: HAIKU,
   nova_conversa: SONNET,
+  nova_conversa_dificil: OPUS,
 };
 
 export interface Limiares {
