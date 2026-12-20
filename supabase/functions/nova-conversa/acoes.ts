@@ -5,6 +5,7 @@ import { POLITICAS } from "./politicas.ts";
 import { chamarRpc, consultar, vistoriasPorEndereco, ehUuid, garantiaCodigo, gravar, horarioAgendamento, horaDe, semAcento, semDadoPessoal, termo, vistoriasPorCodigo, consultarPorIds, completarEndereco, type Proposta, type Quem } from "./nucleo.ts";
 import { chavesCodigo, codigosDoTexto, dataFalada, metragem, mobiliaCodigo, nomesParecidos, simNao, tipoImovel, tipoVistoria } from "./normalizar.ts";
 import { ESPECIAIS } from "./acoes_mais.ts";
+import { ACAO_CORRIGIR_FOTOS, executarCorrigirFotos } from "./corrigir_fotos.ts";
 
 const TIPOS = ["ENTRADA", "SAIDA", "REVISTORIA", "CONSTATACAO"];
 const hojeSP = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
@@ -466,6 +467,8 @@ export async function executarConfirmado(token: string, q: Quem, c: Obj): Promis
     await gravar("rv_nova_acoes", { email: q.email, acao: "suporte", detalhe: {}, resultado: ok ? "ok" : "falhou" });
     return { status: 200, corpo: { resposta: ok ? `Pronto, encaminhei o pedido ao suporte da Renova.${POLITICAS.respostaSuporte === "na_proxima_conversa" ? " Quando responderem, eu conto aqui na próxima conversa." : " A equipe Renova avalia o pedido."}` : "Não consegui encaminhar agora. Tente de novo em instantes.", feito: ok } };
   }
+  // corrigir vistoria por foto: a chamada da tela de Correção, acompanhada como a tela (corrigir_fotos.ts)
+  if (c?.acao === ACAO_CORRIGIR_FOTOS) return await executarCorrigirFotos(token, q, c);
   const es = ESPECIAIS[String(c?.acao)];
   if (es) {
     if (!c.args || typeof c.args !== "object") return { status: 400, corpo: { erro: "Não entendi o que confirmar." } };

@@ -64,4 +64,12 @@ export const POLITICAS = {
   // N9. Resposta da direção a um pedido ao suporte: null = fica só registrada na tela de aprovação; "na_proxima_conversa" =
   //     a NOVA conta a resposta à pessoa quando ela voltar a conversar.
   respostaSuporte: null as null | "na_proxima_conversa",
+  // N10. "Corrigir vistoria por foto" pela conversa (Tiago, 20/12/2026): a mesma Correção completa pelas fotos da tela.
+  //     esperarSegundos: quanto a NOVA espera o fim depois do Confirmar antes de dizer "está rodando" (a tela acompanha
+  //     de 4 em 4 s; o trabalho continua no servidor de qualquer jeito). segundosPorItem: média medida nas correções já
+  //     feitas (16 pedidos até 19/12/2026: ~3 s por item), usada só no tempo esperado do cartão.
+  //     refazerRevisaoGeral (decisão ainda aguardando o Tiago): null = como a tela, que NÃO refaz a revisão geral depois;
+  //     "ao_terminar" = quando a correção termina dentro da espera, a NOVA pede a revisão geral (painel-ia, revisar_geral)
+  //     com o login da pessoa, para os apontamentos "sem descrição" e o inventário compararem com os textos novos.
+  corrigirFotos: { esperarSegundos: 90, segundosPorItem: 3.1, refazerRevisaoGeral: null as null | "ao_terminar" },
 };
