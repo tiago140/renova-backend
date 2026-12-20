@@ -197,6 +197,11 @@ export interface AchadoInv {
   evidencia: Record<string, unknown>;
 }
 
+/** Gravidade dos apontamentos do inventário (decisão do Tiago pendente: "alta" trava a liberação automática até alguém
+ *  resolver). itemFaltandoFixo vale para peça fixa do imóvel ou essencial no ambiente (vaso no banheiro, pia na cozinha). */
+export const GRAVIDADE_INVENTARIO: { itemFaltandoFixo: "alta" | "media" | "baixa"; itemFaltandoOutros: "alta" | "media" | "baixa"; naoDescrito: "alta" | "media" | "baixa" } =
+  { itemFaltandoFixo: "alta", itemFaltandoOutros: "media", naoDescrito: "media" };
+
 /** Confiança mínima para virar apontamento; abaixo dela (e a partir de CONF_AVISO) vira aviso da revisão. */
 export const CONF_APONTAR = 0.7;
 export const CONF_AVISO = 0.45;
@@ -247,7 +252,7 @@ export function avaliarAmbiente(ambienteId: string, nomeAmb: string, itens: Item
     }
     const alta = obj.fixo || (obj.essencialEm?.test(amb) ?? false);
     achados.push({
-      origem: "ia", tipo: "item_faltando", gravidade: alta ? "alta" : "media",
+      origem: "ia", tipo: "item_faltando", gravidade: alta ? GRAVIDADE_INVENTARIO.itemFaltandoFixo : GRAVIDADE_INVENTARIO.itemFaltandoOutros,
       descricao: `${nomeAmb}: ${obj.nome} aparece nas fotos, mas não há item para ele. Crie o item e descreva.`,
       item_id: v.itemId, ambiente_id: ambienteId, foto_indice: v.itemId ? v.fotoIndice : null,
       evidencia: {
@@ -261,7 +266,7 @@ export function avaliarAmbiente(ambienteId: string, nomeAmb: string, itens: Item
     const h = itens.find((i) => i.id === hid)!;
     const comFoto = lst.find((x) => x.v.itemId === hid && x.v.fotoIndice != null);
     achados.push({
-      origem: "ia", tipo: "faltou_descrever", gravidade: "media",
+      origem: "ia", tipo: "faltou_descrever", gravidade: GRAVIDADE_INVENTARIO.naoDescrito,
       descricao: `${nomeAmb} › ${h.nome}: o texto não cita ${listaPt(lst.map((x) => x.obj.nome))}, que ${lst.length === 1 ? "aparece" : "aparecem"} nas fotos do ambiente.`,
       item_id: hid, ambiente_id: ambienteId, foto_indice: comFoto ? comFoto.v.fotoIndice : null,
       evidencia: {

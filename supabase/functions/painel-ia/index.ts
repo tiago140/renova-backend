@@ -104,6 +104,28 @@ const VERSAO_INVENTARIO = "i1";
 const INVENTARIO_FOTOS_POR_PEDIDO = 40;
 const INVENTARIO_PARALELO = 3;
 const TIMEOUT_INVENTARIO_MS = 90_000;
+// Orçamento de tempo do inventário (conferente, 20/12/2026): a Edge Function tem ~150 s de limite e a revisão geral
+// costumava levar no máximo 33 s. Contado do começo da chamada da função: o inventário para quando faltarem
+// FOLGA_INVENTARIO_MS para o limite, grava o que já tiver e os ambientes que faltaram viram o aviso "inventário parcial"
+// (revisar de novo completa sem pagar de novo o que já foi feito: cache pela lista de fotos). Pedido novo só começa se
+// sobrar pelo menos INVENTARIO_PEDIDO_MIN_MS.
+const LIMITE_FUNCAO_MS = 150_000;
+// ---------------------------------------------------------------------------------------------------------------------
+// Pontos que dependem de decisão do Tiago (20/12/2026). Valor atual = o que está no código hoje; para mudar, troque aqui.
+// (O modelo do inventário fica em _compartilhado/custos.ts, MODELOS_ECONOMICO.painel_inventario; as gravidades do
+// inventário, em inventario.ts, GRAVIDADE_INVENTARIO.)
+// D1. Tipo do apontamento da garantia que pede tudo novo. ATENÇÃO: a regra de tipos da tabela rv_ia_achados NÃO aceita
+//     "garantia" (a gravação da revisão geral falha quando ele dispara). Opções sem mudar o banco: um tipo aceito, como
+//     "padrao"; ou manter "garantia" e acrescentar o tipo na regra da tabela (mudança de banco, com "pode aplicar").
+const TIPO_ACHADO_GARANTIA = "garantia";
+// D2. Item sem texto: a revisão propõe o texto completo pelas fotos (ligado) e ele entra como correção aplicada (como as
+//     demais correções da IA). exigirAceitar = true faz o texto proposto entrar como mudança de fato que espera o Aceitar
+//     do revisor (o banco marca assim quando há "defeito na foto" nas alterações).
+const TEXTO_PROPOSTO = { ligado: true, exigirAceitar: false };
+// D3. Gravidade da regra do banheiro sem vaso (sem foto). "alta" trava a liberação automática até alguém resolver.
+const GRAVIDADE_BANHEIRO_SEM_VASO: "alta" | "media" | "baixa" = "alta";
+const FOLGA_INVENTARIO_MS = 30_000;
+const INVENTARIO_PEDIDO_MIN_MS = 20_000;
 const BUCKET = "vistorias";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Versões dos prompts: mudou o prompt, muda a chave de cache (veredito/texto antigo não é reaproveitado).
@@ -1010,6 +1032,8 @@ interface Ambiente {
   lote?: ColetorLote;
   /** Tempo que ainda dá para gastar reduzindo fotos nesta chamada da função (vale para todos os itens dela). */
   orc: OrcamentoCpu;
+  /** Quando começou a chamada da função (para o orçamento de tempo do inventário). */
+  inicio: number;
 }
 
 /** Modo lote: o funil parou porque há pedidos esperando o lote. */
@@ -1437,7 +1461,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
       `(o rótulo "Foto N" é a posição da foto no item)${marcas.length ? `; marcações: ${marcas.join("; ")}` : ""}.`
     : `Fotos do item: ${todasFotos.length} (não vêm neste pedido)${marcas.length ? `; marcações: ${marcas.join("; ")}` : ""}.`);
   // Item sem texto na entrada/constatação, com fotos: a revisão propõe o texto completo pelas fotos (seção 18).
-  const proporTexto = !textoAtual.trim() && !comparar && imagensTexto.length > 0;
+  const proporTexto = TEXTO_PROPOSTO.ligado && !textoAtual.trim() && !comparar && imagensTexto.length > 0;
   linhas.push(textoAtual
     ? `Texto atual do item:\n<texto>\n${textoAtual}\n</texto>`
     : proporTexto
@@ -1616,7 +1640,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   // Texto proposto do zero: as trocas "de → para" não se aplicam (não há texto de antes). Fica uma marca de fato pela
   // foto (e a de defeito, se houve, para o revisor conferir) — rv_ia_gravar grava como correção aplicada.
   if (proporTexto && textoIa) {
-    const teveDefeito = alteracoes.some((x) => x.motivo === "defeito na foto");
+    const teveDefeito = TEXTO_PROPOSTO.exigirAceitar || alteracoes.some((x) => x.motivo === "defeito na foto");
     alteracoes = [
       { de: "", para: "", motivo: "foto", tipo: "fato" as const },
       ...(teveDefeito ? [{ de: "", para: "", motivo: "defeito na foto", tipo: "fato" as const }] : []),
@@ -1652,11 +1676,11 @@ async function gravarExecucao(admin: SupabaseClient, vistoriaId: string, itemId:
 }
 
 function novoAmbiente(admin: SupabaseClient, pol: Politica, vistoriaId: string, itemId: string | null, lote?: ColetorLote,
-                      orc: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS }): Ambiente {
+                      orc: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS }, inicio = Date.now()): Ambiente {
   return {
     admin, pol, vistoriaId, itemId, gasto: { brl: 0, chamadas: 0 },
     funil: { modo: pol.modo_efetivo, texto: "vazio", nivel2: 0, nivel3: 0, cache: 0, sem_ia: 0, revisao_humana: 0 },
-    lote, orc,
+    lote, orc, inicio,
   };
 }
 
@@ -1735,7 +1759,7 @@ function regras(v: Vistoria, entrada: Vistoria | null, fotos: Map<string, FotoIt
       const citaVaso = doAmb.some((i) => /\b(vaso|bacia)\b|^sanitario/.test(
         semAcento(`${texto(i.nome)} ${vigentes.get(texto(i.id)) ?? texto(i.descricao)} ${texto(i.ficha)}`)));
       if (!citaVaso) {
-        achados.push({ origem: "regra", tipo: "item_faltando", gravidade: "alta", ambiente_id: texto(a.id),
+        achados.push({ origem: "regra", tipo: "item_faltando", gravidade: GRAVIDADE_BANHEIRO_SEM_VASO, ambiente_id: texto(a.id),
                        descricao: `${nomeAmb(a)}: falta o vaso sanitário (nenhum item nem descrição cita o vaso).` });
       }
     }
@@ -1937,7 +1961,7 @@ async function achadosDaGarantia(admin: SupabaseClient, v: Vistoria, vigentes: M
     const m = txt.match(sorocaba ? PALAVRA_PROIBIDA_SOROCABA : PALAVRA_PROIBIDA);
     if (!m) continue;
     const rot = `${[texto(a?.nome), texto(a?.complemento)].filter(Boolean).join(" ")} › ${texto(i.nome)}`;
-    out.push({ origem: "regra", tipo: "garantia", gravidade: "alta", item_id: id, ambiente_id: texto(i.ambiente_id),
+    out.push({ origem: "regra", tipo: TIPO_ACHADO_GARANTIA, gravidade: "alta", item_id: id, ambiente_id: texto(i.ambiente_id),
       descricao: `${rot}: garantia ${nome} pede tudo novo, mas o texto diz "${m[2]}". Confirme se é dano real ou troque a palavra.` });
   }
   return out;
@@ -1956,11 +1980,11 @@ interface FotoAmb { f: FotoItem; itemId: string; itemNome: string; pos: number }
 
 /** Inventário da IA de um ambiente, em pedidos de até INVENTARIO_FOTOS_POR_PEDIDO fotos (dois de cada vez).
  *  "Foto N" = posição da foto na parte (a numeração não muda se uma miniatura faltar). null = aguardando o lote. */
-async function inventarioIa(a: Ambiente, tipoVist: string, nomeAmb: string, nomesItens: string[], fotosAmb: FotoAmb[]): Promise<{ vistos: Visto[]; avisos: string[] } | null> {
+async function inventarioIa(a: Ambiente, tipoVist: string, nomeAmb: string, nomesItens: string[], fotosAmb: FotoAmb[], prazo: number): Promise<{ vistos: Visto[]; avisos: string[]; parcial: boolean } | null> {
   const modelo = modeloPara(a.pol, "painel_inventario");
   const partes: FotoAmb[][] = [];
   for (let i = 0; i < fotosAmb.length; i += INVENTARIO_FOTOS_POR_PEDIDO) partes.push(fotosAmb.slice(i, i + INVENTARIO_FOTOS_POR_PEDIDO));
-  const respostas = await emParalelo(partes, 2, async (parte, p): Promise<Json | "pendente" | null> => {
+  const respostas = await emParalelo(partes, 2, async (parte, p): Promise<Json | "pendente" | "sem_tempo" | null> => {
     const ids = parte.map((x) => idFoto(x.f));
     const chave = await sha256Hex(`${VERSAO_INVENTARIO}|painel_inventario|${modelo}|${semAcento(nomeAmb)}|${nomesItens.map(semAcento).join(",")}|${ids.join(",")}`);
     const { data } = await a.admin.from("rv_ia_texto_cache").select("resposta, usos").eq("chave", chave).maybeSingle();
@@ -1969,6 +1993,7 @@ async function inventarioIa(a: Ambiente, tipoVist: string, nomeAmb: string, nome
       a.funil.cache++;
       return data.resposta;
     }
+    if (prazo - Date.now() < INVENTARIO_PEDIDO_MIN_MS) return "sem_tempo"; // orçamento de tempo: não começa pedido novo
     const imgs = await emParalelo(parte, PARALELO_MINIATURAS, (x) => baixarMini(a.admin, x.f.caminho!));
     const conteudo: unknown[] = [];
     imgs.forEach((img, k) => {
@@ -1983,11 +2008,20 @@ async function inventarioIa(a: Ambiente, tipoVist: string, nomeAmb: string, nome
       text: `Tipo de vistoria: ${tipoVist}. Ambiente: ${nomeAmb}. Itens cadastrados neste ambiente: ${nomesItens.join("; ") || "(nenhum)"}. ` +
         `Fotos neste pedido: ${n}${partes.length > 1 ? ` (parte ${p + 1} de ${partes.length} das fotos do ambiente)` : ""}. Responda só com o JSON.`,
     });
-    const r = await chamarIa({
-      rota: "painel_inventario", nivel: 5, modelo, modo: a.pol.modo_efetivo, system: SYSTEM_INVENTARIO, esquema: ESQUEMA_INVENTARIO,
-      esforco: "low", maxTokens: 8000, timeoutMs: TIMEOUT_INVENTARIO_MS, conteudo,
-      vistoriaId: a.vistoriaId, itemId: null, gasto: a.gasto, lote: a.lote, cache: { chave, sha256: "", tipo: "texto" },
-    });
+    const tempo = Math.min(TIMEOUT_INVENTARIO_MS, prazo - Date.now());
+    if (!a.lote && tempo < INVENTARIO_PEDIDO_MIN_MS) return "sem_tempo";
+    let r: RespostaIa;
+    try {
+      r = await chamarIa({
+        rota: "painel_inventario", nivel: 5, modelo, modo: a.pol.modo_efetivo, system: SYSTEM_INVENTARIO, esquema: ESQUEMA_INVENTARIO,
+        esforco: "low", maxTokens: 8000, timeoutMs: Math.max(INVENTARIO_PEDIDO_MIN_MS, tempo), conteudo,
+        vistoriaId: a.vistoriaId, itemId: null, gasto: a.gasto, lote: a.lote, cache: { chave, sha256: "", tipo: "texto" },
+      });
+    } catch (e) {
+      // demorou ou falhou: esta parte fica de fora (inventário parcial); as outras seguem
+      console.error("painel-ia: inventário", nomeAmb, e instanceof Error ? e.message : e);
+      return "sem_tempo";
+    }
     if (r.pendente) return "pendente";
     a.funil.inventario = (a.funil.inventario ?? 0) + 1;
     if (r.recusada || !r.json) return null;
@@ -1997,8 +2031,9 @@ async function inventarioIa(a: Ambiente, tipoVist: string, nomeAmb: string, nome
   if (respostas.includes("pendente")) return null;
   const vistos: Visto[] = [];
   const avisos: string[] = [];
+  const parcial = respostas.includes("sem_tempo");
   respostas.forEach((json, p) => {
-    if (!json || json === "pendente") return;
+    if (!json || json === "pendente" || json === "sem_tempo") return;
     const parte = partes[p];
     for (const o of lista(json.objetos)) {
       const conf = Math.max(0, Math.min(1, Number(o?.confianca) || 0));
@@ -2013,7 +2048,7 @@ async function inventarioIa(a: Ambiente, tipoVist: string, nomeAmb: string, nome
     }
     for (const x of textosDeLista(json.avisos).slice(0, 3)) avisos.push(`${nomeAmb}: ${x}`);
   });
-  return { vistos, avisos };
+  return { vistos, avisos, parcial };
 }
 
 /** O que a revisão já guardou sobre as fotos (observações) e o que a IA avisou nos itens. */
@@ -2065,22 +2100,26 @@ async function vistosGuardados(admin: SupabaseClient, v: Vistoria, fotos: Map<st
   return out;
 }
 
-/** Inventário de todos os ambientes: apontamentos (item_faltando, faltou_descrever) e avisos. */
+/** Inventário de todos os ambientes: apontamentos (item_faltando, faltou_descrever) e avisos. Com orçamento de tempo:
+ *  ao chegar o prazo (limite da função menos a folga), devolve o que já terminou; os ambientes que faltaram são avaliados
+ *  só com o que já estava guardado (observações e avisos) e entram no aviso "inventário parcial". */
 async function achadosDoInventario(a: Ambiente, c: Carga): Promise<{ achados: Achado[]; avisos: string[] }> {
+  const prazo = a.inicio + LIMITE_FUNCAO_MS - FOLGA_INVENTARIO_MS;
   const s = c.v.snapshot;
   const itens = lista(s.itens);
   const tipoVist = NOME_TIPO[semAcento(texto(c.v.tipo))] ?? texto(c.v.tipo);
   const guardados = await vistosGuardados(a.admin, c.v, c.fotos);
   const ambientes = lista(s.ambientes).slice().sort((x, y) => (Number(x.ordem) || 0) - (Number(y.ordem) || 0));
   const minimo = a.pol.modo_efetivo === "minimo";
-  const res = await emParalelo(ambientes, INVENTARIO_PARALELO, async (am) => {
+  interface Amb { ambId: string; nomeAmb: string; doAmb: Json[]; itensInv: ItemInv[]; vistos: Visto[]; fotosAmb: FotoAmb[] }
+  const lista2: Amb[] = [];
+  for (const am of ambientes) {
     const ambId = texto(am.id);
     const nomeAmb = [texto(am.nome), texto(am.complemento)].filter(Boolean).join(" ");
     const doAmb = itens.filter((i) => texto(i.ambiente_id) === ambId).sort((x, y) => (Number(x.ordem) || 0) - (Number(y.ordem) || 0));
-    if (!doAmb.length) return null;
+    if (!doAmb.length) continue;
     const ids = new Set(doAmb.map((i) => texto(i.id)));
     const itensInv: ItemInv[] = doAmb.map((i) => ({ id: texto(i.id), nome: texto(i.nome), texto: c.vigentes.get(texto(i.id)) ?? texto(i.descricao) }));
-    const vistos = guardados.filter((x) => x.itemId && ids.has(x.itemId));
     const fotosAmb: FotoAmb[] = [];
     const ja = new Set<string>();
     for (const i of doAmb) {
@@ -2090,20 +2129,41 @@ async function achadosDoInventario(a: Ambiente, c: Carga): Promise<{ achados: Ac
         fotosAmb.push({ f, itemId: texto(i.id), itemNome: texto(i.nome), pos });
       });
     }
-    const avisos: string[] = [];
-    if (!minimo && fotosAmb.length) {
-      const ia = await inventarioIa(a, tipoVist, nomeAmb, doAmb.map((i) => texto(i.nome)), fotosAmb);
-      if (!ia) return { achados: [], avisos: [] }; // modo lote: espera o lote (conferirLote, em quem chama)
-      vistos.push(...ia.vistos);
-      avisos.push(...ia.avisos);
-    }
-    const r = avaliarAmbiente(ambId, nomeAmb, itensInv, vistos);
-    return { achados: r.achados as Achado[], avisos: [...avisos, ...r.avisos] };
-  });
-  return {
-    achados: res.flatMap((x) => x?.achados ?? []),
-    avisos: res.flatMap((x) => x?.avisos ?? []),
-  };
+    lista2.push({ ambId, nomeAmb, doAmb, itensInv, vistos: guardados.filter((x) => x.itemId && ids.has(x.itemId)), fotosAmb });
+  }
+  // resultado do inventário da IA por ambiente, guardado assim que cada um termina (para o prazo aproveitar o que já veio)
+  const daIa = new Map<string, { vistos: Visto[]; avisos: string[]; parcial: boolean } | "lote">();
+  let pendenteLote = false;
+  let falhou = false;
+  const trabalho = emParalelo(lista2, INVENTARIO_PARALELO, async (x) => {
+    if (minimo || !x.fotosAmb.length) return;
+    if (prazo - Date.now() < INVENTARIO_PEDIDO_MIN_MS) return; // sem tempo para começar este ambiente
+    const ia = await inventarioIa(a, tipoVist, x.nomeAmb, x.doAmb.map((i) => texto(i.nome)), x.fotosAmb, prazo);
+    if (!ia) { pendenteLote = true; daIa.set(x.ambId, "lote"); return; }
+    daIa.set(x.ambId, ia);
+  }).catch((e) => { falhou = true; console.error("painel-ia: inventário", e instanceof Error ? e.message : e); });
+  let relogio: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([trabalho, new Promise<void>((r) => { relogio = setTimeout(r, Math.max(0, prazo - Date.now())); })]);
+  clearTimeout(relogio);
+  const achados: Achado[] = [];
+  const avisos: string[] = [];
+  const faltaram: string[] = [];
+  for (const x of lista2) {
+    const ia = daIa.get(x.ambId);
+    if (ia === "lote") continue; // modo lote: espera o lote (conferirLote, em quem chama)
+    const vistos = [...x.vistos];
+    if (ia) { vistos.push(...ia.vistos); avisos.push(...ia.avisos); if (ia.parcial) faltaram.push(x.nomeAmb); }
+    else if (!minimo && x.fotosAmb.length) faltaram.push(x.nomeAmb);
+    const r = avaliarAmbiente(x.ambId, x.nomeAmb, x.itensInv, vistos);
+    achados.push(...(r.achados as Achado[]));
+    avisos.push(...r.avisos);
+  }
+  if (falhou) avisos.push("Parte do inventário das fotos falhou nesta revisão; revise de novo para tentar outra vez.");
+  if (faltaram.length && !pendenteLote) {
+    avisos.push(`Inventário parcial: as fotos de ${faltaram.join(", ")} não foram todas olhadas nesta revisão (tempo). ` +
+      "Revise de novo para completar; o que já foi olhado não é pago de novo.");
+  }
+  return { achados, avisos };
 }
 
 /** O funil da revisão geral: regras + uma passada da IA no texto inteiro + medidores/chaves. */
@@ -2183,14 +2243,14 @@ async function funilGeral(a: Ambiente, c: Carga): Promise<SaidaFunil> {
   };
 }
 
-async function revisarGeral(admin: SupabaseClient, email: string, vistoriaId: string): Promise<Response> {
+async function revisarGeral(admin: SupabaseClient, email: string, vistoriaId: string, inicio = Date.now()): Promise<Response> {
   const pol = await politicaIa(true);
   const c = await carregar(admin, vistoriaId);
   const exec = await admin.rpc("rv_ia_iniciar", { p_vistoria_id: vistoriaId, p_item_id: null, p_modelo: modeloPara(pol, "painel_geral"), p_por: email });
   if (exec.error || !exec.data) throw erroIniciar(exec.error);
   const execId = exec.data as string;
   try {
-    const saida = await funilGeral(novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, null), c);
+    const saida = await funilGeral(novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, null, undefined, undefined, inicio), c);
     const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
     if (g.error) {
       console.error("painel-ia: rv_ia_gravar", g.error);
@@ -2219,7 +2279,7 @@ interface LinhaLote {
 }
 
 /** Linha da fila: roda o funil em modo lote. Concluiu do cache → grava a execução; faltou IA → devolve os pedidos. */
-async function rodarLinhaLote(admin: SupabaseClient, pol: Politica, l: LinhaLote, memo: Memo, orc: OrcamentoCpu): Promise<{ pedidos: MetaChamada[]; coletor: ColetorLote } | "concluido" | "esperando"> {
+async function rodarLinhaLote(admin: SupabaseClient, pol: Politica, l: LinhaLote, memo: Memo, orc: OrcamentoCpu, inicio = Date.now()): Promise<{ pedidos: MetaChamada[]; coletor: ColetorLote } | "concluido" | "esperando"> {
   const coletor: ColetorLote = { pedidos: new Map() };
   const c = await carregar(admin, l.vistoria_id, memo);
   // O gestor já revisou este item ("Revisar agora") depois de a linha entrar na fila? Então não repete.
@@ -2237,7 +2297,7 @@ async function rodarLinhaLote(admin: SupabaseClient, pol: Politica, l: LinhaLote
       .not("item_id", "is", null).in("situacao", ["fila", "enviado"]).limit(1);
     if (itensNoLote?.length) return "esperando";
   }
-  const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, l.vistoria_id), l.vistoria_id, l.item_id, coletor, orc);
+  const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, l.vistoria_id), l.vistoria_id, l.item_id, coletor, orc, inicio);
   try {
     const saida = l.item_id === null ? await funilGeral(a, c) : await funilItem(a, c, l.item_id);
     const { execId } = await gravarExecucao(admin, l.vistoria_id, l.item_id, "lote", saida);
@@ -2431,7 +2491,7 @@ async function loteEnviar(admin: SupabaseClient): Promise<Record<string, unknown
       continue; // fica na fila para a próxima rodada (10 min)
     }
     try {
-      const r = await rodarLinhaLote(admin, pol, l, memo, orc);
+      const r = await rodarLinhaLote(admin, pol, l, memo, orc, inicio);
       if (r === "concluido") {
         concluidos++;
         continue;
@@ -2591,14 +2651,14 @@ const AGORA_MAX_FALHAS = 2;
 
 type ResultadoAgora = "ok" | "pulado" | "erro" | "adiado";
 
-async function revisarNoServidor(admin: SupabaseClient, pol: Politica, c: Carga, vistoriaId: string, itemId: string | null): Promise<ResultadoAgora> {
+async function revisarNoServidor(admin: SupabaseClient, pol: Politica, c: Carga, vistoriaId: string, itemId: string | null, inicio = Date.now()): Promise<ResultadoAgora> {
   const exec = await admin.rpc("rv_ia_iniciar", {
     p_vistoria_id: vistoriaId, p_item_id: itemId, p_modelo: modeloPara(pol, itemId ? "painel_texto" : "painel_geral"), p_por: "agora",
   });
   if (exec.error || !exec.data) return "pulado"; // já em andamento (RV001) ou revisão fechada (RV002)
   const execId = exec.data as string;
   try {
-    const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId);
+    const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId, undefined, undefined, inicio);
     const saida = itemId ? await funilItem(a, c, itemId) : await funilGeral(a, c);
     const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
     if (g.error) throw new Error(g.error.message ?? "rv_ia_gravar");
@@ -2664,7 +2724,7 @@ async function agoraRodar(admin: SupabaseClient): Promise<Record<string, unknown
     if (sit.geral_concluida !== true && !rodando.size && !doLote.has("") && (nFalhas.get("") ?? 0) < AGORA_MAX_FALHAS) {
       trabalhadas++;
       const c = await carregar(admin, vid, memo);
-      if (await revisarNoServidor(admin, pol, c, vid, null) === "ok") {
+      if (await revisarNoServidor(admin, pol, c, vid, null, inicio) === "ok") {
         gerais++;
         await admin.from("rv_ia_urgentes").delete().eq("vistoria_id", vid); // urgente atendida
       }
@@ -2844,6 +2904,7 @@ async function completarLote(admin: SupabaseClient, vistoriaId: string): Promise
 }
 
 Deno.serve(async (req) => {
+  const inicioChamada = Date.now();
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ erro: "Use POST." }, 405);
   const url = Deno.env.get("SUPABASE_URL");
@@ -2906,7 +2967,7 @@ Deno.serve(async (req) => {
       }
       case "revisar_geral":
         await conferirLimiteGestor(admin, email);
-        return await revisarGeral(admin, email, vistoriaId);
+        return await revisarGeral(admin, email, vistoriaId, inicioChamada);
       case "sugerir_contestacao": {
         const apId = texto(b.apontamento_id);
         if (!UUID.test(apId)) throw new ErroHttp(400, "Informe o item contestado (apontamento_id).");
