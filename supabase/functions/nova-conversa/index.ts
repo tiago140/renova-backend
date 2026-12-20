@@ -20,6 +20,7 @@ import { capturar, limparMemoria, memoriaTexto, type Memoria } from "./memoria.t
 import { abrirRevisao, acharImob, buscarAgendamento, buscarImoveis, compararVistorias, executarConfirmado, itensVistoria, operacao, proporAgendamento, proporCorrecao, proporEnderecoVistoria, proporEntrada, proporImovel, proporLiberacao, proporReagendamento, proporSuporte, registrarLocal, registrarSugestao } from "./acoes.ts";
 import { buscarRescisao, listarRescisoes, contestacoesVistoria, documentosVistoria, fotosVistoria, orcamentoFixin, proporAgendarRescisao, proporAtribuicao, proporCancelamento, proporEnvioVistoria, proporEtapaRescisao, proporFixin, proporMensagem, proporNomes, proporRemoverFoto, proporRemoverItem, proporRenomearItem, proporRescisao, proporRespostaContestacao, proporTrocarFoto, sugerirVistoriadores } from "./acoes_mais.ts";
 import { POLITICAS } from "./politicas.ts";
+import { consultarCorrecaoFotos, proporCorrigirFotos } from "./corrigir_fotos.ts";
 import { CONHECIMENTO_TELAS } from "./conhecimento.ts";
 
 const CORS = {
@@ -92,7 +93,7 @@ const ESQUEMA = {
           "buscar_rescisao", "documentos_vistoria", "fotos_vistoria", "contestacoes_vistoria", "orcamento_fixin", "sugerir_vistoriador",
           "propor_rescisao", "propor_agendar_rescisao", "propor_etapa_rescisao", "propor_atribuicao", "propor_cancelamento", "propor_nomes",
           "propor_mensagem", "propor_envio_vistoria", "propor_remover_foto", "propor_trocar_foto", "propor_remover_item", "propor_renomear_item",
-          "propor_resposta_contestacao", "propor_fixin"] },
+          "propor_resposta_contestacao", "propor_fixin", "propor_corrigir_fotos", "situacao_correcao_fotos"] },
         dados: { type: "string" },
         escopo: { type: "string", enum: ["pessoa", "geral", "imobiliaria"] },
         texto: { type: "string" },
@@ -118,7 +119,7 @@ Você age preenchendo "acao". Enquanto precisar consultar ou preparar algo, deix
 Datas, horários e códigos podem ir como a pessoa falou ("hoje", "amanhã", "segunda que vem", "dia 22", "semana passada", "mês passado", "9h", "nove e meia", "de manhã", "semi mobiliado", "na portaria", "saída", "revist 489"): o sistema converte, contando a partir de hoje em São Paulo. Nomes de vistoriador e imobiliária também podem ir aproximados (sem acento, só o primeiro nome).
 "certeza": "alta" quando a resposta se apoia no que o sistema devolveu ou na base de conhecimento; "baixa" quando você não tem certeza, a consulta voltou vazia ou com falha e não houve outro caminho, ou a pergunta pede um raciocínio que você não conseguiu fechar. Com "baixa", uma revisão mais cuidadosa refaz a resposta antes de chegar à pessoa.
 Antes de dizer que não achou ou que não conseguiu consultar, tente outro caminho uma vez: outra consulta (buscar_agendamento, listar_vistorias, buscar_rescisao), outro dado (só a rua, só o número, o código, o nome do locatário) ou outro período. Resultado com "falhou" ou "não voltou a tempo" é falha do sistema, não ausência: repita a consulta uma vez antes de responder.
-Tudo o que muda o sistema (agendar, reagendar, imóvel, endereço, correção, liberação, importar entrada, rescisão, vistoriador, cancelamento, nomes das partes, mensagens, envio de vistoria, fotos e itens (remover, trocar foto, renomear item), contestação, orçamento FixIn, pedido ao suporte) é uma PROPOSTA: nada é gravado até a pessoa clicar em Confirmar, e a gravação usa o login dela. Depois de propor, resuma em uma frase o que vai acontecer e peça a confirmação; o botão aparece sozinho. Se a proposta voltar com um motivo para não seguir, explique o motivo e o próximo passo; não insista.
+Tudo o que muda o sistema (agendar, reagendar, imóvel, endereço, correção, liberação, importar entrada, rescisão, vistoriador, cancelamento, nomes das partes, mensagens, envio de vistoria, fotos e itens (remover, trocar foto, renomear item), contestação, orçamento FixIn, correção da vistoria pelas fotos, pedido ao suporte) é uma PROPOSTA: nada é gravado até a pessoa clicar em Confirmar, e a gravação usa o login dela. Depois de propor, resuma em uma frase o que vai acontecer e peça a confirmação; o botão aparece sozinho. Se a proposta voltar com um motivo para não seguir, explique o motivo e o próximo passo; não insista.
 Se faltar dado para propor, peça de volta em uma pergunta só, com tudo o que falta e nada além disso. Nunca invente dado, id ou data.
 
 ## Consultas
@@ -165,6 +166,8 @@ Se faltar dado para propor, peça de volta em uma pergunta só, com tudo o que f
 - "Trocar item" = renomear o item (propor_renomear_item) + mudar o texto (propor_correcao) + trocar as fotos (propor_trocar_foto). Quando pedirem para trocar um item, pergunte o que muda (nome, texto, fotos) se não estiver claro, e proponha cada parte; cada uma tem o seu Confirmar.
 - propor_resposta_contestacao (equipe): "dados" = {respostas:[{apontamento_id, situacao: procede | nao_procede | manutencao, resposta}]}. Respondidos todos, a vistoria volta a liberada.
 - propor_fixin (equipe): pedir orçamento à FixIn. "dados" = {vistoria_id, novo (true para pedir outro)} ou {pedido_id} (pedido de orçamento da rescisão).
+- propor_corrigir_fotos (equipe): "corrigir vistoria por foto", "corrigir pelas fotos", "correção completa", "a NOVA reescreve pelas fotos", seguido do código ou do endereço colado. É a mesma Correção completa pelas fotos da tela de Correção: a NOVA olha as fotos de todos os itens com foto, continua o texto do vistoriador e escreve do zero o que estiver em branco; cada texto entra como "a conferir" para o revisor. "texto" = o código (REVIST-2026-00489, "revist 489") ou o endereço exatamente como a pessoa colou; "dados" = {vistoria_id} se você já tiver o id (vistoria aberta no painel ou já encontrada nesta conversa). Não precisa buscar antes: a proposta acha a vistoria e mostra qual é, quantos itens e fotos e o tempo esperado. Só entrada e constatação ainda não liberadas, e só o ADM master pede (o sistema diz quando não pode). Depois do Confirmar, se ainda estiver rodando, avise que continua no servidor.
+- situacao_correcao_fotos (equipe): andamento ou resultado da correção pelas fotos ("como está a correção da REVIST-…", "terminou?"). "texto" = código ou endereço; "dados" = {vistoria_id} se já souber. Responda com o número de itens reescritos, sem mudança e com falha, lembre que tudo ficou "a conferir" para o revisor e ofereça Abrir para a revisão.
 - propor_suporte: quando a pessoa pedir algo que o sistema ainda não faz pela conversa e nem pela tela. "texto" = o pedido em uma frase, sem dado pessoal. Só é enviado ao suporte depois do Confirmar.
 
 ## Anotações
@@ -413,6 +416,8 @@ Deno.serve(async (req) => {
     propor_renomear_item: (a) => proporRenomearItem(tokenPessoa, quem, a),
     propor_resposta_contestacao: (a) => proporRespostaContestacao(tokenPessoa, quem, a),
     propor_fixin: (a) => proporFixin(tokenPessoa, quem, a),
+    propor_corrigir_fotos: (a) => proporCorrigirFotos(tokenPessoa, quem, a),
+    situacao_correcao_fotos: async (a) => { const r = await consultarCorrecaoFotos(tokenPessoa, quem, a); return { texto: r.texto, abrir: r.abrir }; },
     documentos_vistoria: (a) => documentosVistoria(tokenPessoa, quem, a),
   };
 

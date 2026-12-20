@@ -172,6 +172,9 @@ Como foi conferido: cada consulta foi lida no código e conferida no banco (tabe
 | 136 | Quais garantias a lei permite? | conhecimento (lei) | S | S |  |
 | 137 | Lembre que a Imobiliária Exemplo sempre deixa as chaves na portaria | guardar_licao | S | S |  |
 | 138 | O sistema poderia avisar o locatário por WhatsApp | sugerir_melhoria | S | S |  |
+| 140 | Corrigir vistoria por foto REVIST-2026-00489 | propor_corrigir_fotos (cartão: vistoria, itens, fotos, tempo) → Confirmar → rv_completar_pedir | S | não testado no ar |  |
+| 141 | Corrige pelas fotos a da Rua Exemplo, 100 | propor_corrigir_fotos pelo endereço | S | não testado no ar |  |
+| 142 | Como está a correção da REVIST-2026-00489? | situacao_correcao_fotos | S | não testado no ar |  |
 
 ## O que ainda não sai inteiro (para decidir)
 
