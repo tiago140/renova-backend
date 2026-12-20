@@ -62,7 +62,13 @@ export async function proporAgendamento(token: string, acao: Obj): Promise<Propo
   let imovelId = "";
   let faltasCadastro: string[] | null = null;
   const achados = await chamarRpc(token, "rv_rescisao_imoveis", { p_imob: a.imob.id, p_busca: `${imovel.logradouro} ${imovel.numero}`.trim() });
-  const mesmo = (Array.isArray(achados.dado) ? achados.dado as Obj[] : []).find((i) => imovel.numero && new RegExp(`(^|\\D)${String(imovel.numero).replace(/\D/g, "")}(\\D|$)`).test(String(i.texto ?? "")));
+  // só usa o imóvel já cadastrado quando não há dúvida: mesmo número (com dígitos) e, havendo complemento (apto, bloco),
+  // o mesmo complemento; mais de um candidato = não escolhe (o banco acha o imóvel pelo endereço completo, com complemento)
+  const numDig = String(imovel.numero ?? "").replace(/\D/g, "");
+  const compl = semAcento(String(imovel.complemento ?? "")).replace(/[^a-z0-9]/g, "");
+  const candidatos = numDig ? (Array.isArray(achados.dado) ? achados.dado as Obj[] : []).filter((i) => new RegExp(`(^|\\D)${numDig}(\\D|$)`).test(String(i.texto ?? ""))) : [];
+  const porCompl = compl ? candidatos.filter((i) => semAcento(String(i.texto ?? "")).replace(/[^a-z0-9]/g, "").includes(compl)) : candidatos.filter((i) => !/ap(to|artamento)?\.?\s*\d|bloco|casa\s*\d|sala\s*\d|lote/i.test(String(i.texto ?? "").split(numDig).slice(1).join(numDig)));
+  const mesmo = porCompl.length === 1 ? porCompl[0] : undefined;
   if (mesmo?.id) {
     imovelId = String(mesmo.id);
     const f = await chamarRpc(token, "rv_imovel_faltas", { p_imovel: imovelId });
@@ -87,7 +93,8 @@ export async function proporAgendamento(token: string, acao: Obj): Promise<Propo
   if (gar === null) return { texto: "Não reconheci a garantia locatícia. Pergunte qual é: fiança (seguro fiança), caução, fiador, título de capitalização, CredAluga, Loft, CredPago, garantidora ou sem garantia." };
   if (gar) dados.garantia = gar;
   if (tipo === "ENTRADA" && !gar) return { texto: "Vistoria de entrada exige a garantia locatícia (ou sem garantia). Pergunte qual é." };
-  const resumo = `Agendar ${tipo}${hr.acompanhada ? " acompanhada" : ""} em ${dataBr(String(d.dia))} ${hr.rotulo} · ${imovel.logradouro}${imovel.numero ? ", " + imovel.numero : ""}${imovel.bairro ? " - " + imovel.bairro : ""}, ${imovel.cidade} · ${a.imob.nome}`;
+  const cepAchado = imovel.cep && !String(im.cep ?? d.cep ?? "").replace(/\D/g, "") ? ` (CEP ${imovel.cep} achado pelo endereço, confira)` : "";
+  const resumo = `Agendar ${tipo}${hr.acompanhada ? " acompanhada" : ""} em ${dataBr(String(d.dia))} ${hr.rotulo} · ${imovel.logradouro}${imovel.numero ? ", " + imovel.numero : ""}${imovel.bairro ? " - " + imovel.bairro : ""}, ${imovel.cidade}${cepAchado} · ${a.imob.nome}`;
   return { texto: `Proposta pronta: ${resumo}. Nada foi gravado ainda. Peça a confirmação em uma frase; o botão Confirmar aparece para a pessoa.`,
     confirmar: { acao: "agendar", args: { p_imob_id: a.imob.id, p_dados: dados }, resumo, rotulo: "Confirmar agendamento" }, abrir: [{ rotulo: "Abrir a agenda", caminho: "/agenda" }] };
 }
