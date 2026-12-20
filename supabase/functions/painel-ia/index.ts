@@ -113,7 +113,9 @@ const FOTOS_MEDIAS_ITEM = 12;
 //   - leitura.ts › complexidade soma pontos (área molhada, fotos, peças vistas, peça essencial sem item, defeitos e
 //     avisos, móveis e eletro com muitos objetos, texto longo, peça vista e não citada) e dá a faixa; os pesos ficam
 //     em leitura.ts › PESOS_COMPLEXIDADE. Fora da área molhada a faixa para no médio (forteSoMolhada).
-//   - faixas: modelo (rota em custos.ts), esforço de raciocínio, fotos médias e lado delas. 1024 px = a versão do app,
+//   - faixas (corte E, Tiago, 20/12/2026): simples e médio no modelo econômico (6 e 12 fotos de 768 px); complexo (a
+//     partir de 8 pontos e só em área molhada) no mais forte, 20 fotos de 1024 px. Modelo (rota em custos.ts), esforço de
+//     raciocínio, fotos médias e lado delas. 1024 px = a versão do app,
 //     sem gasto de processamento para reduzir. Área molhada leva também a leitura de peças sanitárias.
 //   - refazer: texto que volta "igual" (refazerIgual) ou sem peça vista nas fotos do item → nova passada na faixa
 //     acima permitida (área molhada: complexo; fora dela: médio); a primeira conta como falha e fica registrada.
@@ -127,11 +129,13 @@ const CORRECAO_FORTE = {
   forteSoMolhada: true,
   faixas: {
     simples: { rota: "descrever" as Rota, esforco: "low" as const, fotos: 6, lado: 768 },
-    medio: { rota: "descrever_medio" as Rota, esforco: "medium" as const, fotos: 12, lado: 768 },
+    // médio no modelo econômico com mais fotos (corte E, Tiago, 20/12/2026: cabe nos limites de ia_orcamento); para usar o
+    // intermediário, troque a rota para "descrever_medio" e o esforço para "medium"
+    medio: { rota: "descrever" as Rota, esforco: "low" as const, fotos: 12, lado: 768 },
     complexo: { rota: "descrever_painel" as Rota, esforco: "high" as const, fotos: 20, lado: 1024 },
   },
   refazer: true,
-  refazerIgual: true,
+  refazerIgual: false, // corte E: nova passada só quando esquece peça vista, não por "igual" sozinho
   inventarioAntes: true,
   essenciaisNoItem: true,
 };

@@ -48,3 +48,9 @@ test("complexidade: simples, médio e complexo; forte só em área molhada", () 
   assert.equal(complexidade({ ...base, nomeAmbiente: "Banheiro", nomeItem: "Teto", fotos: 3 }).faixa, "medio", "área molhada sozinha já é médio");
   assert.equal(complexidade({ ...base, nomeAmbiente: "Quarto", nomeItem: "Paredes", fotos: 12, textoAtual: "Pintura manchada, trincada e com furos; " + "x".repeat(700) }).faixa, "medio");
 });
+
+test("complexidade (corte E): área molhada com 7 pontos fica no médio; complexo só a partir de 8", () => {
+  const base = { essenciais: 0, textoAtual: "Granilite cinza em bom estado.", naoCitadas: 0, avisos: 0 };
+  assert.equal(complexidade({ ...base, nomeAmbiente: "Cozinha", nomeItem: "Paredes", fotos: 30, pecas: 4 }).faixa, "medio"); // 3+2+2 = 7
+  assert.equal(complexidade({ ...base, nomeAmbiente: "Cozinha", nomeItem: "Paredes", fotos: 30, pecas: 4, naoCitadas: 1 }).faixa, "complexo"); // 8
+});

@@ -117,8 +117,8 @@ export const PESOS_COMPLEXIDADE = {
   textoLongo: 600,
   /** peças vistas e não citadas no texto atual (divergência): +1 cada, até divergenciaMax */
   divergenciaMax: 2,
-  /** faixas: médio a partir de, complexo a partir de */
-  medio: 3, complexo: 6,
+  /** faixas: médio a partir de, complexo a partir de (8: corte E, escolhido pelo Tiago em 20/12/2026 para caber no orçamento) */
+  medio: 3, complexo: 8,
 };
 
 const DEFEITO = /(manchad|trinc|quebrad|danific|solt[oa]s?\b|oxidad|enferruj|infiltr|mofo|bolor|descascad|riscad|amassad|lascad|faltand|desgast|vazament|estufad|furos?\b|rachad|empenad)/g;
