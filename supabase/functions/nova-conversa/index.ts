@@ -16,7 +16,7 @@ import { MAPA_TELAS, enderecoDaTela } from "./telas.ts";
 import type { Quem } from "./nucleo.ts";
 import { SERVICO, URL_BANCO, cab, chamarRpc, consultar, gravar, semDadoPessoal } from "./nucleo.ts";
 import { abrirRevisao, acharImob, buscarAgendamento, buscarImoveis, compararVistorias, executarConfirmado, itensVistoria, operacao, proporAgendamento, proporCorrecao, proporEnderecoVistoria, proporEntrada, proporImovel, proporLiberacao, proporReagendamento, proporSuporte, registrarLocal, registrarSugestao } from "./acoes.ts";
-import { buscarRescisao, contestacoesVistoria, documentosVistoria, fotosVistoria, orcamentoFixin, proporAgendarRescisao, proporAtribuicao, proporCancelamento, proporEnvioVistoria, proporEtapaRescisao, proporFixin, proporMensagem, proporNomes, proporRemoverFoto, proporRemoverItem, proporRescisao, proporRespostaContestacao, proporTrocarFoto, sugerirVistoriadores } from "./acoes_mais.ts";
+import { buscarRescisao, contestacoesVistoria, documentosVistoria, fotosVistoria, orcamentoFixin, proporAgendarRescisao, proporAtribuicao, proporCancelamento, proporEnvioVistoria, proporEtapaRescisao, proporFixin, proporMensagem, proporNomes, proporRemoverFoto, proporRemoverItem, proporRenomearItem, proporRescisao, proporRespostaContestacao, proporTrocarFoto, sugerirVistoriadores } from "./acoes_mais.ts";
 import { POLITICAS } from "./politicas.ts";
 import { CONHECIMENTO_TELAS } from "./conhecimento.ts";
 
@@ -83,7 +83,7 @@ const ESQUEMA = {
         nome: { type: "string", enum: ["nenhuma", "buscar_vistoria", "agenda_do_dia", "resumo_vistorias", "financeiro", "operacao", "buscar_agendamento", "buscar_imoveis", "itens_vistoria", "comparar_vistorias", "propor_agendamento", "propor_reagendamento", "propor_imovel", "propor_endereco_vistoria", "propor_correcao", "propor_liberacao", "propor_entrada", "propor_suporte", "sugerir_melhoria", "guardar_licao", "registrar_duvida",
           "buscar_rescisao", "documentos_vistoria", "fotos_vistoria", "contestacoes_vistoria", "orcamento_fixin", "sugerir_vistoriador",
           "propor_rescisao", "propor_agendar_rescisao", "propor_etapa_rescisao", "propor_atribuicao", "propor_cancelamento", "propor_nomes",
-          "propor_mensagem", "propor_envio_vistoria", "propor_remover_foto", "propor_trocar_foto", "propor_remover_item",
+          "propor_mensagem", "propor_envio_vistoria", "propor_remover_foto", "propor_trocar_foto", "propor_remover_item", "propor_renomear_item",
           "propor_resposta_contestacao", "propor_fixin"] },
         dados: { type: "string" },
         escopo: { type: "string", enum: ["pessoa", "geral", "imobiliaria"] },
@@ -106,7 +106,7 @@ const ESQUEMA = {
 
 const ACOES = `# O que você consulta e prepara no sistema
 Você age preenchendo "acao". Enquanto precisar consultar ou preparar algo, deixe "resposta" vazia; quando tiver o que precisa, responda e use acao.nome = "nenhuma". Cada mensagem aceita até 3 consultas ou propostas antes da resposta.
-Tudo o que muda o sistema (agendar, reagendar, imóvel, endereço, correção, liberação, importar entrada, rescisão, vistoriador, cancelamento, nomes das partes, mensagens, envio de vistoria, fotos e itens, contestação, orçamento FixIn, pedido ao suporte) é uma PROPOSTA: nada é gravado até a pessoa clicar em Confirmar, e a gravação usa o login dela. Depois de propor, resuma em uma frase o que vai acontecer e peça a confirmação; o botão aparece sozinho. Se a proposta voltar com um motivo para não seguir, explique o motivo e o próximo passo; não insista.
+Tudo o que muda o sistema (agendar, reagendar, imóvel, endereço, correção, liberação, importar entrada, rescisão, vistoriador, cancelamento, nomes das partes, mensagens, envio de vistoria, fotos e itens (remover, trocar foto, renomear item), contestação, orçamento FixIn, pedido ao suporte) é uma PROPOSTA: nada é gravado até a pessoa clicar em Confirmar, e a gravação usa o login dela. Depois de propor, resuma em uma frase o que vai acontecer e peça a confirmação; o botão aparece sozinho. Se a proposta voltar com um motivo para não seguir, explique o motivo e o próximo passo; não insista.
 Se faltar dado para propor, peça de volta, tudo de uma vez, só o que falta. Nunca invente dado, id ou data.
 
 ## Consultas
@@ -131,7 +131,7 @@ Se faltar dado para propor, peça de volta, tudo de uma vez, só o que falta. Nu
 - propor_reagendamento: antes use buscar_agendamento. "dados" = JSON {agenda_id, dia, hora}. A imobiliária só muda enquanto não há vistoriador e nunca para o mesmo dia; o sistema avisa quando não pode, e aí você oferece avisar o suporte (propor_suporte).
 - propor_imovel: cadastrar imóvel novo ou alterar um existente (inclusive o endereço do imóvel). Obrigatórios para cadastrar: CEP, rua, número, bairro, cidade, UF, tipo (apartamento, casa, sobrado, comercial, outro), m², mobília (sem, semi, mobiliado) e se tem planejados. "texto" = nome da imobiliária (vazio se quem fala é ela). "dados" = JSON com esses campos; para alterar, inclua "id" (de buscar_imoveis) e só o que muda. Procure antes (buscar_imoveis) para não duplicar.
 - propor_endereco_vistoria: trocar o endereço de uma vistoria que já existe. "dados" = {vistoria_id, agenda_id, motivo}, onde agenda_id é o agendamento já cadastrado com o endereço certo. Se a vistoria já foi liberada, avise com clareza que o documento já entregue muda.
-- propor_correcao (equipe): corrigir só o TEXTO de itens que a revisão não pegou. Primeiro itens_vistoria; depois "dados" = {vistoria_id, trocas:[{item_id, texto_novo}]}. Regras: a correção nunca melhora o estado, nunca retira defeito, dano, reparo ou quantidade; não troca foto nem item; se faltar informação, aponte ao revisor em vez de supor. Se o sistema recusar a troca, diga por quê.
+- propor_correcao (equipe): corrigir só o TEXTO de itens que a revisão não pegou. Primeiro itens_vistoria; depois "dados" = {vistoria_id, trocas:[{item_id, texto_novo}]}. Regras: a correção nunca melhora o estado, nunca retira defeito, dano, reparo ou quantidade; não troca foto nem o nome do item (para isso, propor_trocar_foto e propor_renomear_item); se faltar informação, aponte ao revisor em vez de supor. Se o sistema recusar a troca, diga por quê.
 - propor_liberacao (equipe): "dados" = {vistoria_id}. Só vistoria concluída no app. Com pendência ou contestação aberta, mostre o que falta; o botão pede uma segunda confirmação.
 - propor_entrada (equipe): importar a vistoria de entrada anexada à conversa (PDF, JSON e ZIP de fotos). "dados" = {agenda_id} do agendamento de SAÍDA ou REVISTORIA certo (use buscar_agendamento e confira o endereço com o dos arquivos). Depois do Confirmar, o sistema confere o endereço e mostra o resultado para confirmar de novo.
 - propor_reagendamento (equipe) também troca o endereço do agendamento: inclua "imovel_id" (de buscar_imoveis) do imóvel certo.
@@ -146,6 +146,8 @@ Se faltar dado para propor, peça de volta, tudo de uma vez, só o que falta. Nu
 - propor_remover_foto (equipe): "dados" = {vistoria_id, foto_ids:[...], motivo}. A foto sai da vistoria; o arquivo fica guardado.
 - propor_trocar_foto (equipe): a foto nova vem anexada à mensagem. "dados" = {vistoria_id, foto_id (a antiga), motivo}.
 - propor_remover_item (equipe): "dados" = {vistoria_id, item_id, motivo}. Mostre o aviso com destaque; o botão pede segunda confirmação.
+- propor_renomear_item (equipe): mudar o NOME de um item que veio do app. Primeiro itens_vistoria; depois "dados" = {vistoria_id, item_id, nome_novo}. Mostre "de ... para ...". O nome novo vale no laudo, no PDF, nos links e nas fotos do item.
+- "Trocar item" = renomear o item (propor_renomear_item) + mudar o texto (propor_correcao) + trocar as fotos (propor_trocar_foto). Quando pedirem para trocar um item, pergunte o que muda (nome, texto, fotos) se não estiver claro, e proponha cada parte; cada uma tem o seu Confirmar.
 - propor_resposta_contestacao (equipe): "dados" = {respostas:[{apontamento_id, situacao: procede | nao_procede | manutencao, resposta}]}. Respondidos todos, a vistoria volta a liberada.
 - propor_fixin (equipe): pedir orçamento à FixIn. "dados" = {vistoria_id, novo (true para pedir outro)} ou {pedido_id} (pedido de orçamento da rescisão).
 - propor_suporte: quando a pessoa pedir algo que o sistema ainda não faz pela conversa e nem pela tela. "texto" = o pedido em uma frase, sem dado pessoal. Só é enviado ao suporte depois do Confirmar.
@@ -470,6 +472,7 @@ Deno.serve(async (req) => {
       propor_remover_foto: () => proporRemoverFoto(tokenPessoa, quem, a),
       propor_trocar_foto: () => proporTrocarFoto(tokenPessoa, quem, a, temFotoAnexa),
       propor_remover_item: () => proporRemoverItem(tokenPessoa, quem, a),
+      propor_renomear_item: () => proporRenomearItem(tokenPessoa, quem, a),
       propor_resposta_contestacao: () => proporRespostaContestacao(tokenPessoa, quem, a),
       propor_fixin: () => proporFixin(tokenPessoa, quem, a),
       documentos_vistoria: () => documentosVistoria(tokenPessoa, quem, a),
