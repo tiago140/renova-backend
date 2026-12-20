@@ -90,3 +90,71 @@ export function blocoEssenciais(lista: EssencialSemItem[]): string {
     `que começa exatamente com "${SECAO_PECAS}" e descreve cada uma delas no padrão Renova (tipo, material, cor, componentes como assento, tampa, ` +
     `acionamento, vidro, perfis, ralo, e o estado pelo que a foto mostra). Em "avisos", diga para criar o item próprio ("${lista.map((e) => e.nomeItem).join('", "')}") e mover este parágrafo para ele.`;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Complexidade do item (Tiago, 20/12/2026: "se for simples usa o mais básico e barato e se tiver muita informação o mais
+// caro"; e "Forte só em banheiro, cozinha e área de serviço"). Pontos somados, cada um com o motivo; três faixas:
+// simples (modelo econômico), médio (intermediário) e complexo (o mais forte, só em área molhada).
+
+export type Faixa = "simples" | "medio" | "complexo";
+
+export const PESOS_COMPLEXIDADE = {
+  /** banheiro, cozinha, área de serviço ou peça sanitária/hidráulica no nome do item */
+  molhada: 3,
+  /** fotos do item: +1 acima de fotos1, +2 acima de fotos2 */
+  fotos1: 8, fotos2: 16,
+  /** peças vistas nas fotos do item (inventário e observações): +1 a cada pecasPorPonto, até pecasMax */
+  pecasPorPonto: 2, pecasMax: 3,
+  /** peça essencial sem item que este item vai descrever (vaso, box…) */
+  essencial: 2,
+  /** defeitos já escritos no texto: +1 com 1 ou mais, +2 com defeitos2 ou mais */
+  defeitos2: 3,
+  /** avisos já apontados no item: +1 com 1 ou mais */
+  avisos: 1,
+  /** móveis e eletrodomésticos: +1; +2 com mais de fotos2 fotos (muitos objetos) */
+  moveis: 1,
+  /** texto atual longo (caracteres) */
+  textoLongo: 600,
+  /** peças vistas e não citadas no texto atual (divergência): +1 cada, até divergenciaMax */
+  divergenciaMax: 2,
+  /** faixas: médio a partir de, complexo a partir de */
+  medio: 3, complexo: 6,
+};
+
+const DEFEITO = /(manchad|trinc|quebrad|danific|solt[oa]s?\b|oxidad|enferruj|infiltr|mofo|bolor|descascad|riscad|amassad|lascad|faltand|desgast|vazament|estufad|furos?\b|rachad|empenad)/g;
+const MOVEIS = /\b(moveis|movel|mobilia|eletro|armario|planejad|guarda-?roupa)/;
+
+export interface EntradaComplexidade {
+  nomeAmbiente: string;
+  nomeItem: string;
+  fotos: number;
+  /** peças vistas nas fotos deste item que pertencem a ele ou não têm item (inventarioDoItem) */
+  pecas: number;
+  essenciais: number;
+  textoAtual: string;
+  /** peças vistas nas fotos do item e não citadas no texto atual (pecasNaoCitadas) */
+  naoCitadas: number;
+  avisos: number;
+}
+
+/** Pontua o item e diz a faixa, com os motivos (vão para o registro da correção). `forteSoMolhada`: fora da área molhada
+ *  a faixa para no médio (decisão do Tiago, 20/12/2026). */
+export function complexidade(e: EntradaComplexidade, forteSoMolhada = true, p = PESOS_COMPLEXIDADE): { faixa: Faixa; pontos: number; motivos: string[] } {
+  const motivos: string[] = [];
+  let pontos = 0;
+  const soma = (n: number, motivo: string) => { if (n > 0) { pontos += n; motivos.push(`${motivo} (+${n})`); } };
+  const molhada = ehAreaMolhada(e.nomeAmbiente, e.nomeItem);
+  if (molhada) soma(p.molhada, "área molhada");
+  soma(e.fotos > p.fotos2 ? 2 : e.fotos > p.fotos1 ? 1 : 0, `${e.fotos} fotos`);
+  soma(Math.min(p.pecasMax, Math.floor(e.pecas / p.pecasPorPonto)), `${e.pecas} peças vistas`);
+  soma(e.essenciais ? p.essencial : 0, "peça essencial sem item");
+  const defeitos = (semAcentoInv(e.textoAtual).match(DEFEITO) ?? []).length;
+  soma(defeitos >= p.defeitos2 ? 2 : defeitos ? 1 : 0, `${defeitos} defeito(s) no texto`);
+  soma(e.avisos ? p.avisos : 0, `${e.avisos} aviso(s) no item`);
+  if (MOVEIS.test(semAcentoInv(e.nomeItem))) soma(e.fotos > p.fotos2 ? 2 * p.moveis : p.moveis, "móveis e eletrodomésticos");
+  soma(e.textoAtual.length > p.textoLongo ? 1 : 0, "texto longo");
+  soma(Math.min(p.divergenciaMax, e.naoCitadas), `${e.naoCitadas} peça(s) vista(s) e não citada(s)`);
+  let faixa: Faixa = pontos >= p.complexo ? "complexo" : pontos >= p.medio ? "medio" : "simples";
+  if (faixa === "complexo" && forteSoMolhada && !molhada) { faixa = "medio"; motivos.push("forte só em área molhada"); }
+  return { faixa, pontos, motivos };
+}

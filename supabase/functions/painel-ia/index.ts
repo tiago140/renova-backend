@@ -67,7 +67,7 @@ import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/m
 import { blocoCoresLocador, blocoNotaTintas, REGRA_REVESTIMENTO, type CoresPintura, coresDoAgendamento, itemPintavel, notaDeTintas, parteDoItem } from "../_compartilhado/cores.ts";
 import { executarItem, validar } from "../_compartilhado/vistoria.ts";
 import { amostraEspalhada, dhashRgba, escolherPorAngulo, type FotoAngulo } from "./amostra.ts";
-import { BLOCO_LEITURA_SANITARIA, blocoEssenciais, ehAreaMolhada, type EssencialSemItem, essenciaisSemItem, semSecaoPecas } from "./leitura.ts";
+import { BLOCO_LEITURA_SANITARIA, blocoEssenciais, complexidade, ehAreaMolhada, type EssencialSemItem, essenciaisSemItem, type Faixa, semSecaoPecas } from "./leitura.ts";
 import {
   avaliarAmbiente, blocoInventarioItem, catalogoParaPrompt, CHAVES_CATALOGO, inventarioDoItem, type ItemInv, type LinhaInvItem, pecasNaoCitadas, juntarComRegras, objetoDe,
   objetosNoTexto, type Visto,
@@ -107,30 +107,31 @@ const LADO_NIVEL3 = 1024;
 // correção ~R$ 0,0064 → ~R$ 0,0076 por item (médias em 768 px) ou ~R$ 0,0094 (médias na versão de 1024 px, quando acaba
 // o orçamento de redução); por vistoria (52 itens) ~R$ 0,34 → R$ 0,40 a R$ 0,49.
 const FOTOS_MEDIAS_ITEM = 12;
-// Capacidade máxima no painel (Tiago, 20/12/2026: "No painel, ela precisa usar a capacidade máxima nesses casos… refaça
-// isso de forma agressiva"). Vale para a correção por foto (completar_lote e "Descrever com IA") e para o texto proposto
-// pela revisão quando o item está sem texto:
-//   - rota: modelo da rota "descrever_painel" (custos.ts: o mais forte); esforco: raciocínio;
-//   - todos: true = todo item no modelo forte; false = só área molhada (leitura.ts › ehAreaMolhada) no forte e os
-//     demais no modelo do "descrever", com a nova passada no forte quando a primeira volta fraca (refazerFraca);
-//   - área molhada (banheiro, cozinha, área de serviço ou peça sanitária/hidráulica no nome): fotosMolhada fotos médias
-//     em ladoMolhada px (a versão de 1024 px do app: não gasta processamento para reduzir) e a leitura de peças
-//     sanitárias (leitura.ts › BLOCO_LEITURA_SANITARIA);
-//   - refazerFraca: texto "igual" ou que não cita peça que o inventário viu nas fotos do item → nova passada no forte,
-//     dizendo o que faltou (a primeira passada conta como falha);
-//   - inventarioAntes: a correção completa roda o inventário de cada ambiente antes dos itens (se não houver no cache);
+// Modelo por COMPLEXIDADE do item (Tiago, 20/12/2026: "No painel, ela precisa usar a capacidade máxima nesses casos";
+// "Forte só em banheiro, cozinha e área de serviço"; "se for simples usa o mais básico e barato e se tiver muita
+// informação o mais caro"). Vale para a correção completa, o "Descrever com IA" e o texto proposto pela revisão:
+//   - leitura.ts › complexidade soma pontos (área molhada, fotos, peças vistas, peça essencial sem item, defeitos e
+//     avisos, móveis e eletro com muitos objetos, texto longo, peça vista e não citada) e dá a faixa; os pesos ficam
+//     em leitura.ts › PESOS_COMPLEXIDADE. Fora da área molhada a faixa para no médio (forteSoMolhada).
+//   - faixas: modelo (rota em custos.ts), esforço de raciocínio, fotos médias e lado delas. 1024 px = a versão do app,
+//     sem gasto de processamento para reduzir. Área molhada leva também a leitura de peças sanitárias.
+//   - refazer: texto que volta "igual" (refazerIgual) ou sem peça vista nas fotos do item → nova passada na faixa
+//     acima permitida (área molhada: complexo; fora dela: médio); a primeira conta como falha e fica registrada.
+//   - inventarioAntes: a correção completa roda o inventário de cada ambiente antes dos itens (se não houver no cache).
 //   - essenciaisNoItem: peça essencial sem item (vaso, box, chuveiro, pia, tanque) é descrita no item onde as fotos
-//     aparecem, num parágrafo "Peças sem item próprio vistas nas fotos:", com aviso para criar o item (o servidor não
-//     tem caminho seguro para criar item: as funções do banco que incluem item e foto exigem um usuário do painel).
-// Custo estimado: ver o relatório de 20/12/2026.
+//     aparecem, num parágrafo "Peças sem item próprio vistas nas fotos:", com aviso para criar o item (decisão do
+//     Tiago: descrever dentro do Piso ou Paredes; o servidor também não tem caminho seguro para criar item).
+// A faixa e os motivos vão no registro da correção (alteracoes.motivo) e na resposta.
 const CORRECAO_FORTE = {
   ligado: true,
-  rota: "descrever_painel" as Rota,
-  esforco: "high" as const,
-  todos: true,
-  fotosMolhada: 20,
-  ladoMolhada: 1024,
-  refazerFraca: true,
+  forteSoMolhada: true,
+  faixas: {
+    simples: { rota: "descrever" as Rota, esforco: "low" as const, fotos: 6, lado: 768 },
+    medio: { rota: "descrever_medio" as Rota, esforco: "medium" as const, fotos: 12, lado: 768 },
+    complexo: { rota: "descrever_painel" as Rota, esforco: "high" as const, fotos: 20, lado: 1024 },
+  },
+  refazer: true,
+  refazerIgual: true,
   inventarioAntes: true,
   essenciaisNoItem: true,
 };
@@ -1567,10 +1568,14 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   // As mesmas da correção por foto (fotosDoTexto): médias escolhidas por ângulo e as demais em miniatura.
   const marcas = todasFotos.map((f, k) => f.marcacao ? `foto ${k + 1}: ${f.marcacao}` : "").filter(Boolean);
   // item sem texto (o texto será proposto pelas fotos): força máxima, como a correção por foto (CORRECAO_FORTE)
-  const vaiPropor = CORRECAO_FORTE.ligado && TEXTO_PROPOSTO.ligado && !textoAtual.trim() && !comparar;
+  const vaiPropor = CORRECAO_FORTE.ligado && TEXTO_PROPOSTO.ligado && !textoAtual.trim() && !comparar && pol.modo_efetivo !== "minimo";
   const molhada = ehAreaMolhada(nomeAmb, nomeItem);
-  const ft = pol.modo_efetivo === "minimo" ? null : vaiPropor && molhada
-    ? await fotosDoTexto(admin, todasFotos, a.orc, CORRECAO_FORTE.fotosMolhada, CORRECAO_FORTE.ladoMolhada)
+  const invProp = vaiPropor ? await inventarioDoTexto(admin, pol, c, item) : null;
+  const cxProp = invProp ? await faixaDoItem(admin, vistoriaId, nomeAmb, nomeItem, itemId, todasFotos.length, textoAtual, invProp) : null;
+  const cfgProp = cxProp ? CORRECAO_FORTE.faixas[cxProp.faixa] : null;
+  if (cxProp) console.log("painel-ia: texto proposto", itemId, cxProp.faixa, cxProp.pontos, cxProp.motivos.join("; "));
+  const ft = pol.modo_efetivo === "minimo" ? null : cfgProp
+    ? await fotosDoTexto(admin, todasFotos, a.orc, cfgProp.fotos, cfgProp.lado)
     : await fotosDoTexto(admin, todasFotos, a.orc);
   const imagensTexto: ImgTexto[] = ft?.imagens ?? [];
   linhas.push(ft ? ft.nota : `Fotos do item: ${todasFotos.length} (não vêm neste pedido)${marcas.length ? `; marcações: ${marcas.join("; ")}` : ""}.`);
@@ -1581,7 +1586,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   }
   // Item sem texto na entrada/constatação, com fotos: a revisão propõe o texto completo pelas fotos (seção 18).
   const proporTexto = TEXTO_PROPOSTO.ligado && !textoAtual.trim() && !comparar && imagensTexto.length > 0;
-  if (proporTexto && CORRECAO_FORTE.ligado && molhada) linhas.push(BLOCO_LEITURA_SANITARIA);
+  if (proporTexto && cfgProp && molhada) linhas.push(BLOCO_LEITURA_SANITARIA);
   linhas.push(textoAtual
     ? `Texto atual do item:\n<texto>\n${textoAtual}\n</texto>`
     : proporTexto
@@ -1625,10 +1630,10 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   const vistasNoTexto = new Set(critico ? [] : imagensTexto.filter((im) => im.grande).map((im) => im.id));
   const nivel2Se = (f: FotoItem) => vistasNoTexto.has(idFoto(f)) ? Promise.resolve(null) : nivel2(a, f, nomeItem, "");
   const textoP = !textoDoApp && (textoAtual || textoEntrada || proporTexto)
-    ? nivelTexto(a, linhas.join("\n"), proporTexto && CORRECAO_FORTE.ligado ? CORRECAO_FORTE.rota : "painel_texto",
+    ? nivelTexto(a, linhas.join("\n"), proporTexto && cfgProp ? cfgProp.rota : "painel_texto",
                  imagensTexto.length ? SYSTEM_TEXTO_FOTOS : SYSTEM_TEXTO, ESQUEMA_TEXTO,
-                 proporTexto && CORRECAO_FORTE.ligado ? CORRECAO_FORTE.esforco : imagensTexto.length && pol.modo_efetivo === "completo" ? "medium" : "low",
-                 proporTexto && CORRECAO_FORTE.ligado ? TIMEOUT_GERAL_MS : TIMEOUT_TEXTO_MS, imagensTexto,
+                 proporTexto && cfgProp ? cfgProp.esforco : imagensTexto.length && pol.modo_efetivo === "completo" ? "medium" : "low",
+                 proporTexto && cfgProp ? TIMEOUT_GERAL_MS : TIMEOUT_TEXTO_MS, imagensTexto,
                  // Textos 100% no Haiku (Tiago, 28/11/2026): item crítico também — o Sonnet do nível crítico fica só nas fotos.
                  undefined)
     : Promise.resolve(null);
@@ -2187,6 +2192,17 @@ async function inventarioDoTexto(admin: SupabaseClient, pol: Politica, c: Carga,
     console.error("painel-ia: inventário do item", e instanceof Error ? e.message : e);
     return vazio;
   }
+}
+
+/** Faixa de complexidade do item (leitura.ts › complexidade) com o que o servidor já sabe dele. */
+async function faixaDoItem(admin: SupabaseClient, vistoriaId: string, nomeAmb: string, nomeItem: string, itemId: string, nFotos: number,
+                           textoAtual: string, inv: { linhas: LinhaInvItem[]; essenciais: EssencialSemItem[] }): Promise<{ faixa: Faixa; pontos: number; motivos: string[] }> {
+  const { count } = await admin.from("rv_ia_achados").select("id", { count: "exact", head: true })
+    .eq("vistoria_id", vistoriaId).eq("item_id", itemId).eq("situacao", "aberto").is("substituido_em", null);
+  const pecas = inv.linhas.filter((l) => !l.duvida && l.noItem && l.papel !== "outro_item").length;
+  return complexidade({ nomeAmbiente: nomeAmb, nomeItem, fotos: nFotos, pecas, essenciais: inv.essenciais.length, textoAtual,
+                        naoCitadas: textoAtual.trim() ? pecasNaoCitadas(inv.linhas, textoAtual).length : 0, avisos: count ?? 0 },
+                      CORRECAO_FORTE.forteSoMolhada);
 }
 
 /** Correção completa: o inventário de cada ambiente com fotos ANTES de reescrever os itens (CORRECAO_FORTE.inventarioAntes).
@@ -3030,8 +3046,8 @@ async function descreverUmaVez(admin: SupabaseClient, email: string, vistoriaId:
 interface OpcoesDescrever {
   orc?: OrcamentoCpu;
   timeoutMs?: number;
-  /** Modelo forte (CORRECAO_FORTE.rota). Sem valor: o que CORRECAO_FORTE manda para o item. */
-  forte?: boolean;
+  /** Faixa forçada (nova passada). Sem valor: a faixa pela complexidade do item (faixaDoItem). */
+  faixa?: Faixa;
   /** Instrução da nova passada (o que a passada anterior não citou). */
   reforco?: string;
 }
@@ -3050,14 +3066,16 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   // as mesmas fotos do texto da revisão (fotosDoTexto): médias escolhidas por ângulo e as demais em miniatura; área
   // molhada com força máxima: mais médias, em 1024 px (CORRECAO_FORTE)
   const molhada = ehAreaMolhada(nomeAmb, nomeItem);
-  const forte = CORRECAO_FORTE.ligado && (op.forte ?? (CORRECAO_FORTE.todos || molhada));
-  const ft = forte && molhada
-    ? await fotosDoTexto(admin, c.fotos.get(itemId) ?? [], orc, CORRECAO_FORTE.fotosMolhada, CORRECAO_FORTE.ladoMolhada)
-    : await fotosDoTexto(admin, c.fotos.get(itemId) ?? [], orc);
-  if (!ft.imagens.length) throw new ErroHttp(400, "Este item ainda não tem fotos no servidor para a IA descrever.");
   const pol = await politicaIa();
   const inv = await inventarioDoTexto(admin, pol, c, item);
   const inventario = inv.bloco;
+  const todas = c.fotos.get(itemId) ?? [];
+  // faixa pela complexidade (CORRECAO_FORTE); desligado: como antes (modelo do "descrever", 12 fotos de 768 px)
+  const cx = CORRECAO_FORTE.ligado ? await faixaDoItem(admin, vistoriaId, nomeAmb, nomeItem, itemId, todas.length, textoAtual, inv) : null;
+  const faixa: Faixa | null = CORRECAO_FORTE.ligado ? op.faixa ?? cx!.faixa : null;
+  const cfg = faixa ? CORRECAO_FORTE.faixas[faixa] : null;
+  const ft = cfg ? await fotosDoTexto(admin, todas, orc, cfg.fotos, cfg.lado) : await fotosDoTexto(admin, todas, orc);
+  if (!ft.imagens.length) throw new ErroHttp(400, "Este item ainda não tem fotos no servidor para a IA descrever.");
   const reforco = [molhada ? BLOCO_LEITURA_SANITARIA : "", blocoEssenciais(inv.essenciais), op.reforco ?? ""].filter(Boolean).join("\n\n");
   let ficha: Json | null = null;
   try { ficha = texto(item.ficha) ? JSON.parse(texto(item.ficha)) : null; } catch { ficha = null; }
@@ -3085,7 +3103,7 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   if (!chave) throw new ErroHttp(500, "Servidor sem a chave da IA.");
   const r = await executarItem(chave, pedido, {
     ...(op.timeoutMs ? { timeoutMs: op.timeoutMs } : {}),
-    ...(forte ? { rota: CORRECAO_FORTE.rota, esforco: CORRECAO_FORTE.esforco } : {}),
+    ...(cfg ? { rota: cfg.rota, esforco: cfg.esforco } : {}),
   });
   if (ehFalha(r)) throw new ErroHttp(r.status, r.mensagem);
   const corpo = r.corpo as Json;
@@ -3096,7 +3114,8 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
     if (!avisos.includes(msg)) avisos.push(msg);
   }
   return { ok: true, texto: texto(corpo.texto), avisos, cor_locador: corLocador || null, fotos: ft.imagens.length,
-           fotos_medias: ft.medias, miniaturas: ft.minis, ambiente: nomeAmb, item: nomeItem, forte, molhada,
+           fotos_medias: ft.medias, miniaturas: ft.minis, ambiente: nomeAmb, item: nomeItem, molhada,
+           faixa, pontos: cx?.pontos ?? null, motivos_faixa: cx?.motivos ?? [],
            modelo: texto(corpo.modelo), pecas_nao_citadas: pecasNaoCitadas(inv.linhas, texto(corpo.texto)), essenciais: inv.essenciais.map((e) => e.nomeItem) };
 }
 
@@ -3133,18 +3152,26 @@ async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: 
   let r = await descreverItemPainel(admin, vistoriaId, itemId, vigente, memo, { orc, timeoutMs: tempo() });
   let novo = texto(r.texto).trim();
   if (!novo) throw new ErroHttp(502, "A IA não devolveu texto para este item.");
-  // passada fraca (CORRECAO_FORTE.refazerFraca): voltou igual, ou não cita peça que o inventário viu nas fotos do item →
-  // nova passada no modelo forte, dizendo o que faltou. A primeira conta como falha (registrada nos avisos).
+  // passada fraca (CORRECAO_FORTE.refazer): voltou igual, ou não cita peça que o inventário viu nas fotos do item →
+  // nova passada na faixa acima permitida, dizendo o que faltou. A primeira conta como falha (registrada no motivo).
   const faltou = textosDeLista(r.pecas_nao_citadas);
-  if (CORRECAO_FORTE.ligado && CORRECAO_FORTE.refazerFraca && (novo === vigente || faltou.length) && prazo - Date.now() >= COMPLETAR_PEDIDO_MIN_MS) {
+  const faixa1 = texto(r.faixa) as Faixa | "";
+  const motivoFaixa = faixa1 ? `faixa ${faixa1 === "medio" ? "médio" : faixa1} (${Number(r.pontos) || 0} pontos: ${textosDeLista(r.motivos_faixa).join(", ") || "item simples"})` : "";
+  // a faixa acima permitida: área molhada vai ao complexo; fora dela, o simples vai ao médio
+  const acima: Faixa | null = !faixa1 || faixa1 === "complexo" ? null
+    : r.molhada || !CORRECAO_FORTE.forteSoMolhada ? "complexo" : faixa1 === "simples" ? "medio" : null;
+  const fraca = (CORRECAO_FORTE.refazerIgual && novo === vigente) || faltou.length > 0;
+  let refeita = "";
+  if (CORRECAO_FORTE.ligado && CORRECAO_FORTE.refazer && acima && fraca && prazo - Date.now() >= COMPLETAR_PEDIDO_MIN_MS) {
     const reforco = `NOVA PASSADA: a passada anterior ${novo === vigente ? "devolveu o texto sem nenhuma mudança" : "ficou incompleta"}` +
       `${faltou.length ? ` e não citou ${faltou.join(", ")}, que o inventário viu nas fotos deste item` : ""}. ` +
       "Olhe de novo cada foto inteira (fundo, cantos, o que está atrás) e descreva toda peça deste item que as fotos mostram; o que já está certo no texto continua igual.";
     try {
-      const r2 = await descreverItemPainel(admin, vistoriaId, itemId, vigente, memo, { orc, timeoutMs: tempo(), forte: true, reforco });
+      const r2 = await descreverItemPainel(admin, vistoriaId, itemId, vigente, memo, { orc, timeoutMs: tempo(), faixa: acima, reforco });
       const novo2 = texto(r2.texto).trim();
       if (novo2) {
-        r = { ...r2, avisos: [...textosDeLista(r2.avisos), `Correção por foto: a primeira passada${r.forte ? "" : " (modelo econômico)"} foi fraca${faltou.length ? ` (não citou ${faltou.join(", ")})` : " (texto igual)"}; refeita no modelo forte.`] };
+        refeita = `; primeira passada na ${motivoFaixa} foi fraca${faltou.length ? ` (não citou ${faltou.join(", ")})` : " (texto igual)"}, refeita na faixa ${acima === "medio" ? "médio" : acima}`;
+        r = { ...r2 };
         novo = novo2;
       }
     } catch (e) {
@@ -3155,7 +3182,8 @@ async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: 
   const { error } = await admin.from("rv_correcoes").insert({
     vistoria_id: vistoriaId, item_id: itemId, ambiente: texto(r.ambiente), item: texto(r.item),
     texto_original: vigente, texto_corrigido: novo, por: "IA", origem: "ia", situacao: "aplicada", tipo: "fato",
-    alteracoes: [{ tipo: "fato", de: "", para: "", motivo: vigente ? "correção completa pelas fotos (continuou o texto do vistoriador)" : "item sem texto: descrito pelas fotos" }],
+    alteracoes: [{ tipo: "fato", de: "", para: "", motivo: (vigente ? "correção completa pelas fotos (continuou o texto do vistoriador)" : "item sem texto: descrito pelas fotos") +
+      (motivoFaixa ? ` — ${refeita ? `faixa ${texto(r.faixa) === "medio" ? "médio" : texto(r.faixa)}${refeita}` : motivoFaixa}` : "") }],
     avisos: r.avisos ?? [],
   });
   if (error) { console.error("painel-ia: completar gravar", error); throw new ErroHttp(500, "Não foi possível gravar o texto do item."); }
