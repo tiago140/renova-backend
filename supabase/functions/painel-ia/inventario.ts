@@ -13,14 +13,16 @@ export function semAcentoInv(s: string): string {
   return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
-/** Começo do parágrafo com as peças essenciais sem item próprio que a correção por foto escreve no item das fotos
- *  (leitura.ts). As regras de "falta o item" ignoram este trecho, para a falta do item continuar apontada. */
+/** Começo do parágrafo que a correção por foto ESCREVIA no item das fotos com as peças essenciais sem item próprio
+ *  (até 20/12/2026). Não é mais escrito (Tiago, 20/12/2026, 13:28: "nunca coloque isso"; a peça vira só o subitem). Fica
+ *  para ler os textos antigos: as regras de "falta o item" ignoram o trecho e a correção o tira do texto. */
 export const SECAO_PECAS = "Peças sem item próprio vistas nas fotos:";
+const RE_SECAO_PECAS = /pe[çc]as sem item pr[óo]prio[^\n:]*:/i;
 
-/** O texto sem o parágrafo de SECAO_PECAS. */
+/** O texto sem o parágrafo de SECAO_PECAS (e o que vem depois dele, sempre no fim do texto), em qualquer caixa. */
 export function semSecaoPecas(texto: string): string {
-  const i = texto.indexOf(SECAO_PECAS);
-  return i < 0 ? texto : texto.slice(0, i).trimEnd();
+  const m = RE_SECAO_PECAS.exec(texto);
+  return m ? texto.slice(0, m.index).trimEnd() : texto;
 }
 
 export interface ObjetoCatalogo {

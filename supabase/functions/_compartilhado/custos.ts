@@ -19,8 +19,10 @@ export type Rota =
   | "nova_conversa"
   // Segunda passada da conversa da NOVA (pergunta difícil, dúvida dela, consulta vazia ou com falha): mais raciocínio
   | "nova_conversa_dificil"
-  // Inventário do ambiente na revisão geral (painel-ia): todas as fotos do ambiente em miniatura, lista o que aparece
-  // (vaso, box, tomadas, eletrodomésticos…) para comparar com os itens e os textos. Modelo intermediário (decisão do Tiago, 20/12/2026).
+  // Inventário do ambiente (painel-ia): todas as fotos do ambiente em miniatura, lista o que aparece (vaso, box, tomadas,
+  // eletrodomésticos…) para comparar com os itens e os textos. Na revisão (geral/automática) vai no modelo mais barato;
+  // na correção por foto (completar_lote) o painel-ia usa o modelo da rota descrever_medio (Tiago, 20/12/2026: "esse custo
+  // só é para existir na função correção por foto, a de texto continua na mais barata possível").
   | "painel_inventario"
   // Correção por foto no painel (completar_lote, "Descrever com IA") e texto proposto pela revisão para item sem texto:
   // capacidade máxima (Tiago, 20/12/2026: "No painel, ela precisa usar a capacidade máxima nesses casos").
@@ -53,8 +55,12 @@ export const MODELOS_ECONOMICO: Record<Rota, string> = {
   // faixa "complexo" (muita informação nas fotos, em qualquer cômodo, ou peça essencial sem item): o modelo mais forte
   // (Tiago, 20/12/2026). Muda só aqui: rv_ia_salvar_config (Ajustes → Custo da IA) não aceita esta rota em ia_modelos.
   descrever_painel: OPUS,
-  descrever_medio: SONNET, // faixa "médio" se voltar ao intermediário (hoje o médio usa a rota "descrever"); muda só aqui, como a de cima
-  painel_inventario: SONNET, // modelo intermediário (decisão do Tiago, 20/12/2026: "Intermediário em tudo"); muda aqui ou em rv_ajustes.ia_modelos
+  // faixa "médio" se voltar ao intermediário (hoje o médio usa a rota "descrever") e o inventário da correção por foto
+  // (painel-ia › inventarioAntesDaCorrecao); muda só aqui, como a de cima
+  descrever_medio: SONNET,
+  // revisão: o mais barato (Tiago, 20/12/2026, 13:24). A correção por foto troca pelo modelo de descrever_medio (painel-ia ›
+  // inventarioAntesDaCorrecao). Muda aqui ou em rv_ajustes.ia_modelos.
+  painel_inventario: HAIKU,
 };
 
 export interface Limiares {
