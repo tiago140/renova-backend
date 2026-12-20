@@ -121,7 +121,7 @@ const FOTOS_MEDIAS_ITEM = 12;
 //     Quem descreve peça essencial sem item vai sempre ao complexo ("Sim, sempre no forte"). Área molhada leva também a
 //     leitura de peças sanitárias (vocabulário), sem mudar a faixa.
 //   - refazer: texto sem peça vista nas fotos do item (ou "igual", se refazerIgual) → nova passada na faixa seguinte
-//     (leitura.ts › faixaAcima); a primeira conta como falha e fica registrada.
+//     (leitura.ts › faixaAcima), no máximo até refazerAte (médio); a primeira conta como falha e fica registrada.
 //   - inventarioAntes: a correção completa roda o inventário de cada ambiente antes dos itens (se não houver no cache).
 //   - subitemIa: peça essencial sem item (vaso, box, chuveiro, pia, tanque) ganha item próprio no ambiente, criado pela
 //     correção completa (banco: rv_ia_criar_subitem), com o texto pelas fotos e as fotos da peça LIGADAS a ele (continuam
@@ -142,6 +142,10 @@ const CORRECAO_FORTE = {
   inventarioAntes: true,
   essenciaisNoItem: true,
   subitemIa: true,
+  // corte G + H (Tiago, 20/12/2026: "Ajuste que cabe nos limites"): a nova passada sobe no máximo até o médio (modelo
+  // econômico; o médio não tem nova passada) e o texto do subitem fica no modelo forte com esforço médio
+  refazerAte: "medio" as Faixa,
+  esforcoSubitem: "medium" as const,
 };
 const LADO_FOTO_MEDIA = 768;
 const MAX_MINIATURAS_ITEM = 80;
@@ -3177,7 +3181,7 @@ async function descreverSubitemIa(admin: SupabaseClient, vistoriaId: string, amb
   pedido.reforco = [BLOCO_LEITURA_SANITARIA, blocoSubitem(e, nomeAmb)].join("\n\n");
   const chave = await chaveIa();
   if (!chave) throw new ErroHttp(500, "Servidor sem a chave da IA.");
-  const r = await executarItem(chave, pedido, { timeoutMs, rota: cfg.rota, esforco: cfg.esforco });
+  const r = await executarItem(chave, pedido, { timeoutMs, rota: cfg.rota, esforco: CORRECAO_FORTE.esforcoSubitem });
   if (ehFalha(r)) throw new ErroHttp(r.status, r.mensagem);
   const corpo = r.corpo as Json;
   return { texto: texto(corpo.texto).trim(), avisos: textosDeLista(corpo.avisos), fotoIds: semPosicao ? [] : fotos.map((f) => f.id), nomeAmb, modelo: texto(corpo.modelo) };
@@ -3286,7 +3290,9 @@ async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: 
   const faltou = textosDeLista(r.pecas_nao_citadas);
   const faixa1 = texto(r.faixa) as Faixa | "";
   const motivoFaixa = faixa1 ? `faixa ${faixa1 === "medio" ? "médio" : faixa1} (${Number(r.pontos) || 0} pontos: ${textosDeLista(r.motivos_faixa).join(", ") || "item simples"})` : "";
-  const acima: Faixa | null = faixa1 ? faixaAcima(faixa1) : null;
+  const ordemFaixa: Faixa[] = ["simples", "medio", "complexo"];
+  const prox = faixa1 ? faixaAcima(faixa1) : null;
+  const acima: Faixa | null = prox && ordemFaixa.indexOf(prox) <= ordemFaixa.indexOf(CORRECAO_FORTE.refazerAte) ? prox : null;
   const fraca = (CORRECAO_FORTE.refazerIgual && novo === vigente) || faltou.length > 0;
   let refeita = "";
   if (CORRECAO_FORTE.ligado && CORRECAO_FORTE.refazer && acima && fraca && prazo - Date.now() >= COMPLETAR_PEDIDO_MIN_MS) {
