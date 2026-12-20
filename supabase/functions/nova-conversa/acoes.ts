@@ -2,7 +2,7 @@
 // Molde único: a IA PROPÕE (nada é gravado) -> a pessoa clica Confirmar -> executarConfirmado chama a função do banco
 // com o token DELA -> o resultado é registrado em rv_nova_acoes. A NOVA nunca escreve em tabela do sistema.
 import { POLITICAS } from "./politicas.ts";
-import { chamarRpc, consultar, ehUuid, gravar, semAcento, semDadoPessoal, termo, type Proposta, type Quem } from "./nucleo.ts";
+import { chamarRpc, consultar, ehUuid, garantiaCodigo, gravar, horarioAgendamento, semAcento, semDadoPessoal, termo, type Proposta, type Quem } from "./nucleo.ts";
 import { ESPECIAIS } from "./acoes_mais.ts";
 
 const TIPOS = ["ENTRADA", "SAIDA", "REVISTORIA", "CONSTATACAO"];
@@ -36,8 +36,16 @@ export async function proporAgendamento(token: string, acao: Obj): Promise<Propo
   const a = await acharImob(token, String(acao.texto ?? ""));
   if (!a.imob) return { texto: a.erro! };
   const dados: Record<string, unknown> = { tipo, dia: d.dia, imovel: { logradouro: im.logradouro, numero: im.numero ?? "", complemento: im.complemento ?? "", bairro: im.bairro ?? "", cidade: im.cidade, uf: im.uf ?? "SP" } };
-  for (const k of ["hora", "m2", "mobilia", "planejados", "garantia", "inquilino", "locador", "obs", "chaves_local", "acompanhada"]) if (d[k] !== undefined && d[k] !== null && d[k] !== "") dados[k] = d[k];
-  const resumo = `Agendar ${tipo} em ${dataBr(String(d.dia))}${d.hora ? " às " + d.hora : ""} · ${im.logradouro}${im.numero ? ", " + im.numero : ""}${im.bairro ? " - " + im.bairro : ""}, ${im.cidade} · ${a.imob.nome}`;
+  for (const k of ["m2", "mobilia", "planejados", "inquilino", "locador", "obs", "chaves_local"]) if (d[k] !== undefined && d[k] !== null && d[k] !== "") dados[k] = d[k];
+  // horário e garantia no formato que o banco aceita (não acompanhada = manhã ou tarde; saída = sempre acompanhada)
+  const hr = horarioAgendamento(tipo, d.acompanhada, d.hora ?? d.periodo);
+  if (hr.erro) return { texto: `${hr.erro} Pergunte à pessoa.` };
+  dados.hora = hr.hora; dados.acompanhada = hr.acompanhada;
+  const gar = garantiaCodigo(d.garantia);
+  if (gar === null) return { texto: "Não reconheci a garantia locatícia. Pergunte qual é: fiança (seguro fiança), caução, fiador, título de capitalização, CredAluga, Loft, CredPago, garantidora ou sem garantia." };
+  if (gar) dados.garantia = gar;
+  if (tipo === "ENTRADA" && !gar) return { texto: "Vistoria de entrada exige a garantia locatícia (ou sem garantia). Pergunte qual é." };
+  const resumo = `Agendar ${tipo}${hr.acompanhada ? " acompanhada" : ""} em ${dataBr(String(d.dia))} ${hr.rotulo} · ${im.logradouro}${im.numero ? ", " + im.numero : ""}${im.bairro ? " - " + im.bairro : ""}, ${im.cidade} · ${a.imob.nome}`;
   return { texto: `Proposta pronta: ${resumo}. Nada foi gravado ainda. Peça a confirmação em uma frase; o botão Confirmar aparece para a pessoa.`,
     confirmar: { acao: "agendar", args: { p_imob_id: a.imob.id, p_dados: dados }, resumo, rotulo: "Confirmar agendamento" }, abrir: [{ rotulo: "Abrir a agenda", caminho: "/agenda" }] };
 }
@@ -80,7 +88,6 @@ export async function proporReagendamento(token: string, q: Quem, acao: Obj): Pr
   const d = json(acao.dados);
   if (!d || typeof d.agenda_id !== "string" || !d.agenda_id) return { texto: "Falta o agendamento: busque pelo endereço (buscar_agendamento) e use o id que vier." };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.dia ?? ""))) return { texto: "Falta a nova data (AAAA-MM-DD)." };
-  if (d.hora && !/^\d{2}:\d{2}$/.test(String(d.hora))) return { texto: "O horário precisa vir como HH:MM." };
   if (String(d.dia) < hojeSP()) return { texto: "Essa data já passou." };
   const abrir = [{ rotulo: "Abrir a agenda", caminho: "/agenda" }, { rotulo: "Abrir o agendamento", caminho: `/agenda/${d.agenda_id}` }];
   if (!q.equipe) {
@@ -90,11 +97,12 @@ export async function proporReagendamento(token: string, q: Quem, acao: Obj): Pr
       const e = (await chamarRpc(token, "rv_imob_agendamento", { p_imob_id: im.id, p_agenda: d.agenda_id })).dado as Obj;
       if (!e) continue;
       if (!e.editavel) return { texto: `Este agendamento não pode ser alterado por esta imobiliária: ${e.bloqueio ?? "fale com a Renova"}. Diga isso e ofereça avisar o suporte.`, abrir };
-      const hora = String(d.hora ?? "") || String(e.inicio ?? "").slice(11, 16);
-      if (!hora) return { texto: "Falta o horário (HH:MM)." };
-      const resumo = `Mudar o agendamento ${e.imovel}${e.cidade ? ", " + e.cidade : ""} para ${dataBr(String(d.dia))} às ${hora}`;
+      const hr = horarioAgendamento(String(e.tipo ?? ""), d.acompanhada ?? e.acompanhada, d.hora || d.periodo || (String(e.inicio ?? "").length > 10 ? String(e.inicio).slice(11, 16) : String(e.inicio ?? "")));
+      if (hr.erro) return { texto: `${hr.erro} Pergunte à pessoa.`, abrir };
+      const hora = hr.hora!;
+      const resumo = `Mudar o agendamento ${e.imovel}${e.cidade ? ", " + e.cidade : ""} para ${dataBr(String(d.dia))} ${hr.rotulo}`;
       return { texto: `Proposta pronta: ${resumo}. Nada foi gravado. Peça a confirmação; o botão aparece sozinho. A sugestão de vistoriador é refeita pelo sistema.`,
-        confirmar: { acao: "reagendar_imob", args: { p_imob_id: im.id, p_agenda: d.agenda_id, p_dados: { dia: d.dia, hora, acompanhada: e.acompanhada ?? false } }, resumo, rotulo: "Confirmar novo horário" }, abrir };
+        confirmar: { acao: "reagendar_imob", args: { p_imob_id: im.id, p_agenda: d.agenda_id, p_dados: { dia: d.dia, hora, acompanhada: hr.acompanhada } }, resumo, rotulo: "Confirmar novo horário" }, abrir };
     }
     return { texto: "Não achei esse agendamento entre os desta imobiliária.", abrir };
   }
@@ -103,8 +111,9 @@ export async function proporReagendamento(token: string, q: Quem, acao: Obj): Pr
   const a: Obj = Array.isArray(row) ? row[0] : row;
   if (!a || !a.id) return { texto: "Não achei esse agendamento.", abrir };
   if (!a.imovel_id && !ehUuid(d.imovel_id)) return { texto: "Este agendamento não tem imóvel vinculado: o reagendamento precisa ser feito na tela.", abrir };
-  const hora = String(d.hora ?? "") || String(a.inicio ?? "").slice(11, 16);
-  if (!hora) return { texto: "Falta o horário (HH:MM)." };
+  const hr = horarioAgendamento(String(a.tipo ?? ""), d.acompanhada ?? a.acompanhada, d.hora || d.periodo || (String(a.inicio ?? "").length > 10 ? String(a.inicio).slice(11, 16) : String(a.inicio ?? "")));
+  if (hr.erro) return { texto: `${hr.erro} Pergunte à pessoa.`, abrir };
+  const hora = hr.hora!;
   // trocar o endereço do agendamento = vincular outro imóvel já cadastrado (o mesmo que escolher o imóvel na tela)
   let novoEnd = "";
   if (ehUuid(d.imovel_id) && d.imovel_id !== a.imovel_id) {
@@ -112,8 +121,8 @@ export async function proporReagendamento(token: string, q: Quem, acao: Obj): Pr
     if (!im) return { texto: "O imóvel novo não foi encontrado entre os da imobiliária deste agendamento: cadastre antes (propor_imovel).", abrir };
     novoEnd = String(im.texto ?? "");
   }
-  const dados = { id: a.id, imovel_id: novoEnd ? d.imovel_id : a.imovel_id, dia: d.dia, hora, tipo: a.tipo, acompanhada: a.acompanhada ?? false, imob_id: a.imob_id ?? null, vist_email: a.vist_email ?? null, m2: a.m2 ?? null, mobilia: a.mobilia ?? null, planejados: a.planejados ?? null, chaves_local: a.chaves_local ?? null, chaves_contato: a.chaves_contato ?? null, locacao_id: a.locacao_id ?? null, garantia: a.garantia ?? null, obs: a.obs ?? null };
-  const resumo = `Mudar ${a.tipo} de ${a.imovel}${a.cidade ? ", " + a.cidade : ""} (${a.empresa ?? "imobiliária"}) de ${dataBr(String(a.dia))} ${String(a.inicio ?? "").slice(11, 16)} para ${dataBr(String(d.dia))} às ${hora}${novoEnd ? `; endereço passa a ser ${novoEnd}` : ""}${a.vist_nome ? "; vistoriador atual: " + a.vist_nome : ""}`;
+  const dados = { id: a.id, imovel_id: novoEnd ? d.imovel_id : a.imovel_id, dia: d.dia, hora, tipo: a.tipo, acompanhada: hr.acompanhada, imob_id: a.imob_id ?? null, vist_email: a.vist_email ?? null, m2: a.m2 ?? null, mobilia: a.mobilia ?? null, planejados: a.planejados ?? null, chaves_local: a.chaves_local ?? null, chaves_contato: a.chaves_contato ?? null, locacao_id: a.locacao_id ?? null, garantia: a.garantia ?? null, obs: a.obs ?? null };
+  const resumo = `Mudar ${a.tipo} de ${a.imovel}${a.cidade ? ", " + a.cidade : ""} (${a.empresa ?? "imobiliária"}) de ${dataBr(String(a.dia))} ${String(a.inicio ?? "").slice(11, 16)} para ${dataBr(String(d.dia))} ${hr.rotulo}${novoEnd ? `; endereço passa a ser ${novoEnd}` : ""}${a.vist_nome ? "; vistoriador atual: " + a.vist_nome : ""}`;
   return { texto: `Proposta pronta: ${resumo}. Nada foi gravado. Se há vistoriador definido, avise que ele continua o mesmo e vale conferir a disponibilidade dele.`,
     confirmar: { acao: "reagendar_equipe", args: { dados }, resumo, rotulo: "Confirmar novo horário" }, abrir };
 }

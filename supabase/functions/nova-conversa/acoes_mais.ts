@@ -3,7 +3,7 @@
 // Mesmo molde de acoes.ts: a IA PROPÕE (nada é gravado) -> a pessoa clica Confirmar -> ESPECIAIS[acao] chama as MESMAS
 // funções e gravações que a tela usa, com o token DELA -> o resultado vai para rv_nova_acoes.
 import { POLITICAS } from "./politicas.ts";
-import { chamarFuncao, chamarRpc, consultar, cpfValido, ehUuid, inserir, semAcento, termo, urlAssinada, type Proposta, type Quem } from "./nucleo.ts";
+import { chamarFuncao, chamarRpc, consultar, cpfValido, ehUuid, garantiaCodigo, inserir, semAcento, termo, urlAssinada, type Proposta, type Quem } from "./nucleo.ts";
 
 // deno-lint-ignore no-explicit-any
 type Obj = any;
@@ -98,7 +98,9 @@ export async function proporAgendarRescisao(token: string, q: Quem, acao: Obj): 
     if (!v.v) return { texto: v.erro!, abrir };
     vist = v.v.email; vistNome = v.v.nome;
   }
-  const garantia = limpo(d.garantia, 40) || r.garantia || null;
+  const gCod = garantiaCodigo(d.garantia);
+  if (gCod === null) return { texto: "Não reconheci a garantia locatícia. Pergunte qual é: fiança, caução, fiador, título de capitalização, CredAluga, Loft, CredPago, garantidora ou sem garantia.", abrir };
+  const garantia = gCod || r.garantia || null;
   const resumo = `Agendar a vistoria de saída da rescisão nº ${r.numero} (${r.imovel}) em ${dataBr(d.dia)} às ${d.hora}${vistNome ? " com " + vistNome : ""}.`;
   return { texto: `Proposta pronta: ${resumo} Nada foi gravado.`, confirmar: { acao: "agendar_rescisao", args: { p_rescisao_id: d.rescisao_id, p_dia: d.dia, p_inicio: d.hora, p_vistoriador_email: vist, p_obs: limpo(d.obs, 500) || null, p_garantia: garantia }, resumo, rotulo: "Confirmar agendamento da saída" }, abrir };
 }

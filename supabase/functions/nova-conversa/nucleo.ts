@@ -94,3 +94,38 @@ export interface Proposta {
   abrir?: { rotulo: string; caminho: string }[];
   arquivos?: { rotulo: string; url: string }[]; // PDF e outros arquivos com link temporário
 }
+
+/** Garantia locatícia no código que o banco aceita (rv_garantia_codigo). "" = não informada; null = não reconhecida. */
+export function garantiaCodigo(t: unknown): string | null {
+  const v = semAcento(String(t ?? ""));
+  if (!v) return "";
+  const CODIGOS = ["fianca", "caucao", "fiador", "titulo", "credaluga", "loft", "credpago", "garantidora", "sem"];
+  if (CODIGOS.includes(v)) return v;
+  if (/^sem\b|nenhuma|sem garantia/.test(v)) return "sem";
+  if (/credaluga/.test(v)) return "credaluga";
+  if (/credpago/.test(v)) return "credpago";
+  if (/\bloft\b/.test(v)) return "loft";
+  if (/fiador/.test(v)) return "fiador";
+  if (/titulo|capitaliza/.test(v)) return "titulo";
+  if (/caucao|deposito/.test(v)) return "caucao";
+  if (/fianca|seguro/.test(v)) return "fianca";
+  if (/garantidora/.test(v)) return "garantidora";
+  return null;
+}
+
+/** Horário no formato que o banco aceita (rv_inicio_agendamento): acompanhada (e toda SAÍDA) = HH:MM; não acompanhada =
+ *  período "manha" ou "tarde". Entende "manhã", "de manhã", "tarde", "9h", "14:30" (antes do meio-dia = manhã). */
+export function horarioAgendamento(tipo: string, acompanhadaPedida: unknown, horaPedida: unknown): { hora?: string; acompanhada: boolean; rotulo?: string; erro?: string } {
+  const acompanhada = String(tipo).toUpperCase() === "SAIDA" || acompanhadaPedida === true || /^(sim|true|acompanhada)$/i.test(String(acompanhadaPedida ?? ""));
+  const h = semAcento(String(horaPedida ?? ""));
+  const m = h.match(/^(\d{1,2})(?::|h)?(\d{2})?\s*h?$/);
+  const hhmm = m ? `${m[1].padStart(2, "0")}:${m[2] ?? "00"}` : "";
+  if (acompanhada) {
+    if (!hhmm || Number(hhmm.slice(0, 2)) > 23) return { acompanhada, erro: `${String(tipo).toUpperCase() === "SAIDA" ? "Vistoria de saída é sempre acompanhada" : "Vistoria acompanhada"}: falta o horário exato (HH:MM, de 15 em 15 minutos, das 08:00 às 16:00).` };
+    return { acompanhada, hora: hhmm, rotulo: `às ${hhmm}` };
+  }
+  if (/manh/.test(h)) return { acompanhada, hora: "manha", rotulo: "no período da manhã" };
+  if (/tard/.test(h)) return { acompanhada, hora: "tarde", rotulo: "no período da tarde" };
+  if (hhmm) return Number(hhmm.slice(0, 2)) < 12 ? { acompanhada, hora: "manha", rotulo: "no período da manhã" } : { acompanhada, hora: "tarde", rotulo: "no período da tarde" };
+  return { acompanhada, erro: "Vistoria não acompanhada é por período: falta dizer se é de manhã (9:00 às 11:30) ou à tarde (13:00 às 16:00)." };
+}

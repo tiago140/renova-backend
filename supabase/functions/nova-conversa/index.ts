@@ -80,7 +80,7 @@ const ESQUEMA = {
     acao: {
       type: "object",
       properties: {
-        nome: { type: "string", enum: ["nenhuma", "buscar_vistoria", "agenda_do_dia", "resumo_vistorias", "financeiro", "operacao", "buscar_agendamento", "buscar_imoveis", "itens_vistoria", "comparar_vistorias", "propor_agendamento", "propor_reagendamento", "propor_imovel", "propor_endereco_vistoria", "propor_correcao", "propor_liberacao", "propor_entrada", "propor_suporte", "sugerir_melhoria", "guardar_licao", "registrar_duvida",
+        nome: { type: "string", enum: ["nenhuma", "buscar_vistoria", "agenda_do_dia", "resumo_vistorias", "vistorias_do_dia", "financeiro", "operacao", "buscar_agendamento", "buscar_imoveis", "itens_vistoria", "comparar_vistorias", "propor_agendamento", "propor_reagendamento", "propor_imovel", "propor_endereco_vistoria", "propor_correcao", "propor_liberacao", "propor_entrada", "propor_suporte", "sugerir_melhoria", "guardar_licao", "registrar_duvida",
           "buscar_rescisao", "documentos_vistoria", "fotos_vistoria", "contestacoes_vistoria", "orcamento_fixin", "sugerir_vistoriador",
           "propor_rescisao", "propor_agendar_rescisao", "propor_etapa_rescisao", "propor_atribuicao", "propor_cancelamento", "propor_nomes",
           "propor_mensagem", "propor_envio_vistoria", "propor_remover_foto", "propor_trocar_foto", "propor_remover_item", "propor_renomear_item",
@@ -113,6 +113,7 @@ Se faltar dado para propor, peça de volta, tudo de uma vez, só o que falta. Nu
 - buscar_vistoria: "texto" = trecho do endereço (rua e número) ou o código. Devolve as vistorias que ESTA pessoa pode ver: id, tipo, situação no app, se a revisão está LIBERADA, as pendências (vistoriador finalizar, revisão, contestação aberta), data, vistoriador, links do documento e das fotos. Ao responder status: diga primeiro se está liberada ou não e o que falta. Sem pendência e liberada = pronta. Com pendência = não liberada ainda. Quem perguntar "qual a probabilidade" recebe esse status; não existe percentual no sistema e você não estima.
 - agenda_do_dia: "dia" = AAAA-MM-DD. Agendamentos do dia que a pessoa pode ver; use para dizer horários e vistoriadores livres.
 - resumo_vistorias: contagem por situação e as mais recentes em andamento.
+- vistorias_do_dia: "dia" = AAAA-MM-DD (hoje, ontem ou a data pedida; para um período, "dia" = início e "dados" = fim, até 31 dias, com o total de cada dia). Quantas vistorias estavam agendadas no dia e, delas, quantas foram feitas (finalizadas no app), quantas estão em andamento, quantas ainda não começaram e quantas foram visitas frustradas, separado por tipo, vistoriador, região e cidade. Quando perguntarem de "hoje", use a data de hoje e responda direto com o número. Use para "quantas vistorias foram feitas hoje", "como foi o dia", "quem fez quantas".
 - financeiro: "texto" = mês AAAA-MM (vazio = mês atual e anterior). Fechamentos, quanto falta receber, quem não pagou, o que aguarda aprovação. Só para quem tem acesso ao financeiro.
 - operacao (equipe): visão de cima: quem não subiu vistoria (agendada e vencida há 12 horas ou mais sem envio), quem demora mais (por vistoriador, tendo o mais rápido como referência), revisões paradas, contestações vencidas e o financeiro. Use para "como está a operação", "quem não subiu", "quem demora". Entregue em texto curto: o que mais pede atenção primeiro, depois os números, depois a próxima ação e a tela (Abrir).
 - buscar_agendamento: "texto" = endereço ou código RV. Devolve id do agendamento, data, horário, tipo, imobiliária e vistoriador.
@@ -127,8 +128,8 @@ Se faltar dado para propor, peça de volta, tudo de uma vez, só o que falta. Nu
 - comparar_vistorias: "texto" = endereço. Compara entrada e saída item a item (texto) e indica a tela do comparativo. Se faltar a entrada ou a saída, diga o que falta e peça (a imobiliária manda a entrada em PDF, JSON e zip de fotos). Responda com comparativo sempre que a imobiliária pedir.
 
 ## Propostas (a pessoa confirma)
-- propor_agendamento: tipo (ENTRADA, SAIDA, REVISTORIA ou CONSTATACAO), dia (AAAA-MM-DD), endereço (rua, número, bairro e cidade) e, para a equipe, o nome da imobiliária. Entrada exige a garantia locatícia (ou "Sem garantia"). "texto" = nome da imobiliária (vazio se quem fala é ela). "dados" = JSON: tipo, dia, hora (HH:MM), imovel {logradouro, numero, complemento, bairro, cidade, uf}, m2, mobilia ("sem", "semi", "mobiliado"), planejados, garantia, inquilino (nome do locatário), locador, obs, chaves_local ("imobiliaria", "portaria", "inquilino", "cofre", "condominio", "outro"). Antes, olhe a agenda do dia para sugerir horário livre. Saída precisa da entrada vinculada.
-- propor_reagendamento: antes use buscar_agendamento. "dados" = JSON {agenda_id, dia, hora}. A imobiliária só muda enquanto não há vistoriador e nunca para o mesmo dia; o sistema avisa quando não pode, e aí você oferece avisar o suporte (propor_suporte).
+- propor_agendamento: tipo (ENTRADA, SAIDA, REVISTORIA ou CONSTATACAO), dia (AAAA-MM-DD), endereço (rua, número, bairro e cidade) e, para a equipe, o nome da imobiliária. Entrada exige a garantia locatícia (ou "Sem garantia"). "texto" = nome da imobiliária (vazio se quem fala é ela). "dados" = JSON: tipo, dia, acompanhada (true ou false; SAÍDA é sempre acompanhada), hora (acompanhada: horário exato HH:MM de 15 em 15 minutos, das 08:00 às 16:00; não acompanhada: "manha" ou "tarde", entenda "de manhã", "à tarde", "cedo"), imovel {logradouro, numero, complemento, bairro, cidade, uf}, m2, mobilia ("sem", "semi", "mobiliado"), planejados, garantia (fianca, caucao, fiador, titulo, credaluga, loft, credpago, garantidora ou sem; pode escrever como a pessoa falou), inquilino (nome do locatário), locador, obs, chaves_local ("imobiliaria", "portaria", "inquilino", "cofre", "condominio", "outro"). Antes, olhe a agenda do dia para sugerir horário livre. Saída precisa da entrada vinculada.
+- propor_reagendamento: antes use buscar_agendamento. "dados" = JSON {agenda_id, dia, hora} (hora: HH:MM se acompanhada, "manha" ou "tarde" se não). A imobiliária só muda enquanto não há vistoriador e nunca para o mesmo dia; o sistema avisa quando não pode, e aí você oferece avisar o suporte (propor_suporte).
 - propor_imovel: cadastrar imóvel novo ou alterar um existente (inclusive o endereço do imóvel). Obrigatórios para cadastrar: CEP, rua, número, bairro, cidade, UF, tipo (apartamento, casa, sobrado, comercial, outro), m², mobília (sem, semi, mobiliado) e se tem planejados. "texto" = nome da imobiliária (vazio se quem fala é ela). "dados" = JSON com esses campos; para alterar, inclua "id" (de buscar_imoveis) e só o que muda. Procure antes (buscar_imoveis) para não duplicar.
 - propor_endereco_vistoria: trocar o endereço de uma vistoria que já existe. "dados" = {vistoria_id, agenda_id, motivo}, onde agenda_id é o agendamento já cadastrado com o endereço certo. Se a vistoria já foi liberada, avise com clareza que o documento já entregue muda.
 - propor_correcao (equipe): corrigir só o TEXTO de itens que a revisão não pegou. Primeiro itens_vistoria; depois "dados" = {vistoria_id, trocas:[{item_id, texto_novo}]}. Regras: a correção nunca melhora o estado, nunca retira defeito, dano, reparo ou quantidade; não troca foto nem o nome do item (para isso, propor_trocar_foto e propor_renomear_item); se faltar informação, aponte ao revisor em vez de supor. Se o sistema recusar a troca, diga por quê.
@@ -275,6 +276,32 @@ async function executarAcao(token: string, acao: any, quem: { email: string; equ
           (l ? ` | documento: ${PORTAL}${l.token} | fotos: ${PORTAL}${l.token}?v=fotos` : " | sem link público criado ainda (o link nasce quando a vistoria é liberada)") +
           (quem.equipe ? ` | revisão: https://portal.renovavistoria.com.br/#painelv=${encodeURIComponent("/vistorias/" + v.id)}` : "");
       }).join("\n");
+    }
+    if (acao.nome === "vistorias_do_dia") {
+      const hojeD = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+      const de = /^\d{4}-\d{2}-\d{2}$/.test(String(acao.dia ?? "")) ? String(acao.dia) : hojeD;
+      let ate = /^\d{4}-\d{2}-\d{2}$/.test(String(acao.dados ?? "")) && String(acao.dados) > de ? String(acao.dados) : de;
+      if ((Date.parse(ate) - Date.parse(de)) / 86400000 > 31) ate = new Date(Date.parse(de) + 31 * 86400000).toISOString().slice(0, 10);
+      // deno-lint-ignore no-explicit-any
+      const ag = (await consultar(token, `portal_agenda?select=id,dia,tipo,vist_nome,empresa,grupo,cidade&dia=gte.${de}&dia=lte.${ate}&order=dia.asc&limit=2000`)) as any[];
+      if (!ag.length) return `Nenhum agendamento visível para este login ${de === ate ? "em " + de : `de ${de} a ${ate}`}.`;
+      const ids = ag.map((x) => `"${x.id}"`);
+      // deno-lint-ignore no-explicit-any
+      const vs: any[] = [], frs: any[] = [];
+      for (let i = 0; i < ids.length; i += 200) {
+        const lista = ids.slice(i, i + 200).join(",");
+        vs.push(...((await consultar(token, `app_vistorias?select=agenda_id,status&agenda_id=in.(${lista})&limit=1000`)) as unknown[]));
+        frs.push(...((await consultar(token, `rv_visitas_frustradas?select=agenda_id&situacao=neq.anulada&agenda_id=in.(${lista})`)) as unknown[]));
+      }
+      const fr = new Set(frs.map((f) => f.agenda_id));
+      const st = new Map(vs.map((v) => [v.agenda_id, v.status]));
+      const sit = (x: { id: string }) => fr.has(x.id) ? "frustrada" : !st.has(x.id) ? "nao_iniciada" : st.get(x.id) === "emAndamento" ? "andamento" : "feita";
+      const cont = (l: typeof ag) => `${l.length} agendadas; feitas ${l.filter((x) => sit(x) === "feita").length}; em andamento ${l.filter((x) => sit(x) === "andamento").length}; não começaram ${l.filter((x) => sit(x) === "nao_iniciada").length}; frustradas ${l.filter((x) => sit(x) === "frustrada").length}`;
+      const por = (campo: string) => { const m: Record<string, { t: number; f: number }> = {}; for (const x of ag) { const k = x[campo] || "sem informação"; m[k] = m[k] ?? { t: 0, f: 0 }; m[k].t++; if (sit(x) === "feita") m[k].f++; } return Object.entries(m).sort((p, q) => q[1].f - p[1].f || q[1].t - p[1].t).slice(0, 20).map(([k, x]) => `${k} ${x.f} feitas de ${x.t}`).join("; "); };
+      let txt = `${de === ate ? de + (de === hojeD ? " (hoje)" : "") : `De ${de} a ${ate}`}: ${cont(ag)}. "Feita" = finalizada pelo vistoriador no app.`;
+      if (de !== ate) txt += "\nPor dia: " + [...new Set(ag.map((x) => x.dia))].map((d) => `${d}: ${ag.filter((x) => x.dia === d).filter((x) => sit(x) === "feita").length} feitas de ${ag.filter((x) => x.dia === d).length}`).join("; ") + ".";
+      txt += `\nPor tipo: ${por("tipo")}.\nPor vistoriador: ${por("vist_nome")}.\nPor região: ${por("grupo")}.\nPor cidade: ${por("cidade")}.`;
+      return txt;
     }
     if (acao.nome === "resumo_vistorias") {
       // deno-lint-ignore no-explicit-any
@@ -492,7 +519,7 @@ Deno.serve(async (req) => {
       for (const o of c.abrir) abrir.push(o);
       continue;
     }
-    consultas += `\n[${nome} ${nome === "agenda_do_dia" ? a.dia : String(a.texto).slice(0, 120)}]\n${await executarAcao(tokenPessoa, a, quem)}\n`;
+    consultas += `\n[${nome} ${nome === "agenda_do_dia" || nome === "vistorias_do_dia" ? a.dia : String(a.texto).slice(0, 120)}]\n${await executarAcao(tokenPessoa, a, quem)}\n`;
   }
   const resposta = String(saida?.resposta ?? "").trim();
   if (!resposta) return erro(502, "Não consegui formular a resposta agora. Pode perguntar de novo?");
