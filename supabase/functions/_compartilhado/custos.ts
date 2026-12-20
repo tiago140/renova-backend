@@ -18,7 +18,10 @@ export type Rota =
   // Conversa livre com a NOVA no portal (nova-conversa): só texto
   | "nova_conversa"
   // Segunda passada da conversa da NOVA (pergunta difícil, dúvida dela, consulta vazia ou com falha): mais raciocínio
-  | "nova_conversa_dificil";
+  | "nova_conversa_dificil"
+  // Inventário do ambiente na revisão geral (painel-ia): todas as fotos do ambiente em miniatura, lista o que aparece
+  // (vaso, box, tomadas, eletrodomésticos…) para comparar com os itens e os textos. Modelo do nível crítico.
+  | "painel_inventario";
 export type ModoIa = "economico" | "completo" | "minimo";
 
 export const HAIKU = "claude-haiku-5-5";
@@ -42,6 +45,7 @@ export const MODELOS_ECONOMICO: Record<Rota, string> = {
   intel: HAIKU,
   nova_conversa: SONNET,
   nova_conversa_dificil: OPUS,
+  painel_inventario: SONNET,
 };
 
 export interface Limiares {
