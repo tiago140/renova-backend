@@ -31,12 +31,14 @@
 // FUNIL (painel/CUSTO_IA.md). Modo em rv_ajustes.ia_modo: "economico" (padrão) | "completo"; "minimo" quando o orçamento
 // do mês/dia estoura (rv_ajustes.ia_orcamento) e nenhum gestor liberou.
 //   Nível 1 — TEXTO, 100% dos itens: modelo painel_texto (Haiku no econômico), system do padrão Renova em cache.
-//             Com as fotos do item junto (até 4, ~768 px; t7): a IA escreve o que vê (motivo "foto") e o defeito visto só
-//             na foto (motivo "defeito na foto" — só este espera o Aceitar do revisor).
+//             Com as fotos do item junto (t11: até 6 espalhadas pelo item, ~512 px, e as demais em miniatura, até 30): a IA
+//             escreve o que vê (motivo "foto") e o defeito visto só na foto (motivo "defeito na foto" — só este espera o
+//             Aceitar do revisor). Item sem texto (entrada/constatação) com fotos: a IA propõe o texto completo (seção 18).
 //             MODO INTERVIR (t4): devolve o texto já corrigido no padrão (escrita E fato, completando com campos/ficha),
 //             gravado como correção aplicada; fato espera o Aceitar do revisor (bloqueio correcoes_ia). Achados e "conferir_na_foto".
 //   Níveis 0/1 do app — nitidez/brilho medidos no celular (snapshot/app_fotos): foto ruim obriga a olhar com IA.
 //   Nível 2 — FOTO, por foto (Haiku ~512 px, sem pensamento, 300 tokens): {status ok|suspeito|ilegivel, confianca, motivo}.
+//             Até 12 fotos por item, espalhadas pela lista (amostra.ts), fora as que já foram com o texto em tamanho maior.
 //             Cache por SHA-256 da foto (rv_ia_foto_veredito): a mesma foto nunca é paga duas vezes.
 //             Pulado quando: nada a conferir na foto E as fotos passaram no app E o copiloto do app já comparou o item
 //             sem aviso ignorado.
@@ -62,6 +64,7 @@ import { blocoPadraoImob, padraoEscritaImob, termosDoPadrao } from "../_comparti
 import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/marcas.ts";
 import { blocoCoresLocador, blocoNotaTintas, REGRA_REVESTIMENTO, type CoresPintura, coresDoAgendamento, itemPintavel, notaDeTintas, parteDoItem } from "../_compartilhado/cores.ts";
 import { executarItem, validar } from "../_compartilhado/vistoria.ts";
+import { amostraEspalhada } from "./amostra.ts";
 // "No mesmo padrão" e validação de estado/funcionamento: no BANCO (rv_ia_gravar, backend/supabase/sql/ia_validar_estado.sql),
 // por onde passa todo resultado — mesmas regras de _compartilhado/estado_item.ts (que tem os testes). Não repetir aqui.
 
@@ -69,7 +72,10 @@ const TIMEOUT_TEXTO_MS = 60_000;
 const TIMEOUT_FOTO_MS = 30_000;
 const TIMEOUT_CRITICO_MS = 60_000;
 const TIMEOUT_GERAL_MS = 90_000;
-const MAX_FOTOS_ITEM = 6;
+// Cobertura (Tiago, 19/12/2026): itens com 30 ou mais fotos tinham só as 6 primeiras conferidas. Agora as fotos do
+// nível 2 e as que vão com o texto são escolhidas espalhadas pela lista inteira (amostra.ts), e as demais vão com o
+// texto em miniatura (~240 px, gravada pelo app; não custa processamento aqui).
+const MAX_FOTOS_ITEM = 12;
 const MAX_FOTOS_ENTRADA = 2; // nível 3 na saída: até 2 fotos da entrada por item
 const MAX_FOTOS_MEDIDOR = 2;
 const MAX_BYTES_FOTO = 3_500_000;
@@ -84,13 +90,15 @@ const LADO_NIVEL3 = 1024;
 // e o Sonnet em todo item saía ~R$ 0,12–0,21 por item; agora 3 fotos de 512 px, Haiku no item comum e o Sonnet (modelo
 // do nível crítico) só no item crítico — infiltração/trinca/estrutura e, na saída, item com alteração.
 const LADO_TEXTO_FOTO = 512;
-const MAX_FOTOS_TEXTO = 3;
+const MAX_FOTOS_TEXTO = 6;
+const MAX_MINIATURAS_TEXTO = 30;
+const PARALELO_MINIATURAS = 8;
 const PARALELO_FOTOS = 4;
 const BUCKET = "vistorias";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Versões dos prompts: mudou o prompt, muda a chave de cache (veredito/texto antigo não é reaproveitado).
 const VERSAO_FOTO = "f1";
-const VERSAO_TEXTO = "t10"; // t10: seguro fiança e afins — peça em bom estado não ganha defeito pela foto; t9: mancha só vista na foto é ignorada, pintura nova não é trocada por mancha, quantidade contada nas fotos entra quando falta; t8: cores só as do app (metal "cromado" existe; pintura "cromo" → "cinza crômio"; "bege" em parede/teto/porta/janela → "areia"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
+const VERSAO_TEXTO = "t11"; // t11: fotos espalhadas pelo item (não só as primeiras), miniaturas das demais e item sem texto ganha o texto completo pelas fotos (seção 18); t10: seguro fiança e afins — peça em bom estado não ganha defeito pela foto; t9: mancha só vista na foto é ignorada, pintura nova não é trocada por mancha, quantidade contada nas fotos entra quando falta; t8: cores só as do app (metal "cromado" existe; pintura "cromo" → "cinza crômio"; "bege" em parede/teto/porta/janela → "areia"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
 // Lote: orçamento de tempo por chamada da função (a Edge Function tem limite de parede) e tamanho do lote.
 const LOTE_TEMPO_MS = 45_000;
 const LOTE_MAX_PEDIDOS = 200;
@@ -222,7 +230,14 @@ Regras (inegociáveis):
 - Só quando TODAS as fotos que mostram o item concordam entre si e a contradição é óbvia a qualquer pessoa. Luz amarelada, sombra, reflexo, foto escura ou longe, tom parecido (branco × gelo × areia), ou foto que talvez mostre outra peça: NÃO troque — ponha em "avisos" ("Foto 2: o texto diz X, a foto parece Y, conferir").
 - Só troca de material, acabamento (pintura × verniz × sem pintura), cor e tipo. NUNCA tire ou suavize defeito, dano, reparo, quantidade, veredito ou funcionamento por causa da foto; NUNCA melhore o estado de conservação.
 - Na SAÍDA e na REVISTORIA, se o TEXTO DA ENTRADA diz o mesmo que o texto atual, a foto da saída mostrando outra coisa é MUDANÇA no imóvel: não troque — descreva a mudança com o reparo no imperativo (motivo "defeito na foto").
-- Cada troca vai em "alteracoes" com tipo "fato", motivo "corrigido pela foto", "de" = trecho exato que saiu, "para" = como ficou. Nunca escreva "foto", "imagem", "IA" ou "NOVA" no texto do laudo.`;
+- Cada troca vai em "alteracoes" com tipo "fato", motivo "corrigido pela foto", "de" = trecho exato que saiu, "para" = como ficou. Nunca escreva "foto", "imagem", "IA" ou "NOVA" no texto do laudo.
+
+=== 18. MINIATURAS E ITEM SEM TEXTO (Tiago, 19/12/2026) ===
+- Os rótulos "Foto N" dão a posição da foto no item (Foto 7 = sétima foto do item). As fotos com "(miniatura)" vêm pequenas: servem para achar elementos e peças que as maiores não mostram e para contar; NÃO afirme defeito pequeno (risco, mancha, trinca fina) visto só em miniatura — ponha em "avisos" com o número da foto.
+- ITEM SEM TEXTO: quando o pedido diz que o texto atual está vazio e traz fotos, ESCREVA o texto COMPLETO do item (isto vale mais que "Texto vazio: devolva \"\"" da seção 15). Padrão Renova, na ordem do molde: o item e o material; a cor (só cores oficiais); se tem pintura, a pintura e o estado dela; cada componente visível (com quantidade quando dá para contar) e o estado de cada um; os defeitos vistos (o quê e onde). Use também os campos e a ficha.
+  Limites: só o que as fotos mostram com certeza; nunca invente material, marca, medida, quantidade ou cor que não dá para ver; estado de conservação pelo que se vê ("em bom estado" sem defeito aparente; com defeito, o estado que a foto mostra) — na dúvida entre dois estados, o menos favorável que a foto sustenta, nunca um melhor; funcionamento e vazamento não se veem em foto: não escreva "funcionando", "acende" nem "sem vazamento".
+  Peça que tem item próprio (vaso sanitário, box, chuveiro, pia, eletrodomésticos, móveis, ar-condicionado) e aparece nas fotos de Paredes, Piso ou Teto NÃO entra nesse texto: cite em "avisos" ("Vaso sanitário visto na foto 6: precisa de item próprio.").
+  Em "alteracoes" registre o texto escrito com tipo "fato" e motivo "foto"; cada defeito visto vai também com motivo "defeito na foto".`;
 
 const ESQUEMA_TEXTO = {
   type: "object",
@@ -733,6 +748,18 @@ async function baixarFoto(admin: SupabaseClient, caminho: string, lado: number, 
   return { data: base64(r.b), tipo: r.t };
 }
 
+/** Só a miniatura do app (~240 px no lado menor, ~18 KB): sem processamento aqui. Sem ela, null. */
+async function baixarMini(admin: SupabaseClient, caminho: string): Promise<{ data: string; tipo: string } | null> {
+  const { data, error } = await admin.storage.from(BUCKET).download(miniaturaDe(caminho));
+  if (error || !data) return null;
+  const b = new Uint8Array(await data.arrayBuffer());
+  const t = tipoImagem(b);
+  return t && b.length <= MAX_BYTES_FOTO ? { data: base64(b), tipo: t } : null;
+}
+
+/** Foto com marcação do vistoriador (seta, círculo, legenda), fora as fotos em X: entra primeiro na amostra. */
+const fotoMarcada = (f: FotoItem) => !!f.marcacao.trim() && !/^canto\s*[1-4]$/i.test(f.marcacao.trim());
+
 // ---------------------------------------------------------------------------
 // Copiloto do app (saída/revistoria): reaproveita a comparação já feita no celular.
 
@@ -1049,7 +1076,7 @@ async function nivel3(a: Ambiente, f: FotoItem, itemNome: string, contexto: stri
 
 /** Nível 1 (texto). Devolve null no modo lote quando o pedido ficou aguardando. */
 async function nivelTexto(a: Ambiente, entradaTexto: Json, rota: Rota, system: string, esquema: unknown, esforco: "low" | "medium",
-                          timeoutMs: number, imagens: { id: string; data: string; tipo: string }[] = [],
+                          timeoutMs: number, imagens: { id: string; data: string; tipo: string; rotulo?: string }[] = [],
                           modeloForcado?: string): Promise<{ json: Json; modelo: string; fonte: "ia" | "cache" } | null> {
   const modelo = modeloForcado ?? modeloPara(a.pol, rota);
   const corpo = typeof entradaTexto === "string" ? entradaTexto : JSON.stringify(entradaTexto);
@@ -1064,7 +1091,7 @@ async function nivelTexto(a: Ambiente, entradaTexto: Json, rota: Rota, system: s
     rota, nivel: 1, modelo, modo: a.pol.modo_efetivo, system, esquema, esforco, maxTokens: 8000, timeoutMs,
     conteudo: [
       ...imagens.flatMap((im, i) => [
-        { type: "text", text: `Foto ${i + 1}` },
+        { type: "text", text: im.rotulo ?? `Foto ${i + 1}` },
         { type: "image", source: { type: "base64", media_type: im.tipo, data: im.data } },
       ]),
       { type: "text", text: corpo },
@@ -1251,7 +1278,11 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   const comparar = tipo === "saida" || tipo === "revistoria";
 
   const textoAtual = c.vigentes.get(itemId) ?? texto(item.descricao);
-  const fotosItem = (c.fotos.get(itemId) ?? []).slice(0, MAX_FOTOS_ITEM);
+  // Todas as fotos do item (na ordem do painel) e a amostra espalhada que vai ao nível 2. `posicao[k]` = posição da
+  // k-ésima foto da amostra na lista do item: é ela que vai em foto_indice e no "Foto N" dos apontamentos.
+  const todasFotos = c.fotos.get(itemId) ?? [];
+  const posicao = amostraEspalhada(todasFotos, MAX_FOTOS_ITEM, fotoMarcada);
+  const fotosItem = posicao.map((k) => todasFotos[k]);
 
   // Copiloto do app ainda válido? (mesmo texto e mesmas fotos que ele comparou). Só vale como "fotos já conferidas"
   // quando o copiloto de fato olhou fotos (registro v2: fotos_ia/reaproveitado) — a passada só por texto não conta.
@@ -1323,18 +1354,38 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     linhas.push(textoEntrada ? `Texto da ENTRADA:\n<entrada>\n${textoEntrada}\n</entrada>` : "Texto da ENTRADA: (não veio)");
   }
   if (texto(item.ficha)) linhas.push(`Ficha do item (JSON):\n${texto(item.ficha).slice(0, 6000)}`);
-  const marcas = fotosItem.map((f) => f.marcacao).filter(Boolean);
+  const marcas = todasFotos.map((f, k) => f.marcacao ? `foto ${k + 1}: ${f.marcacao}` : "").filter(Boolean);
   // Fotos junto com o texto (todo modo, menos o mínimo): a IA escreve o que vê. Sem foto baixável, segue só o texto.
-  const imagensTexto = pol.modo_efetivo === "minimo" ? [] : (await Promise.all(
-    fotosItem.filter((f) => f.caminho).slice(0, MAX_FOTOS_TEXTO).map(async (f) => {
+  // Até MAX_FOTOS_TEXTO espalhadas pelo item em ~512 px e as demais (até MAX_MINIATURAS_TEXTO) em miniatura.
+  type ImgTexto = { id: string; data: string; tipo: string; rotulo: string; grande: boolean };
+  const comCaminho = todasFotos.map((f, k) => ({ f, k })).filter((x) => x.f.caminho);
+  const escolhaGrande = new Set(amostraEspalhada(comCaminho, MAX_FOTOS_TEXTO, (x) => fotoMarcada(x.f)));
+  const grandes = comCaminho.filter((_x, j) => escolhaGrande.has(j));
+  const restantes = comCaminho.filter((_x, j) => !escolhaGrande.has(j));
+  const pequenas = amostraEspalhada(restantes, MAX_MINIATURAS_TEXTO).map((j) => restantes[j]);
+  const imagensTexto: ImgTexto[] = pol.modo_efetivo === "minimo" ? [] : [
+    ...(await Promise.all(grandes.map(async ({ f, k }) => {
       const img = await baixarFoto(admin, f.caminho!, LADO_TEXTO_FOTO, a.orc, true);
-      return img ? { id: idFoto(f), ...img } : null;
-    }),
-  )).filter((x): x is { id: string; data: string; tipo: string } => !!x);
+      return img ? { id: idFoto(f), rotulo: `Foto ${k + 1}`, grande: true, ...img } : null;
+    }))),
+    ...(await emParalelo(pequenas, PARALELO_MINIATURAS, async ({ f, k }) => {
+      const img = await baixarMini(admin, f.caminho!);
+      return img ? { id: `mini:${idFoto(f)}`, rotulo: `Foto ${k + 1} (miniatura)`, grande: false, ...img } : null;
+    })),
+  ].filter((x): x is ImgTexto => !!x);
+  const nGrandes = imagensTexto.filter((x) => x.grande).length;
+  const nMinis = imagensTexto.length - nGrandes;
   linhas.push(imagensTexto.length
-    ? `Fotos do item: ${fotosItem.length} (as ${imagensTexto.length} primeiras vêm neste pedido, na ordem)${marcas.length ? `; marcações: ${marcas.join("; ")}` : ""}.`
-    : `Fotos do item: ${fotosItem.length} (não vêm neste pedido)${marcas.length ? `; marcações: ${marcas.join("; ")}` : ""}.`);
-  linhas.push(textoAtual ? `Texto atual do item:\n<texto>\n${textoAtual}\n</texto>` : "Texto atual do item: (vazio)");
+    ? `Fotos do item: ${todasFotos.length}. Vêm neste pedido: ${nGrandes} em tamanho maior${nMinis ? ` e ${nMinis} em miniatura` : ""} ` +
+      `(o rótulo "Foto N" é a posição da foto no item)${marcas.length ? `; marcações: ${marcas.join("; ")}` : ""}.`
+    : `Fotos do item: ${todasFotos.length} (não vêm neste pedido)${marcas.length ? `; marcações: ${marcas.join("; ")}` : ""}.`);
+  // Item sem texto na entrada/constatação, com fotos: a revisão propõe o texto completo pelas fotos (seção 18).
+  const proporTexto = !textoAtual.trim() && !comparar && imagensTexto.length > 0;
+  linhas.push(textoAtual
+    ? `Texto atual do item:\n<texto>\n${textoAtual}\n</texto>`
+    : proporTexto
+      ? "Texto atual do item: (vazio — o vistoriador não escreveu nada. ESCREVA o texto completo do item pelas fotos, pelos campos e pela ficha, conforme a seção 18.)"
+      : "Texto atual do item: (vazio)");
   const licoes = licoesDoItem(await licoesAtivas(admin), nomeItem);
   if (licoes.length) linhas.push(textoLicoes(licoes));
   if (textoAtual) { const bib = textoBiblioteca(await bibliotecaAtiva(admin), nomeItem, textoAtual); if (bib) linhas.push(bib); }
@@ -1369,9 +1420,10 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
 
   // Foto que a IA já viu junto com o texto não vai de novo para o nível 2 (ela já escreveu o que viu) — salvo item
   // crítico, que segue o funil inteiro das fotos (nível 2, 3 e revisão humana). Menos custo, mesma cobertura.
-  const vistasNoTexto = new Set(critico ? [] : imagensTexto.map((im) => im.id));
+  // (só as fotos em tamanho maior: a miniatura não substitui a conferência da foto)
+  const vistasNoTexto = new Set(critico ? [] : imagensTexto.filter((im) => im.grande).map((im) => im.id));
   const nivel2Se = (f: FotoItem) => vistasNoTexto.has(idFoto(f)) ? Promise.resolve(null) : nivel2(a, f, nomeItem, "");
-  const textoP = !textoDoApp && (textoAtual || textoEntrada)
+  const textoP = !textoDoApp && (textoAtual || textoEntrada || proporTexto)
     ? nivelTexto(a, linhas.join("\n"), "painel_texto", imagensTexto.length ? SYSTEM_TEXTO_FOTOS : SYSTEM_TEXTO, ESQUEMA_TEXTO,
                  imagensTexto.length && pol.modo_efetivo === "completo" ? "medium" : "low", TIMEOUT_TEXTO_MS, imagensTexto,
                  // Textos 100% no Haiku (Tiago, 28/11/2026): item crítico também — o Sonnet do nível crítico fica só nas fotos.
@@ -1416,6 +1468,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   for (let i = 0; i < vereditos.length; i++) {
     let vd = vereditos[i];
     const f = fotosItem[i];
+    const p = posicao[i]; // posição da foto no item (a que o painel mostra)
     if (!vd) continue;
     const criticoAqui = critico || (comparar && vd.status === "suspeito");
     if (criticoAqui && (completo || vd.status !== "ok" || vd.confianca < 0.8)) {
@@ -1425,7 +1478,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     }
     // Nível 4 e achados.
     if (criticoAqui && (vd.status === "ilegivel" || (vd.status !== "ok" && vd.confianca < 0.6))) {
-      achados.push(revisaoHumana(rotulo, vd.motivo || vd.status, i, vd.nivel));
+      achados.push(revisaoHumana(rotulo, vd.motivo || vd.status, p, vd.nivel));
       funil.revisao_humana++;
       continue;
     }
@@ -1433,7 +1486,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     // com confiança de 70% ou mais e sem "possível / parece / verificar"; o resto fica como aviso no item.
     const fraco = !criticoAqui && (vd.confianca < 0.7 || HESITANTE.test(vd.motivo));
     if (vd.status === "suspeito" && fraco && !motivoCoberto(textoAtual, vd.motivo)) {
-      avisos.push(`Foto ${i + 1}: ${vd.motivo} (conferir).`);
+      avisos.push(`Foto ${p + 1}: ${vd.motivo} (conferir).`);
       continue;
     }
     if (vd.status === "suspeito" && vd.confianca >= 0.6 && !motivoCoberto(textoAtual, vd.motivo) &&
@@ -1442,20 +1495,20 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
         if (vd.mudanca === "nao") continue; // já estava assim na entrada
         achados.push({
           origem: "ia", tipo: "mudanca_nao_descrita", gravidade: "alta",
-          descricao: `Foto ${i + 1}: ${vd.motivo}${vd.mudanca === "sem_entrada" ? " (sem foto da entrada para comparar)" : ""} — não está no texto da saída.`,
-          evidencia: { texto: vd.motivo, fotos: [i], nivel: vd.nivel, confianca: vd.confianca }, foto_indice: i,
+          descricao: `Foto ${p + 1}: ${vd.motivo}${vd.mudanca === "sem_entrada" ? " (sem foto da entrada para comparar)" : ""} — não está no texto da saída.`,
+          evidencia: { texto: vd.motivo, fotos: [p], nivel: vd.nivel, confianca: vd.confianca }, foto_indice: p,
         });
       } else {
         achados.push({
           origem: "ia", tipo: "foto_sem_texto", gravidade: criticoAqui ? "alta" : "media",
-          descricao: `Foto ${i + 1}: ${vd.motivo} — o texto não cita.`,
-          evidencia: { texto: vd.motivo, fotos: [i], nivel: vd.nivel, confianca: vd.confianca }, foto_indice: i,
+          descricao: `Foto ${p + 1}: ${vd.motivo} — o texto não cita.`,
+          evidencia: { texto: vd.motivo, fotos: [p], nivel: vd.nivel, confianca: vd.confianca }, foto_indice: p,
         });
       }
     } else if (vd.status === "ilegivel" && !criticoAqui) {
       achados.push({
-        origem: "ia", tipo: "outro", gravidade: "baixa", descricao: `Foto ${i + 1} difícil de avaliar: ${vd.motivo}`,
-        evidencia: { texto: vd.motivo, fotos: [i], nivel: vd.nivel }, foto_indice: i,
+        origem: "ia", tipo: "outro", gravidade: "baixa", descricao: `Foto ${p + 1} difícil de avaliar: ${vd.motivo}`,
+        evidencia: { texto: vd.motivo, fotos: [p], nivel: vd.nivel }, foto_indice: p,
       });
     }
   }
@@ -1503,11 +1556,20 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     textoIa = textoIa.replace(/\b(pinturas?) nova(s?)\b/gi, (_m: string, p1: string, p2: string) => `${p1} usada${p2}`);
   }
   textoIa = termosDoPadrao(padraoImob, textoIa);   // "pintura velha" → "pintura usada" onde o padrão pede (Piracicaba, Miguel)
+  // Texto proposto do zero: as trocas "de → para" não se aplicam (não há texto de antes). Fica uma marca de fato pela
+  // foto (e a de defeito, se houve, para o revisor conferir) — rv_ia_gravar grava como correção aplicada.
+  if (proporTexto && textoIa) {
+    const teveDefeito = alteracoes.some((x) => x.motivo === "defeito na foto");
+    alteracoes = [
+      { de: "", para: "", motivo: "foto", tipo: "fato" as const },
+      ...(teveDefeito ? [{ de: "", para: "", motivo: "defeito na foto", tipo: "fato" as const }] : []),
+    ];
+  }
   return {
     modeloInicial: modeloTexto,
     resultado: {
       ambiente_id: texto(item.ambiente_id), ambiente: nomeAmb, item: texto(item.nome),
-      texto_original: textoAtual, texto: textoAtual ? textoIa : "", alteracoes,
+      texto_original: textoAtual, texto: textoAtual || proporTexto ? textoIa : "", alteracoes,
       avisos, achados, modelo: modeloResumo.slice(0, 120),
     },
     resposta: {
@@ -2478,7 +2540,9 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   const nomeAmb = [texto(amb.nome), texto(amb.complemento)].filter(Boolean).join(" ") || "Ambiente";
   const nomeItem = texto(item.nome) || "Item";
   const tipo = semAcento(texto(c.v.tipo)) in NOME_TIPO ? semAcento(texto(c.v.tipo)) : "entrada";
-  const fotos = (c.fotos.get(itemId) ?? []).filter((f) => f.caminho).slice(0, 8);
+  // fotos espalhadas pelo item inteiro (não só as primeiras), com as marcadas pelo vistoriador primeiro
+  const comCaminho = (c.fotos.get(itemId) ?? []).filter((f) => f.caminho);
+  const fotos = amostraEspalhada(comCaminho, 8, fotoMarcada).map((k) => comCaminho[k]);
   const imgs = (await Promise.all(fotos.map((f) => baixarFoto(admin, f.caminho!, 1024, undefined, true))))
     .filter((x): x is { data: string; tipo: string } => !!x);
   if (!imgs.length) throw new ErroHttp(400, "Este item ainda não tem fotos no servidor para a IA descrever.");
