@@ -15,7 +15,7 @@
 //   SECAO_PECAS/semSecaoPecas/tirarCabecalhoPecas ficam só para ler e limpar os textos antigos que têm o cabeçalho.
 // Puro (sem rede, sem banco): testado em leitura.test.ts.
 
-import { semAcentoInv, type Visto } from "./inventario.ts";
+import { objetoDe, semAcentoInv, semSecaoPecas, tirarCabecalhoPecas, type Visto } from "./inventario.ts";
 export { SECAO_PECAS, semSecaoPecas, tirarCabecalhoPecas } from "./inventario.ts";
 
 const AMB_MOLHADO = /^(banheiro|lavabo|wc|suite|cozinha|copa|area de servico|area servico|lavanderia|varanda gourmet|espaco gourmet|churrasqueira)\b/;
@@ -188,4 +188,102 @@ export function complexidade(e: EntradaComplexidade, p = PESOS_COMPLEXIDADE): { 
 /** Faixa da nova passada (texto que esqueceu peça vista): a faixa seguinte; o complexo não tem nova passada. */
 export function faixaAcima(f: Faixa): Faixa | null {
   return f === "simples" ? "medio" : f === "medio" ? "complexo" : null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Peça essencial nunca some (Tiago, 20/12/2026, 14:12, REVIST-2026-00489: "o vaso não saiu na correção de novo [...] o
+// chuveiro foi e pq o VASO NÃO?? Se ele estava descrito??????").
+// Causa: (1) "citada" contava qualquer menção ("à frente do vaso", "na área do box" no texto do Piso) como se a peça já
+// estivesse descrita, e vaso e box não ganharam subitem; (2) o prompt manda deixar fora de Piso/Paredes a peça que "tem
+// item próprio", e o modelo tirou do Piso a descrição do vaso e do box que estava no texto (o cabeçalho saiu, mas a frase
+// foi junto). Regras abaixo:
+//   - pecaDescrita: a peça só conta como já descrita no texto de um item que a hospeda (catálogo: hospedeiros), nunca
+//     por uma menção de posição em Piso ou Paredes;
+//   - trechosDaPeca: as frases de um texto que DESCREVEM a peça (a oração começa por ela), não as que só a usam de
+//     referência;
+//   - garantirPecas: depois da IA, toda frase de peça essencial que estava no texto e sumiu volta ao fim do texto, salvo
+//     a peça que ganhou subitem nesta correção ou já tem item próprio com texto.
+
+/** Peças que nunca podem sumir de um texto (Tiago: vaso com tampa, ralo, chuveiro, box, pia/cuba, torneira, tanque). */
+export const PECAS_QUE_NAO_SOMEM = ["vaso_sanitario", "ralo", "chuveiro", "box", "pia", "torneira", "tanque"];
+
+const CONECTORES = /^(?:(?:com|e|sem|mais|um|uma|uns|umas|dois|duas|tres|quatro|\d+|o|a|os|as|do|da|de)\s+)+/;
+
+function semAcentoBaixo(s: string): string {
+  return semAcentoInv(s).replace(/\s+/g, " ").trim();
+}
+
+/** Orações do trecho (separadas por vírgula), sem acento e sem os conectores do começo ("com", "e", "dois"...). */
+function oracoes(trecho: string): string[] {
+  return semAcentoBaixo(trecho).split(/,|\s+e\s+(?=\S+\s)/).map((o) => o.trim().replace(CONECTORES, "")).filter(Boolean);
+}
+
+/** A oração começa pela peça? ("vaso sanitário comum de louça" sim; "à frente do vaso" não). */
+function oracaoDescreve(oracao: string, chave: string): boolean {
+  const ob = objetoDe(chave);
+  if (!ob) return false;
+  const m = ob.termos.exec(oracao);
+  return !!m && m.index === 0;
+}
+
+/** Frases (separadas por ponto, ponto e vírgula ou linha) do texto, sem o cabeçalho antigo. */
+export function frasesDoTexto(texto: string): string[] {
+  return tirarCabecalhoPecas(texto).split(/\n+|(?<=[.;])\s+/).map((f) => f.trim().replace(/[;.]+$/, "").trim()).filter(Boolean);
+}
+
+/** Frases do texto que DESCREVEM a peça (alguma oração começa por ela). */
+export function trechosDaPeca(texto: string, chave: string): string[] {
+  return frasesDoTexto(texto).filter((f) => oracoes(f).some((o) => oracaoDescreve(o, chave)));
+}
+
+/** A peça já está descrita no texto de um item que a hospeda (catálogo: hospedeiros)? Menção de posição no texto de
+ *  Piso, Paredes ou outro item que não a hospeda não conta (o "à frente do vaso" do Piso não descreve o vaso). */
+export function pecaDescrita(chave: string, itens: { nome: string; texto: string }[]): boolean {
+  const ob = objetoDe(chave);
+  if (!ob?.hospedeiros) return false;
+  return itens.some((i) => ob.hospedeiros!.test(semAcentoInv(i.nome)) && trechosDaPeca(semSecaoPecas(i.texto), chave).length > 0);
+}
+
+function palavras(s: string): Set<string> {
+  return new Set(semAcentoBaixo(s).split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+}
+
+/** A frase continua no texto novo? Igual por palavras (≥ 60% das palavras dela numa frase do novo) ou alguma oração do
+ *  novo ainda descreve a peça. */
+function fraseFicou(frase: string, chave: string, frasesNovo: string[]): boolean {
+  if (frasesNovo.some((f) => oracoes(f).some((o) => oracaoDescreve(o, chave)))) return true;
+  const p = palavras(frase);
+  if (!p.size) return true;
+  return frasesNovo.some((f) => { const q = palavras(f); let n = 0; for (const w of p) if (q.has(w)) n++; return n / p.size >= 0.6; });
+}
+
+/**
+ * Garantia depois da IA: toda frase de peça essencial (PECAS_QUE_NAO_SOMEM) que estava em `antes` e sumiu de `depois`
+ * volta ao fim do texto, como frase normal. `podemSair`: peças que ganharam subitem nesta correção ou já têm item próprio
+ * com texto (a descrição foi para lá). Devolve o texto e as peças devolvidas.
+ */
+export function garantirPecas(antes: string, depois: string, podemSair: Set<string>): { texto: string; devolvidas: string[] } {
+  const frasesNovo = frasesDoTexto(depois);
+  const voltar: string[] = [];
+  const devolvidas: string[] = [];
+  for (const chave of PECAS_QUE_NAO_SOMEM) {
+    if (podemSair.has(chave)) continue;
+    for (const f of trechosDaPeca(antes, chave)) {
+      if (fraseFicou(f, chave, frasesNovo) || voltar.includes(f)) continue;
+      voltar.push(f);
+      if (!devolvidas.includes(chave)) devolvidas.push(chave);
+    }
+  }
+  if (!voltar.length) return { texto: depois, devolvidas };
+  const extra = voltar.map((f, i) => (i ? f.charAt(0).toLocaleLowerCase("pt-BR") : f.charAt(0).toLocaleUpperCase("pt-BR")) + f.slice(1)).join("; ") + ".";
+  const base = depois.trim();
+  return { texto: base ? `${base.replace(/\s+$/, "")}\n\n${extra}` : extra, devolvidas };
+}
+
+/** Instrução para o item cujo texto já descreve peça essencial que fica nele (sem subitem nesta correção): manter. */
+export function blocoManterPecas(trechos: string[]): string {
+  if (!trechos.length) return "";
+  return `PEÇA JÁ DESCRITA NESTE TEXTO (fica neste item): ${trechos.map((t) => `"${t}"`).join("; ")}. Mantenha essa descrição no texto, ` +
+    `como frase normal (pode corrigir pelo que a foto mostra), mesmo que a peça costume ter item próprio: ela não tem item nesta vistoria. ` +
+    `Nunca a apague e nunca use cabeçalho ou a expressão "peças sem item próprio".`;
 }

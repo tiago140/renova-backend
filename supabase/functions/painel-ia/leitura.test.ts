@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blocoEssenciais, ehAreaMolhada, essenciaisSemItem, SECAO_PECAS, semSecaoPecas, tirarCabecalhoPecas } from "./leitura.ts";
-import type { Visto } from "./inventario.ts";
+import { blocoEssenciais, blocoManterPecas, ehAreaMolhada, essenciaisSemItem, garantirPecas, pecaDescrita, SECAO_PECAS, semSecaoPecas, tirarCabecalhoPecas, trechosDaPeca } from "./leitura.ts";
+import { objetoDe, semAcentoInv, type Visto } from "./inventario.ts";
 
 test("área molhada: pelo ambiente ou pela peça do item", () => {
   assert.ok(ehAreaMolhada("Banheiro Social", "Paredes"));
@@ -85,4 +85,64 @@ test("subitem: fotos de todos os itens que mostram a peça; instruções do subi
   // pia e tanque entram (Tiago: "Sim")
   assert.deepEqual(essenciaisSemItem("Cozinha", itens, [v("pia", "p", 0)], () => false, () => false).map((e) => e.nomeItem), ["Pia"]);
   assert.deepEqual(essenciaisSemItem("Área de serviço", itens, [v("tanque", "p", 0)], () => false, () => false).map((e) => e.nomeItem), ["Tanque"]);
+});
+
+// REVIST-2026-00489 (Tiago, 20/12/2026, 14:12): "o vaso não saiu na correção de novo [...] o chuveiro foi e pq o VASO NÃO??
+// Se ele estava descrito??????". Textos reais do banheiro (descrição do imóvel, sem dado de pessoa).
+const PISO_ANTIGO = "Granilite cinza em bom estado, com manchas de sujeira em alguns pontos, principalmente próximo à porta e na área do box, " +
+  "e rodapé no mesmo padrão do piso; dois ralos redondos com grelha em bom estado, um na área seca, à frente do vaso, e um na área do box, ao fundo à esquerda." +
+  `\n\n${SECAO_PECAS} vaso sanitário comum de louça na cor branca em bom estado, com assento e tampa de plástico brancos, sem caixa acoplada; ` +
+  "box de correr em vidro incolor em bom estado, com perfis de alumínio branco, trilho inferior branco e puxador branco; " +
+  "chuveiro elétrico comum na cor branca em bom estado, com braço de metal e mangueira branca.";
+const PISO_DA_IA = "Granilite cinza em bom estado, com manchas de sujeira em alguns pontos, principalmente próximo à porta e na área do box, " +
+  "e rodapé no mesmo padrão do piso; dois ralos redondos com grelha em bom estado, um na área seca, à frente do vaso, e um na área do box, ao fundo à esquerda.";
+
+test("00489: menção de posição no Piso ('à frente do vaso', 'área do box') não conta como peça descrita; vaso e box ganham subitem", () => {
+  const itens = [{ id: "s", nome: "Piso" }, { id: "p", nome: "Paredes" }, { id: "g", nome: "Pia e gabinete" }, { id: "c", nome: "Chuveiro" }];
+  const textos = [
+    { nome: "Piso", texto: PISO_ANTIGO },
+    { nome: "Paredes", texto: "Revestimento cerâmico em bom estado, na cor branca; registro de bronze com haste metálica na parede." },
+    { nome: "Pia e gabinete", texto: "Louça branca de coluna em bom estado, com torneira comum de metal cromado em bom estado; ralo de metal cromado em bom estado." },
+    { nome: "Chuveiro", texto: "Elétrico comum de plástico na cor branca em bom estado; mangueira flexível de plástico na cor branca." },
+  ];
+  const v = (chave: string, itemId: string, fotoIndice: number): Visto => ({ chave, fonte: "inventario", confianca: 0.95, itemId, fotoIndice, descricao: "" });
+  const vistos = [v("vaso_sanitario", "s", 4), v("vaso_sanitario", "s", 8), v("box", "s", 4), v("box", "s", 5), v("box", "s", 6), v("chuveiro", "s", 13)];
+  const temItem = (ch: string) => ch === "pia" || ch === "chuveiro";
+  // antes (v94): qualquer menção contava → vaso e box ficavam sem subitem
+  const mencao = (ch: string) => textos.some((t) => objetoDe(ch)!.termos.test(semAcentoInv(semSecaoPecas(t.texto))));
+  assert.deepEqual(essenciaisSemItem("Banheiro", itens, vistos, temItem, mencao).map((e) => e.chave), []);
+  // agora: só conta a descrição no texto de um item que hospeda a peça
+  const r = essenciaisSemItem("Banheiro", itens, vistos, temItem, (ch) => pecaDescrita(ch, textos));
+  assert.deepEqual(r.map((e) => [e.chave, e.hospedeiroId, e.fotos]), [["vaso_sanitario", "s", [4, 8]], ["box", "s", [4, 5, 6]]]);
+  assert.ok(pecaDescrita("ralo", textos), "ralo descrito no Piso (hospedeiro)");
+  assert.ok(pecaDescrita("torneira", textos), "torneira descrita em Pia e gabinete");
+  assert.ok(!pecaDescrita("vaso_sanitario", textos));
+});
+
+test("00489: frases que descrevem a peça (não as que só a usam de referência)", () => {
+  assert.deepEqual(trechosDaPeca(PISO_ANTIGO, "vaso_sanitario"),
+    ["Vaso sanitário comum de louça na cor branca em bom estado, com assento e tampa de plástico brancos, sem caixa acoplada"]);
+  assert.deepEqual(trechosDaPeca(PISO_ANTIGO, "box"),
+    ["box de correr em vidro incolor em bom estado, com perfis de alumínio branco, trilho inferior branco e puxador branco"]);
+  assert.equal(trechosDaPeca(PISO_ANTIGO, "ralo").length, 1);
+  assert.deepEqual(trechosDaPeca("Louça branca de coluna em bom estado, com torneira comum de metal cromado.", "torneira").length, 1);
+});
+
+test("00489: a IA tirou vaso e box do Piso; a garantia devolve as frases e só o cabeçalho sai", () => {
+  const g = garantirPecas(PISO_ANTIGO, PISO_DA_IA, new Set(["chuveiro"]));
+  assert.deepEqual(g.devolvidas, ["vaso_sanitario", "box"]);
+  assert.equal(g.texto, `${PISO_DA_IA}\n\nVaso sanitário comum de louça na cor branca em bom estado, com assento e tampa de plástico brancos, ` +
+    "sem caixa acoplada; box de correr em vidro incolor em bom estado, com perfis de alumínio branco, trilho inferior branco e puxador branco.");
+  assert.ok(!g.texto.includes(SECAO_PECAS) && !/pe[çc]as sem item/i.test(g.texto));
+  assert.ok(!/chuveiro el/i.test(g.texto), "chuveiro ganhou subitem: pode sair do Piso");
+  // vaso e box com subitem nesta correção: saem (foram para o item próprio)
+  assert.equal(garantirPecas(PISO_ANTIGO, PISO_DA_IA, new Set(["vaso_sanitario", "box", "chuveiro"])).texto, PISO_DA_IA);
+  // a IA manteve a peça com outras palavras: não duplica
+  const reescrito = `${PISO_DA_IA}\n\nCom vaso sanitário de louça branca com assento e tampa brancos, em bom estado; box de vidro incolor de correr, em bom estado.`;
+  assert.equal(garantirPecas(PISO_ANTIGO, reescrito, new Set(["chuveiro"])).texto, reescrito);
+  // o ralo nunca some
+  const semRalo = "Granilite cinza em bom estado, com manchas de sujeira em alguns pontos.";
+  assert.deepEqual(garantirPecas(PISO_ANTIGO, semRalo, new Set(["vaso_sanitario", "box", "chuveiro"])).devolvidas, ["ralo"]);
+  assert.match(blocoManterPecas(trechosDaPeca(PISO_ANTIGO, "vaso_sanitario")), /Mantenha essa descrição/);
+  assert.equal(blocoManterPecas([]), "");
 });
