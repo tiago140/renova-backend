@@ -75,13 +75,20 @@ import {
   avaliarAmbiente, blocoInventarioItem, catalogoParaPrompt, CHAVES_CATALOGO, inventarioDoItem, type ItemInv, type LinhaInvItem, pecasNaoCitadas, juntarComRegras, objetoDe,
   objetosNoTexto, type Visto,
 } from "./inventario.ts";
+import {
+  achadoTextoAdiado, adiaTextoVazio, type ConfigCritico, configCritico, itensComTextoAdiado, MARCA_TEXTO_ADIADO, novaTentativa,
+  podeComecarTextoAdiado, TEMPOS,
+} from "./tempo.ts";
 // "No mesmo padrão" e validação de estado/funcionamento: no BANCO (rv_ia_gravar, backend/supabase/sql/ia_validar_estado.sql),
 // por onde passa todo resultado — mesmas regras de _compartilhado/estado_item.ts (que tem os testes). Não repetir aqui.
 
-const TIMEOUT_TEXTO_MS = 60_000;
-const TIMEOUT_FOTO_MS = 30_000;
-const TIMEOUT_CRITICO_MS = 60_000;
+// Timeouts por chamada medidos e nova tentativa curta (tempo.ts › TEMPOS; antes 60 s, 30 s e 60 s, sem nova tentativa).
+const TIMEOUT_TEXTO_MS = TEMPOS.texto.ms;
+const TIMEOUT_FOTO_MS = TEMPOS.foto.ms;
 const TIMEOUT_GERAL_MS = 90_000;
+// Nível 3 em paralelo por item (antes uma foto de cada vez: média 6,1 s e p90 12,2 s por item crítico). 2 de cada vez:
+// cada pedido leva a foto de 1024 px e até 2 da entrada, e a revisão "agora" já roda AGORA_PARALELO itens juntos (memória).
+const PARALELO_NIVEL3 = 2;
 // Cobertura (Tiago, 19/12/2026): itens com 30 ou mais fotos tinham só as 6 primeiras conferidas. Agora as fotos do
 // nível 2 e as que vão com o texto são escolhidas espalhadas pela lista inteira (amostra.ts), e as demais vão com o
 // texto em miniatura (~240 px, gravada pelo app; não custa processamento aqui).
@@ -198,7 +205,7 @@ const BUCKET = "vistorias";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Versões dos prompts: mudou o prompt, muda a chave de cache (veredito/texto antigo não é reaproveitado).
 const VERSAO_FOTO = "f1";
-const VERSAO_TEXTO = "t15"; // t15: peça essencial nunca some — só conta como descrita no texto do item que a hospeda (menção "à frente do vaso" no Piso não conta), o texto do item mantém a peça que já descrevia (sem subitem) e a garantia devolve a frase que a IA tirou; o subitem parte da descrição antiga; t14: peça sem item com foto vira subitem; sem foto específica, frase normal no texto do item (nunca o cabeçalho "peças sem item próprio"); t13: sem o parágrafo "peças sem item próprio"; inventário da revisão no modelo mais barato; t12: até 12 fotos médias (~768 px) escolhidas por ângulo, sem quase-duplicatas, e as demais em miniatura (as mesmas da correção por foto) + inventário do ambiente quando houver; t11: fotos espalhadas pelo item (não só as primeiras), miniaturas das demais e item sem texto ganha o texto completo pelas fotos (seção 18); t10: seguro fiança e afins — peça em bom estado não ganha defeito pela foto; t9: mancha só vista na foto é ignorada, pintura nova não é trocada por mancha, quantidade contada nas fotos entra quando falta; t8: cores só as do app (metal "cromado" existe; pintura "cromo" → "cinza crômio"; "bege" em parede/teto/porta/janela → "areia"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
+const VERSAO_TEXTO = "t16"; // t16: conferência das fotos do item crítico pela faixa de complexidade (simples no mais barato, complexo no mais forte descrevendo tudo — instrução nova no pedido do nível 3, tempo.ts) e item sem texto da revisão "agora" com o texto adiado; t15: peça essencial nunca some — só conta como descrita no texto do item que a hospeda (menção "à frente do vaso" no Piso não conta), o texto do item mantém a peça que já descrevia (sem subitem) e a garantia devolve a frase que a IA tirou; o subitem parte da descrição antiga; t14: peça sem item com foto vira subitem; sem foto específica, frase normal no texto do item (nunca o cabeçalho "peças sem item próprio"); t13: sem o parágrafo "peças sem item próprio"; inventário da revisão no modelo mais barato; t12: até 12 fotos médias (~768 px) escolhidas por ângulo, sem quase-duplicatas, e as demais em miniatura (as mesmas da correção por foto) + inventário do ambiente quando houver; t11: fotos espalhadas pelo item (não só as primeiras), miniaturas das demais e item sem texto ganha o texto completo pelas fotos (seção 18); t10: seguro fiança e afins — peça em bom estado não ganha defeito pela foto; t9: mancha só vista na foto é ignorada, pintura nova não é trocada por mancha, quantidade contada nas fotos entra quando falta; t8: cores só as do app (metal "cromado" existe; pintura "cromo" → "cinza crômio"; "bege" em parede/teto/porta/janela → "areia"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
 // Lote: orçamento de tempo por chamada da função (a Edge Function tem limite de parede) e tamanho do lote.
 const LOTE_TEMPO_MS = 45_000;
 const LOTE_MAX_PEDIDOS = 200;
@@ -592,6 +599,10 @@ interface Chamada {
   /** Modo lote (ver topo): o pedido é juntado e a resposta vem "pendente". */
   lote?: ColetorLote;
   cache?: { chave: string; sha256: string; tipo: "texto" | "foto"; entrada?: number };
+  /** Nova tentativa curta (ms) quando a IA não responde a tempo ou está sobrecarregada (tempo.ts › novaTentativa). 0 = não repete. */
+  novaTentativaMs?: number;
+  /** Hora (epoch ms) até quando a nova tentativa precisa terminar (limite da função). */
+  prazo?: number;
 }
 
 interface RespostaIa {
@@ -628,19 +639,24 @@ async function chamarIa(c: Chamada): Promise<RespostaIa> {
   const chave = await chaveIa();
   if (!chave) throw new ErroHttp(500, "Servidor sem a chave da IA. Cadastre ANTHROPIC_API_KEY nos Secrets ou no Vault do Supabase.");
   const inicio = Date.now();
-  const dados = await chamarAnthropic(chave, {
+  const pedir = (timeoutMs: number) => chamarAnthropic(chave, {
     modelo: c.modelo,
     pensamento: c.pensamento,
     system: c.system,
     esquema: c.esquema,
     esforco: c.esforco,
     conteudo: c.conteudo,
-    timeoutMs: c.timeoutMs,
+    timeoutMs,
     maxTokens: c.maxTokens,
     msgTempo: "A IA demorou demais para responder. Tente de novo.",
     recusados: [400],
     msgRecusado: "A IA não aceitou o pedido (fotos ou campos inválidos).",
   });
+  let dados = await pedir(c.timeoutMs);
+  if (ehFalha(dados) && novaTentativa(dados.status, c.novaTentativaMs ?? 0, Date.now(), c.prazo ?? Number.POSITIVE_INFINITY)) {
+    console.log("painel-ia: nova tentativa", c.rota, c.modelo, dados.status, `${Date.now() - inicio}ms`);
+    dados = await pedir(c.novaTentativaMs!);
+  }
   if (ehFalha(dados)) throw new ErroHttp(dados.status, dados.mensagem);
   const ms = Date.now() - inicio;
   if (dados.usage) console.log("painel-ia: uso", c.rota, c.modelo, `${ms}ms`, JSON.stringify(dados.usage));
@@ -1153,6 +1169,8 @@ interface Funil {
   autonomia?: number;
   /** pedidos do inventário do ambiente (revisão geral) */
   inventario?: number;
+  /** faixa de complexidade usada no nível 3 do item crítico (tempo.ts › configCritico) */
+  faixa_critico?: Faixa;
   motivo_sem_ia?: string;
 }
 
@@ -1183,7 +1201,12 @@ interface Ambiente {
   orc: OrcamentoCpu;
   /** Quando começou a chamada da função (para o orçamento de tempo do inventário). */
   inicio: number;
+  /** Revisão "agora": o item sem texto sai na hora com o apontamento de texto adiado (tempo.ts › adiaTextoVazio). */
+  adiarTextoVazio?: boolean;
 }
+
+/** Até quando uma nova tentativa à IA pode terminar nesta chamada da função. */
+const prazoDe = (a: Ambiente) => a.inicio + LIMITE_FUNCAO_MS - 5_000;
 
 /** Modo lote: o funil parou porque há pedidos esperando o lote. */
 class AguardandoLote extends Error {
@@ -1244,6 +1267,7 @@ async function nivel2(a: Ambiente, f: FotoItem, itemNome: string, contexto: stri
   const r = await chamarIa({
     rota: "painel_foto", nivel: 2, modelo, modo: a.pol.modo_efetivo, system: REGRAS_FOTO, esquema: ESQUEMA_FOTO,
     esforco: "low", pensamento: "desligado", maxTokens: modelo === HAIKU ? 300 : 1200, timeoutMs: TIMEOUT_FOTO_MS,
+    novaTentativaMs: TEMPOS.foto.novaMs, prazo: prazoDe(a),
     conteudo: [
       { type: "image", source: { type: "base64", media_type: img.tipo, data: img.data } },
       { type: "text", text: `Item: ${itemNome}.${contexto ? ` ${contexto}` : ""} Responda só JSON {status: ok|suspeito|ilegivel, confianca, motivo}.` },
@@ -1258,11 +1282,14 @@ async function nivel2(a: Ambiente, f: FotoItem, itemNome: string, contexto: stri
   return v;
 }
 
-/** Nível 3: Sonnet (Opus no completo), ~1024 px, com as fotos da entrada quando houver; fallback no servidor. */
-async function nivel3(a: Ambiente, f: FotoItem, itemNome: string, contexto: string, entrada: FotoItem[]): Promise<Veredito | null> {
+/** Nível 3: ~1024 px, com as fotos da entrada quando houver; fallback no servidor. O modelo vem da faixa de complexidade
+ *  do item (tempo.ts › configCritico): simples no mais barato, médio no intermediário (como antes), complexo no mais forte
+ *  descrevendo tudo. Sem faixa (medidores e chaves), o médio. */
+async function nivel3(a: Ambiente, f: FotoItem, itemNome: string, contexto: string, entrada: FotoItem[],
+                      cfg: ConfigCritico = configCritico(null, a.pol.modo_efetivo === "completo", polApertadas.has(a.pol))): Promise<Veredito | null> {
   if (!f.caminho) return null;
   const ent = entrada.filter((e) => e.caminho).slice(0, MAX_FOTOS_ENTRADA);
-  const ctxChave = `${contexto}|${ent.map((e) => idFoto(e)).sort().join(",")}`;
+  const ctxChave = `${contexto}|${ent.map((e) => idFoto(e)).sort().join(",")}${cfg.sufixoChave}`;
   const chave = await chaveVeredito(idFoto(f), 3, itemNome, ctxChave);
   const c = await vereditoEmCache(a.admin, chave);
   if (c) {
@@ -1282,13 +1309,16 @@ async function nivel3(a: Ambiente, f: FotoItem, itemNome: string, contexto: stri
   conteudo.push({
     type: "text",
     text: `Item: ${itemNome}.${contexto ? ` ${contexto}` : ""} Fotos da entrada: ${entradaOk.length}. ` +
+      (cfg.instrucao ? `${cfg.instrucao} ` : "") +
       "Responda só JSON {status: ok|suspeito|ilegivel, confianca, motivo, mudanca: sim|nao|sem_entrada}.",
   });
-  const modelo = modeloPara(a.pol, "painel_critico");
+  const modelo = modeloPara(a.pol, cfg.rotaModelo);
   const r = await chamarIa({
+    // o custo fica na rota painel_critico em qualquer faixa (o modelo é o da faixa)
     rota: "painel_critico", nivel: 3, modelo, modo: a.pol.modo_efetivo, system: REGRAS_CRITICO, esquema: ESQUEMA_CRITICO,
-    // Sonnet/Opus 5.5 pensam sempre (adaptativo): folga para o pensamento curto + o JSON.
-    esforco: a.pol.modo_efetivo === "completo" ? "medium" : "low", maxTokens: 1500, timeoutMs: TIMEOUT_CRITICO_MS,
+    // os modelos maiores pensam sempre (adaptativo): folga para o pensamento + o JSON; o mais barato vai sem pensamento
+    esforco: cfg.esforco, pensamento: cfg.pensamento, maxTokens: cfg.maxTokens, timeoutMs: cfg.timeoutMs,
+    novaTentativaMs: cfg.novaMs, prazo: prazoDe(a),
     conteudo, vistoriaId: a.vistoriaId, itemId: a.itemId, gasto: a.gasto,
     lote: a.lote, cache: { chave, sha256: idFoto(f), tipo: "foto", entrada: entradaOk.length },
   });
@@ -1305,7 +1335,7 @@ async function nivel3(a: Ambiente, f: FotoItem, itemNome: string, contexto: stri
 /** Nível 1 (texto). Devolve null no modo lote quando o pedido ficou aguardando. */
 async function nivelTexto(a: Ambiente, entradaTexto: Json, rota: Rota, system: string, esquema: unknown, esforco: "low" | "medium" | "high",
                           timeoutMs: number, imagens: { id: string; data: string; tipo: string; rotulo?: string }[] = [],
-                          modeloForcado?: string): Promise<{ json: Json; modelo: string; fonte: "ia" | "cache" } | null> {
+                          modeloForcado?: string, novaTentativaMs = 0): Promise<{ json: Json; modelo: string; fonte: "ia" | "cache" } | null> {
   const modelo = modeloForcado ?? modeloPara(a.pol, rota);
   const corpo = typeof entradaTexto === "string" ? entradaTexto : JSON.stringify(entradaTexto);
   // as fotos entram na chave pelo id (SHA-256 da foto): outra foto = outra resposta
@@ -1317,6 +1347,7 @@ async function nivelTexto(a: Ambiente, entradaTexto: Json, rota: Rota, system: s
   }
   const r = await chamarIa({
     rota, nivel: 1, modelo, modo: a.pol.modo_efetivo, system, esquema, esforco, maxTokens: 8000, timeoutMs,
+    novaTentativaMs, prazo: prazoDe(a),
     conteudo: [
       ...imagens.flatMap((im, i) => [
         { type: "text", text: im.rotulo ?? `Foto ${i + 1}` },
@@ -1489,10 +1520,14 @@ async function politicaDaVistoria(admin: SupabaseClient, pol: Politica, vistoria
     return { ...pol, modo_efetivo: "minimo", motivo: `Teto de IA por vistoria atingido (R$ ${m.teto.toFixed(2).replace(".", ",")}): os itens que faltam vão no modo mínimo.` };
   }
   if (m.apertar) {
-    return { ...pol, modelos: { ...pol.modelos, painel_critico: modeloPara(pol, "painel_texto"), painel_inventario: modeloPara(pol, "painel_texto") } };
+    const p: Politica = { ...pol, modelos: { ...pol.modelos, painel_critico: modeloPara(pol, "painel_texto"), painel_inventario: modeloPara(pol, "painel_texto") } };
+    polApertadas.add(p); // o nível 3 do item complexo não sobe para o modelo forte (tempo.ts › configCritico)
+    return p;
   }
   return pol;
 }
+/** Políticas apertadas por politicaDaVistoria (vistoria acima de 60% do teto). */
+const polApertadas = new WeakSet<Politica>();
 
 /** O funil de UM item (níveis 1–4). No modo lote lança AguardandoLote quando há pedidos esperando a IA. */
 async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFunil> {
@@ -1513,6 +1548,21 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   const todasFotos = c.fotos.get(itemId) ?? [];
   const posicao = amostraEspalhada(todasFotos, MAX_FOTOS_ITEM, fotoMarcada);
   const fotosItem = posicao.map((k) => todasFotos[k]);
+
+  // Revisão "agora", item sem texto (tempo.ts › adiaTextoVazio): sai na hora, sem chamar a IA, com o apontamento que
+  // segura o lugar do texto; o texto pelas fotos (que pode ir ao modelo forte) vem numa segunda execução, sem travar a
+  // rodada. Essa segunda execução refaz o funil inteiro do item e substitui este apontamento.
+  if (a.adiarTextoVazio && adiaTextoVazio({ ligado: CORRECAO_FORTE.ligado && TEXTO_PROPOSTO.ligado, textoAtual, comparar,
+                                            modo: pol.modo_efetivo, fotos: todasFotos.length, lote: !!a.lote })) {
+    return {
+      modeloInicial: modeloPara(pol, "painel_texto"),
+      resultado: {
+        ambiente_id: texto(item.ambiente_id), ambiente: nomeAmb, item: texto(item.nome), texto_original: "", texto: "",
+        alteracoes: [], avisos: [], achados: [achadoTextoAdiado(`${nomeAmb} › ${nomeItem}`, todasFotos.length)], modelo: MARCA_TEXTO_ADIADO,
+      },
+      resposta: { item_id: itemId, [MARCA_TEXTO_ADIADO]: true, funil: { ...funil, chamadas: 0, custo_brl: 0 } },
+    };
+  }
 
   // Copiloto do app ainda válido? (mesmo texto e mesmas fotos que ele comparou). Só vale como "fotos já conferidas"
   // quando o copiloto de fato olhou fotos (registro v2: fotos_ia/reaproveitado) — a passada só por texto não conta.
@@ -1590,7 +1640,25 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   // item sem texto (o texto será proposto pelas fotos): força máxima, como a correção por foto (CORRECAO_FORTE)
   const vaiPropor = CORRECAO_FORTE.ligado && TEXTO_PROPOSTO.ligado && !textoAtual.trim() && !comparar && pol.modo_efetivo !== "minimo";
   const molhada = ehAreaMolhada(nomeAmb, nomeItem);
-  const invProp = vaiPropor ? await inventarioDoTexto(admin, pol, c, item) : null;
+  // O que não depende da IA começa junto (antes era um depois do outro): lições, biblioteca, padrão da imobiliária e o
+  // inventário do ambiente (lido do cache uma vez por carga). O item crítico calcula já a faixa da conferência das fotos.
+  const critico = itemCritico(item, textoAtual, comparar);
+  const licoesP = licoesAtivas(admin);
+  const bibP = textoAtual ? bibliotecaAtiva(admin) : Promise.resolve([] as EntradaBib[]);
+  const padraoP = padraoEscritaImob({ vistoriaId }, tipo);
+  const precisaInv = vaiPropor || (critico && pol.modo_efetivo !== "minimo" && fotosItem.length > 0);
+  const invP = precisaInv ? inventarioDoTexto(admin, pol, c, item) : null;
+  // item crítico: faixa da conferência das fotos (tempo.ts › configCritico; Tiago, 20/12/2026, item 5). A peça essencial
+  // sem item não força o complexo aqui (ela já vai ao forte no texto): o nível 3 julga dano e mudança, não descreve a peça.
+  const cfgCriticoP: Promise<ConfigCritico | null> = critico && invP
+    ? invP.then((inv) => faixaDoItem(admin, vistoriaId, nomeItem, itemId, todasFotos.length, textoAtual, inv, 0))
+      .then((cx) => {
+        console.log("painel-ia: nível 3 por faixa", itemId, cx.faixa, cx.pontos, cx.motivos.join("; "));
+        return configCritico(cx.faixa, pol.modo_efetivo === "completo", polApertadas.has(pol));
+      })
+      .catch(() => null)
+    : Promise.resolve(null);
+  const invProp = vaiPropor && invP ? await invP : null;
   const cxProp = invProp ? await faixaDoItem(admin, vistoriaId, nomeItem, itemId, todasFotos.length, textoAtual, invProp, 0) : null;
   const cfgProp = cxProp ? CORRECAO_FORTE.faixas[cxProp.faixa] : null;
   if (cxProp) console.log("painel-ia: texto proposto", itemId, cxProp.faixa, cxProp.pontos, cxProp.motivos.join("; "));
@@ -1601,7 +1669,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   linhas.push(ft ? ft.nota : `Fotos do item: ${todasFotos.length} (não vêm neste pedido)${marcas.length ? `; marcações: ${marcas.join("; ")}` : ""}.`);
   // Inventário do ambiente (quando a revisão geral já o fez): para o texto não esquecer peça (inventario.ts).
   if (imagensTexto.length) {
-    const inv = await inventarioParaTexto(admin, pol, c, item);
+    const inv = invP ? (await invP).bloco : await inventarioParaTexto(admin, pol, c, item);
     if (inv) linhas.push(inv);
   }
   // Item sem texto na entrada/constatação, com fotos: a revisão propõe o texto completo pelas fotos (seção 18).
@@ -1612,9 +1680,9 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
     : proporTexto
       ? "Texto atual do item: (vazio — o vistoriador não escreveu nada. ESCREVA o texto completo do item pelas fotos, pelos campos e pela ficha, conforme a seção 18.)"
       : "Texto atual do item: (vazio)");
-  const licoes = licoesDoItem(await licoesAtivas(admin), nomeItem);
+  const licoes = licoesDoItem(await licoesP, nomeItem);
   if (licoes.length) linhas.push(textoLicoes(licoes));
-  if (textoAtual) { const bib = textoBiblioteca(await bibliotecaAtiva(admin), nomeItem, textoAtual); if (bib) linhas.push(bib); }
+  if (textoAtual) { const bib = textoBiblioteca(await bibP, nomeItem, textoAtual); if (bib) linhas.push(bib); }
   // Imobiliária com padrão de escrita próprio (padrao_escrita_imob.sql): vale mais que a forma do padrão Renova.
   // Cor definida pelo locador no agendamento (Tiago, 27/11/2026): na ENTRADA e na CONSTATAÇÃO a NOVA põe esta cor no texto.
   const parteCor = !comparar ? parteDoItem(nomeItem) : null;
@@ -1632,11 +1700,10 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
       `(azulejo, cerâmica, madeira natural envernizada, alumínio ou PVC sem pintura, laminado, vidro) ou quando as fotos mostram, sem dúvida possível, ` +
       `uma cor completamente diferente (ex.: locador "branca" e a parede é azul). ` + REGRA_REVESTIMENTO);
   }
-  const padraoImob = blocoPadraoImob(await padraoEscritaImob({ vistoriaId }, tipo));
+  const padraoImob = blocoPadraoImob(await padraoP);
   if (padraoImob) linhas.push(padraoImob);
   linhas.push(padraoImob ? "Revise no padrão da imobiliária (acima) e responda só com o JSON." : "Revise no padrão Renova e responda só com o JSON.");
 
-  const critico = itemCritico(item, textoAtual, comparar);
   const lim = pol.limiares;
   const appFalhou = fotosItem.some((f) => !fotoPassouNoApp(f, lim));
   const minimo = pol.modo_efetivo === "minimo";
@@ -1649,13 +1716,26 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   // (só as fotos em tamanho maior: a miniatura não substitui a conferência da foto)
   const vistasNoTexto = new Set(critico ? [] : imagensTexto.filter((im) => im.grande).map((im) => im.id));
   const nivel2Se = (f: FotoItem) => vistasNoTexto.has(idFoto(f)) ? Promise.resolve(null) : nivel2(a, f, nomeItem, "");
+  const sistemaTexto = imagensTexto.length ? SYSTEM_TEXTO_FOTOS : SYSTEM_TEXTO;
+  const proposto = proporTexto && cfgProp ? cfgProp : null;
+  // Texto proposto no modelo forte: sem nova tentativa no forte; se ele não responder a tempo, uma passada curta no modelo
+  // econômico com as mesmas fotos (tempo.ts › TEMPOS.propostoEconomico). Texto comum: nova tentativa curta.
   const textoP = !textoDoApp && (textoAtual || textoEntrada || proporTexto)
-    ? nivelTexto(a, linhas.join("\n"), proporTexto && cfgProp ? cfgProp.rota : "painel_texto",
-                 imagensTexto.length ? SYSTEM_TEXTO_FOTOS : SYSTEM_TEXTO, ESQUEMA_TEXTO,
-                 proporTexto && cfgProp ? cfgProp.esforco : imagensTexto.length && pol.modo_efetivo === "completo" ? "medium" : "low",
-                 proporTexto && cfgProp ? TIMEOUT_GERAL_MS : TIMEOUT_TEXTO_MS, imagensTexto,
-                 // Textos 100% no Haiku (Tiago, 28/11/2026): item crítico também — o Sonnet do nível crítico fica só nas fotos.
-                 undefined)
+    ? (proposto
+      ? nivelTexto(a, linhas.join("\n"), proposto.rota, sistemaTexto, ESQUEMA_TEXTO, proposto.esforco,
+                   proposto.rota === CORRECAO_FORTE.faixas.complexo.rota ? TEMPOS.propostoForte.ms : TIMEOUT_TEXTO_MS, imagensTexto,
+                   undefined, proposto.rota === CORRECAO_FORTE.faixas.complexo.rota ? 0 : TEMPOS.texto.novaMs)
+        .catch((e) => {
+          if (!(e instanceof ErroHttp) || ![503, 504].includes(e.status) || proposto.rota !== CORRECAO_FORTE.faixas.complexo.rota ||
+              Date.now() + TEMPOS.propostoEconomico.novaMs > prazoDe(a)) throw e;
+          console.log("painel-ia: texto proposto no forte sem resposta, passada curta no econômico", itemId, e.status);
+          return nivelTexto(a, linhas.join("\n"), CORRECAO_FORTE.faixas.medio.rota, sistemaTexto, ESQUEMA_TEXTO, CORRECAO_FORTE.faixas.medio.esforco,
+                            TEMPOS.propostoEconomico.novaMs, imagensTexto);
+        })
+      // Textos 100% no modelo mais barato (Tiago, 28/11/2026): item crítico também — o nível crítico fica só nas fotos.
+      : nivelTexto(a, linhas.join("\n"), "painel_texto", sistemaTexto, ESQUEMA_TEXTO,
+                   imagensTexto.length && pol.modo_efetivo === "completo" ? "medium" : "low", TIMEOUT_TEXTO_MS, imagensTexto,
+                   undefined, TEMPOS.texto.novaMs))
     : Promise.resolve(null);
   const fotosP = fotosJa ? emParalelo(fotosItem, PARALELO_FOTOS, nivel2Se) : null;
   const rt = await textoP;
@@ -1692,15 +1772,27 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   conferirLote(a);
 
   // Nível 3: críticos. Na saída/revistoria, foto suspeita também vira crítica (pode ser mudança desde a entrada).
+  // As fotos que vão ao nível 3 vão em paralelo (PARALELO_NIVEL3), no modelo da faixa do item (configCritico).
   const rotulo = `${nomeAmb} › ${nomeItem}`;
+  const vaiAo3 = (i: number) => {
+    const vd = vereditos[i];
+    return !!vd && (critico || (comparar && vd.status === "suspeito")) && (completo || vd.status !== "ok" || vd.confianca < 0.8);
+  };
+  const idx3 = vereditos.map((_v, i) => i).filter(vaiAo3);
+  const cfg3 = idx3.length ? (await cfgCriticoP) ?? undefined : undefined;
+  if (cfg3) funil.faixa_critico = cfg3.faixa;
+  const v3s = new Map<number, Veredito | null>();
+  if (idx3.length) {
+    const rs = await emParalelo(idx3, PARALELO_NIVEL3, (i) => nivel3(a, fotosItem[i], nomeItem, "", comparar ? fotosEntrada : [], cfg3));
+    idx3.forEach((i, k) => v3s.set(i, rs[k]));
+  }
   for (let i = 0; i < vereditos.length; i++) {
     let vd = vereditos[i];
-    const f = fotosItem[i];
     const p = posicao[i]; // posição da foto no item (a que o painel mostra)
     if (!vd) continue;
     const criticoAqui = critico || (comparar && vd.status === "suspeito");
-    if (criticoAqui && (completo || vd.status !== "ok" || vd.confianca < 0.8)) {
-      const v3 = await nivel3(a, f, nomeItem, "", comparar ? fotosEntrada : []);
+    if (v3s.has(i)) {
+      const v3 = v3s.get(i);
       if (v3) vd = vereditos[i] = v3;
       else if (a.lote?.pedidos.size) continue; // aguardando o lote
     }
@@ -1864,18 +1956,35 @@ async function revisarItem(admin: SupabaseClient, email: string, vistoriaId: str
   if (exec.error || !exec.data) throw erroIniciar(exec.error);
   const execId = exec.data as string;
   try {
-    const saida = await funilItem(novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId), c, itemId);
+    const inicio = Date.now();
+    const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId, undefined, undefined, inicio);
+    // item sem texto: responde na hora com o apontamento de texto adiado e escreve o texto em segundo plano (tempo.ts);
+    // sem o segundo plano da plataforma, como antes (espera o texto)
+    a.adiarTextoVazio = podeSegundoPlano();
+    const saida = await funilItem(a, c, itemId);
     const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
     if (g.error) {
       console.error("painel-ia: rv_ia_gravar", g.error);
       throw new ErroHttp(500, "Não foi possível gravar o resultado da IA.");
     }
     if (g.data?.ignorado === true) return json({ erro: MSG_FORA_DE_REVISAO, codigo: "fora_de_revisao" }, 409);
+    if (saida.resposta[MARCA_TEXTO_ADIADO] === true) {
+      emSegundoPlano(revisarNoServidor(admin, pol, c, vistoriaId, itemId, inicio, { por: email || "agora_texto" }));
+    }
     return json({ ok: true, ...saida.resposta, ...g.data });
   } catch (e) {
     await admin.rpc("rv_ia_falhar", { p_execucao_id: execId, p_erro: e instanceof Error ? e.message : String(e) });
     throw e;
   }
+}
+
+/** Segundo plano da plataforma (EdgeRuntime.waitUntil): a função continua depois de responder, até o limite dela. */
+// deno-lint-ignore no-explicit-any
+const edgeRuntime = () => (globalThis as any).EdgeRuntime as { waitUntil?: (p: Promise<unknown>) => void } | undefined;
+const podeSegundoPlano = () => typeof edgeRuntime()?.waitUntil === "function";
+function emSegundoPlano(p: Promise<unknown>) {
+  const seguro = p.catch((e) => console.error("painel-ia: segundo plano", e instanceof Error ? e.message : e));
+  try { edgeRuntime()?.waitUntil?.(seguro); } catch { /* sem segundo plano: a promessa segue enquanto a função viver */ }
 }
 
 // ---------------------------------------------------------------------------
@@ -2182,6 +2291,8 @@ function vistosDaResposta(json: Json, parte: FotoAmb[]): Visto[] {
 
 // O que já foi guardado sobre a vistoria (observações das fotos e avisos), uma vez por carga (chamada da função).
 const guardadosMemo = new WeakMap<Carga, Promise<Visto[]>>();
+// Inventário já pago de cada ambiente, lido do cache uma vez por carga (inventarioDoTexto).
+const invCacheMemo = new WeakMap<Carga, Map<string, Visto[]>>();
 
 /**
  * Bloco do inventário do ambiente para o texto do item (correção por foto e texto da revisão), quando houver: o
@@ -2206,11 +2317,21 @@ async function inventarioDoTexto(admin: SupabaseClient, pol: Politica, c: Carga,
     const modelos = modelosInventario(pol);
     const partes: FotoAmb[][] = [];
     for (let i = 0; i < fotosAmb.length; i += INVENTARIO_FOTOS_POR_PEDIDO) partes.push(fotosAmb.slice(i, i + INVENTARIO_FOTOS_POR_PEDIDO));
-    const vistos: Visto[] = [];
-    await Promise.all(partes.map(async (parte) => {
-      const r = await inventarioEmCache(admin, modelos, nomeAmb, nomesItens, parte);
-      if (r) vistos.push(...vistosDaResposta(r.resposta, parte));
-    }));
+    // o inventário já pago do ambiente é lido uma vez por carga (todos os itens do ambiente usam o mesmo); só guarda
+    // quando todas as partes estavam no cache (o que falta pode ser gravado depois nesta mesma chamada)
+    const memoAmb = invCacheMemo.get(c) ?? new Map<string, Visto[]>();
+    invCacheMemo.set(c, memoAmb);
+    const chaveMemo = `${ambId}|${modelos.join(",")}|${fotosAmb.length}`;
+    const vistos: Visto[] = [...(memoAmb.get(chaveMemo) ?? [])];
+    if (!memoAmb.has(chaveMemo)) {
+      let todas = true;
+      await Promise.all(partes.map(async (parte) => {
+        const r = await inventarioEmCache(admin, modelos, nomeAmb, nomesItens, parte);
+        if (r) vistos.push(...vistosDaResposta(r.resposta, parte));
+        else todas = false;
+      }));
+      if (todas) memoAmb.set(chaveMemo, [...vistos]);
+    }
     let g = guardadosMemo.get(c);
     if (!g) { g = vistosGuardados(admin, c.v, c.fotos); guardadosMemo.set(c, g); }
     const ids = new Set(doAmb.map((i) => texto(i.id)));
@@ -2933,20 +3054,24 @@ const AGORA_TEMPO_MS = 95_000;
 const AGORA_PARALELO = 3; // 4 itens com fotos ao mesmo tempo estourou a memória da função (546) na 1ª rodada
 const AGORA_MAX_FALHAS = 2;
 
-type ResultadoAgora = "ok" | "pulado" | "erro" | "adiado";
+// "texto_adiado": o item sem texto foi gravado na hora com o apontamento de texto adiado; o texto vem na segunda execução
+// (por "agora_texto"), depois dos outros itens da rodada ou na rodada seguinte (tempo.ts).
+type ResultadoAgora = "ok" | "pulado" | "erro" | "adiado" | "texto_adiado";
 
-async function revisarNoServidor(admin: SupabaseClient, pol: Politica, c: Carga, vistoriaId: string, itemId: string | null, inicio = Date.now()): Promise<ResultadoAgora> {
+async function revisarNoServidor(admin: SupabaseClient, pol: Politica, c: Carga, vistoriaId: string, itemId: string | null, inicio = Date.now(),
+                                 op: { adiarTextoVazio?: boolean; por?: string } = {}): Promise<ResultadoAgora> {
   const exec = await admin.rpc("rv_ia_iniciar", {
-    p_vistoria_id: vistoriaId, p_item_id: itemId, p_modelo: modeloPara(pol, itemId ? "painel_texto" : "painel_geral"), p_por: "agora",
+    p_vistoria_id: vistoriaId, p_item_id: itemId, p_modelo: modeloPara(pol, itemId ? "painel_texto" : "painel_geral"), p_por: op.por ?? "agora",
   });
   if (exec.error || !exec.data) return "pulado"; // já em andamento (RV001) ou revisão fechada (RV002)
   const execId = exec.data as string;
   try {
     const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId, undefined, undefined, inicio);
+    a.adiarTextoVazio = !!op.adiarTextoVazio;
     const saida = itemId ? await funilItem(a, c, itemId) : await funilGeral(a, c);
     const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
     if (g.error) throw new Error(g.error.message ?? "rv_ia_gravar");
-    return "ok";
+    return saida.resposta[MARCA_TEXTO_ADIADO] === true ? "texto_adiado" : "ok";
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("painel-ia: agora", vistoriaId, itemId, msg);
@@ -2977,7 +3102,8 @@ async function agoraRodar(admin: SupabaseClient): Promise<Record<string, unknown
   const ids = [...new Set([...urgentes, ...lista(cands).map((x) => texto(x)).filter((x) => UUID.test(x))])];
   // pedidos antigos (mais de 6 h) saem da lista de urgentes
   await admin.from("rv_ia_urgentes").delete().lte("pedido_em", seisHoras);
-  const conta: Record<ResultadoAgora, number> = { ok: 0, pulado: 0, erro: 0, adiado: 0 };
+  const conta: Record<ResultadoAgora, number> = { ok: 0, pulado: 0, erro: 0, adiado: 0, texto_adiado: 0 };
+  let textos = 0;
   let gerais = 0;
   let trabalhadas = 0;
   const memo: Memo = new Map();
@@ -2996,12 +3122,25 @@ async function agoraRodar(admin: SupabaseClient): Promise<Record<string, unknown
     const { data: noLote } = await admin.from("rv_ia_lote").select("item_id").eq("vistoria_id", vid).in("situacao", ["fila", "enviado"]);
     const doLote = new Set((noLote ?? []).map((x) => texto(x.item_id)));
     const fila = pendentes.filter((i) => !rodando.has(i) && !doLote.has(i) && (nFalhas.get(i) ?? 0) < AGORA_MAX_FALHAS);
-    if (fila.length) {
+    // textos adiados de rodadas anteriores (apontamento aberto com a marca: tempo.ts › itensComTextoAdiado)
+    const { data: abertos } = await admin.from("rv_ia_achados").select("item_id, evidencia").eq("vistoria_id", vid)
+      .eq("tipo", "sem_texto").eq("origem", "ia").eq("situacao", "aberto").is("substituido_em", null);
+    const adiados = itensComTextoAdiado(abertos ?? [])
+      .filter((i) => !fila.includes(i) && !rodando.has(i) && !doLote.has(i) && (nFalhas.get(i) ?? 0) < AGORA_MAX_FALHAS);
+    if (fila.length || adiados.length) {
       trabalhadas++;
       const c = await carregar(admin, vid, memo);
+      // 1) todos os itens; o item sem texto sai na hora (sem IA) com o apontamento de texto adiado
       const r = await emParalelo(fila, AGORA_PARALELO, async (itemId) =>
-        Date.now() - inicio > AGORA_TEMPO_MS ? "adiado" as const : await revisarNoServidor(admin, pol, c, vid, itemId));
+        Date.now() - inicio > AGORA_TEMPO_MS ? "adiado" as const : await revisarNoServidor(admin, pol, c, vid, itemId, inicio, { adiarTextoVazio: true }));
       for (const x of r) conta[x]++;
+      // 2) os textos adiados, depois dos outros itens; só começa o que dá para terminar antes do limite da função
+      const paraTexto = [...fila.filter((_i, k) => r[k] === "texto_adiado"), ...adiados];
+      const rt = await emParalelo(paraTexto, AGORA_PARALELO, async (itemId) =>
+        !podeComecarTextoAdiado(inicio, Date.now(), LIMITE_FUNCAO_MS, TEMPOS.propostoForte.ms)
+          ? "adiado" as const
+          : await revisarNoServidor(admin, pol, c, vid, itemId, inicio, { por: "agora_texto" }));
+      for (const x of rt) { if (x === "ok") textos++; else conta[x]++; }
       continue; // a revisão geral fica para a rodada seguinte, já com os textos novos
     }
     // todos os itens revisados (ou parados por falha) e nada rodando: revisão geral
@@ -3020,7 +3159,7 @@ async function agoraRodar(admin: SupabaseClient): Promise<Record<string, unknown
     }
   }
   return { candidatas: ids.length, urgentes: urgentes.length, trabalhadas, itens: conta.ok, pulados: conta.pulado, erros: conta.erro, adiados: conta.adiado,
-           gerais, modo: pol.modo_efetivo, ms: Date.now() - inicio };
+           textos_adiados: conta.texto_adiado, textos, gerais, modo: pol.modo_efetivo, ms: Date.now() - inicio };
 }
 
 // ---------------------------------------------------------------------------
