@@ -51,7 +51,7 @@ Como foi conferido: cada consulta foi lida no código e conferida no banco (tabe
 | 31 | Quantas entradas e quantas saídas hoje? | vistorias_do_dia (por tipo) | N | S |  |
 | 32 | Quantas o Márcio fez hoje? | vistorias_do_dia (filtro vistoriador) | N | S |  |
 | 33 | Quantas vistorias por região hoje? | vistorias_do_dia (por região) | N | S |  |
-| 34 | Quantas vistorias da imobiliária Lopes este mês? | vistorias_do_dia (filtro imobiliária) | N | S |  |
+| 34 | Quantas vistorias da imobiliária Exemplo este mês? | vistorias_do_dia (filtro imobiliária) | N | S |  |
 | 35 | Quantas visitas frustradas esta semana? | vistorias_do_dia | N | S |  |
 | 36 | Quantas foram canceladas hoje? | vistorias_do_dia (canceladas) | N | S |  |
 | 37 | Quantas saídas de 1 a 15 de dezembro? | vistorias_do_dia (período + tipo) | N | S |  |
@@ -62,17 +62,17 @@ Como foi conferido: cada consulta foi lida no código e conferida no banco (tabe
 | 42 | Quem demora mais para subir? | operacao | N | S | Média por vistoriador, referência o mais rápido. |
 | 43 | Quantas revisões estão paradas? | operacao / listar_vistorias (em revisão) | P | S | Antes a contagem parava em 10. |
 | 44 | Quais vistorias estão em revisão há mais tempo? | listar_vistorias (em revisão, mais antigas primeiro) | N | S |  |
-| 45 | Quais vistorias ainda não foram liberadas da imobiliária Lopes? | listar_vistorias (não liberadas + imobiliária) | N | S |  |
+| 45 | Quais vistorias ainda não foram liberadas da imobiliária Exemplo? | listar_vistorias (não liberadas + imobiliária) | N | S |  |
 | 46 | Quantas contestações abertas? alguma vencida? | operacao / listar_vistorias (contestação) | P | S |  |
 | 47 | Lista as vistorias com contestação | listar_vistorias (contestação) | N | S |  |
 | 48 | Quanto tempo médio da agenda até a liberação por imobiliária? | operacao | N | P | Só por vistoriador; por imobiliária não existe consulta (registrada como pendência). |
 | 49 | Quanto falta receber? | financeiro | S | S |  |
 | 50 | Quem não pagou? | financeiro | S | S | Agora indica os vencidos. |
 | 51 | Financeiro do mês passado | financeiro ('mês passado') | P | S |  |
-| 52 | Quanto a imobiliária Lopes deve? | financeiro (dados = imobiliária) | P | S |  |
-| 53 | A Lopes já pagou novembro? | financeiro (mês + imobiliária) | P | S | Mostra a data do recebimento. |
+| 52 | Quanto a imobiliária Exemplo deve? | financeiro (dados = imobiliária) | P | S |  |
+| 53 | A Imobiliária Exemplo já pagou novembro? | financeiro (mês + imobiliária) | P | S | Mostra a data do recebimento. |
 | 54 | Quais fechamentos estão aguardando aprovação da imobiliária? | financeiro | P | S | Agora lista os nomes. |
-| 55 | Quanto faturamos com a Lopes no ano? | financeiro | N | P | Só mês a mês; soma anual não existe (registrada). |
+| 55 | Quanto faturamos com a Imobiliária Exemplo no ano? | financeiro | N | P | Só mês a mês; soma anual não existe (registrada). |
 | 56 | Em que etapa está a rescisão da Rua X? | buscar_rescisao | S | S |  |
 | 57 | Rescisão do proprietário Fulano | buscar_rescisao (locador) | N | S |  |
 | 58 | Quais rescisões estão atrasadas? | listar_rescisoes ('atrasadas') | N | S |  |
@@ -84,7 +84,7 @@ Como foi conferido: cada consulta foi lida no código e conferida no banco (tabe
 | 64 | O imóvel da Rua X está com cadastro completo? | buscar_imoveis | S | S |  |
 | 65 | Compara a entrada e a saída da Rua X | comparar_vistorias | P | S | Endereço sem acento agora acha. |
 | 66 | Compara a revist 489 | comparar_vistorias (código) | N | S |  |
-| 67 | Agenda uma entrada amanhã de manhã na Rua X, 10, Centro, Piracicaba, para a Lopes, semi mobiliado, 60 m², chaves na portaria, seguro fiança | propor_agendamento | N | S | Mobília 'semi mobiliado' era recusada pelo banco; 'amanhã' e 'de manhã' agora convertidos. |
+| 67 | Agenda uma entrada amanhã de manhã na Rua X, 10, Centro, Piracicaba, para a Imobiliária Exemplo, semi mobiliado, 60 m², chaves na portaria, seguro fiança | propor_agendamento | N | S | Mobília 'semi mobiliado' era recusada pelo banco; 'amanhã' e 'de manhã' agora convertidos. |
 | 68 | Agenda uma saída dia 22 às nove e meia ... | propor_agendamento | P | S |  |
 | 69 | Agenda uma entrada acompanhada às 9h20 | propor_agendamento | N | S | Explica que é de 15 em 15 minutos antes de chegar ao banco. |
 | 70 | Reagenda a da Rua X para sexta à tarde | buscar_agendamento + propor_reagendamento | P | S |  |
@@ -101,7 +101,7 @@ Como foi conferido: cada consulta foi lida no código e conferida no banco (tabe
 | 81 | Importa a entrada anexada na saída da Rua X | buscar_agendamento + propor_entrada | S | S |  |
 | 82 | Manda para a imobiliária | memória + propor_envio_vistoria | P | S | Usa a vistoria já encontrada. |
 | 83 | Avisa os vistoriadores que amanhã não tem expediente à tarde | propor_mensagem | S | S |  |
-| 84 | Manda mensagem para a Lopes sobre o fechamento | propor_mensagem | S | S |  |
+| 84 | Manda mensagem para a Imobiliária Exemplo sobre o fechamento | propor_mensagem | S | S |  |
 | 85 | Pede orçamento à FixIn dessa vistoria | propor_fixin | S | S |  |
 | 86 | Responde a contestação: procede no item 1, não procede no 2 | contestacoes_vistoria + propor_resposta_contestacao | S | S |  |
 | 87 | Abre rescisão do imóvel da Rua X, locatário Fulano, aviso ontem | buscar_imoveis + propor_rescisao | P | S | 'ontem' convertido. |
@@ -170,14 +170,14 @@ Como foi conferido: cada consulta foi lida no código e conferida no banco (tabe
 | 134 | Onde aprovo o que a NOVA aprendeu? | conhecimento da tela | S | S |  |
 | 135 | Como corrijo um item depois de liberada? | conhecimento | S | S |  |
 | 136 | Quais garantias a lei permite? | conhecimento (lei) | S | S |  |
-| 137 | Lembre que a Lopes sempre deixa as chaves na portaria | guardar_licao | S | S |  |
+| 137 | Lembre que a Imobiliária Exemplo sempre deixa as chaves na portaria | guardar_licao | S | S |  |
 | 138 | O sistema poderia avisar o locatário por WhatsApp | sugerir_melhoria | S | S |  |
 
 ## O que ainda não sai inteiro (para decidir)
 
 - #23 (Equipe) Tem vaga amanhã às 10h na região de Piracicaba? — Capacidade da região (janela de 1h30) só é conferida ao Confirmar; a NOVA diz isso.
 - #48 (Equipe) Quanto tempo médio da agenda até a liberação por imobiliária? — Só por vistoriador; por imobiliária não existe consulta (registrada como pendência).
-- #55 (Equipe) Quanto faturamos com a Lopes no ano? — Só mês a mês; soma anual não existe (registrada).
+- #55 (Equipe) Quanto faturamos com a Imobiliária Exemplo no ano? — Só mês a mês; soma anual não existe (registrada).
 - #122 (Vistoriador) A vistoria da Rua X que eu fiz já foi liberada? — O vistoriador não lê a revisão (regras do banco): a NOVA diz que, do lado dele, está finalizada.
 - #126 (Vistoriador) Quanto vou receber este mês? — Não há consulta de pagamento do vistoriador pela NOVA (registrada como pendência).
 - #128 (Vistoriador) A vistoria de segunda foi cancelada? — O vistoriador não lê os cancelados; vê que saiu da agenda dele.
