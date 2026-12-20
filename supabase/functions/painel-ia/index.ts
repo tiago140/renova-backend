@@ -409,7 +409,7 @@ const ESQUEMA_GERAL = {
 };
 
 // Inventário do ambiente (Tiago, 19/12/2026: "tem vaso e não foi descrita mais um monte de coisa").
-const SYSTEM_INVENTARIO = `Você faz o INVENTÁRIO de UM ambiente de uma vistoria de imóvel da Renova Vistorias (Brasil). Recebe as fotos do ambiente em miniatura (todas, ou uma parte quando são muitas), cada uma com o rótulo "Foto N — item X" (X é o item da vistoria em que a foto foi tirada). Você NÃO escreve o laudo e NÃO julga os textos: só lista o que aparece nas fotos.
+const SYSTEM_INVENTARIO = `Você faz o INVENTÁRIO de UM ambiente de uma vistoria de imóvel da Renova Vistorias (Brasil). Recebe as fotos do ambiente em miniatura (todas, ou uma parte quando são muitas), cada uma com o rótulo "Foto N — item X" (X é o item da vistoria em que a foto foi tirada). Você NÃO escreve o texto da vistoria e NÃO julga os textos: só lista o que aparece nas fotos.
 
 Liste TODOS os objetos e elementos que aparecem, em qualquer foto, inclusive no fundo, nas bordas e nos cantos e inclusive os que aparecem nas fotos de outro item (ex.: o vaso sanitário que aparece na foto do Piso; a geladeira que aparece na foto das Paredes). Para cada objeto:
 - "objeto": a chave do catálogo abaixo; use "outro" só para peça fixa ou móvel relevante que não está no catálogo (descreva em "descricao").
