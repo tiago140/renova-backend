@@ -3,7 +3,8 @@
 // Mesmo molde de acoes.ts: a IA PROPÕE (nada é gravado) -> a pessoa clica Confirmar -> ESPECIAIS[acao] chama as MESMAS
 // funções e gravações que a tela usa, com o token DELA -> o resultado vai para rv_nova_acoes.
 import { POLITICAS } from "./politicas.ts";
-import { chamarFuncao, chamarRpc, consultar, cpfValido, ehUuid, inserir, semAcento, termo, urlAssinada, type Proposta, type Quem } from "./nucleo.ts";
+import { chamarFuncao, chamarRpc, consultar, vistoriasPorEndereco, cpfValido, ehUuid, garantiaCodigo, horaDe, inserir, semAcento, termo, urlAssinada, vistoriasPorCodigo, type Proposta, type Quem } from "./nucleo.ts";
+import { dataFalada, horaFalada, nomesParecidos, somarDias } from "./normalizar.ts";
 
 // deno-lint-ignore no-explicit-any
 type Obj = any;
@@ -21,11 +22,11 @@ async function imobs(token: string): Promise<{ id: string; nome: string }[]> {
 async function acharImobPorNome(token: string, nome: string): Promise<{ imob?: { id: string; nome: string }; erro?: string }> {
   const ims = await imobs(token);
   if (!ims.length) return { erro: "Este login não tem imobiliária." };
-  const q = semAcento(nome ?? "");
-  let c = ims.length === 1 ? ims : q ? ims.filter((i) => semAcento(i.nome).includes(q)) : [];
-  const ex = c.filter((i) => semAcento(i.nome) === q); if (ex.length === 1) c = ex;
-  if (c.length !== 1) return { erro: c.length ? `Mais de uma imobiliária combina: ${c.slice(0, 8).map((i) => i.nome).join("; ")}. Pergunte qual é.` : "Não achei a imobiliária com esse nome. Pergunte o nome como está no cadastro." };
-  return { imob: c[0] };
+  if (ims.length === 1) return { imob: ims[0] };
+  const r = nomesParecidos(String(nome ?? ""), ims, (i) => i.nome);
+  if (r.unico) return { imob: r.unico };
+  if (!String(nome ?? "").trim()) return { erro: "Falta o nome da imobiliária. Pergunte qual é." };
+  return { erro: r.candidatos.length ? `Mais de uma imobiliária combina: ${r.candidatos.slice(0, 8).map((i) => i.nome).join("; ")}. Pergunte qual é.` : "Não achei a imobiliária com esse nome. Pergunte o nome como está no cadastro." };
 }
 /** Imobiliária (deste login) dona do agendamento: o que as funções de imobiliária pedem em p_imob_id. */
 async function imobDoAgendamento(token: string, agendaId: string): Promise<{ imobId: string; ag: Obj } | null> {
@@ -38,16 +39,42 @@ async function imobDoAgendamento(token: string, agendaId: string): Promise<{ imo
 async function agendamento(token: string, agendaId: string): Promise<Obj | null> {
   return ((await consultar(token, `portal_agenda?select=id,dia,inicio,tipo,imovel,bairro,cidade,empresa,imob_id,vist_email,vist_nome,codigo_rv,partes&id=eq.${encodeURIComponent(agendaId)}&limit=1`)) as Obj[])[0] ?? null;
 }
-const descAg = (a: Obj) => `${a.codigo_rv ? a.codigo_rv + " · " : ""}${a.tipo ?? ""} ${dataBr(a.dia)}${String(a.inicio ?? "").slice(11, 16) ? " " + String(a.inicio).slice(11, 16) : ""} · ${a.imovel ?? ""}${a.cidade ? ", " + a.cidade : ""}`;
+const descAg = (a: Obj) => `${a.codigo_rv ? a.codigo_rv + " · " : ""}${a.tipo ?? ""} ${dataBr(a.dia)} ${horaDe(a.inicio)} · ${a.imovel ?? ""}${a.cidade ? ", " + a.cidade : ""}`;
 
 // ================================================================ 1. RESCISÃO
 export async function buscarRescisao(token: string, texto: string): Promise<string> {
   const t = limpo(texto, 80);
-  if (t.length < 2) return "Busca muito curta: peça o endereço ou o número da rescisão.";
-  const f = /^\d{1,9}$/.test(t) ? `numero=eq.${t}` : `or=(imovel.ilike.${termo(t)},inq_nome.ilike.${termo(t)})`;
+  if (t.length < 2) return "Busca muito curta: peça o endereço, o nome do locatário ou o número da rescisão.";
+  const num = t.match(/^(?:n[ºo°]?\s*|numero\s*|rescisao\s*)?(\d{1,9})$/i)?.[1];
+  const f = num ? `numero=eq.${num}` : `or=(imovel.ilike.${termo(t)},inq_nome.ilike.${termo(t)},loc_nome.ilike.${termo(t)},contrato.ilike.${termo(t)})`;
   const r = (await consultar(token, `portal_rescisoes?select=id,numero,imovel,inq_nome,etapa,status,data_limite,agenda_id&${f}&order=criado_em.desc&limit=8`)) as Obj[];
   if (!r.length) return "Nenhuma rescisão encontrada para este login com essa busca.";
-  return r.map((x) => `- rescisao_id ${x.id} | nº ${x.numero} | ${x.imovel} | locatário ${x.inq_nome ?? "?"} | etapa ${x.etapa} | ${x.status} | data limite ${dataBr(x.data_limite)}${x.agenda_id ? " | saída já agendada" : " | saída ainda não agendada"}`).join("\n");
+  const hoje = hojeSP();
+  return r.map((x) => `- rescisao_id ${x.id} | nº ${x.numero} | ${x.imovel} | locatário ${x.inq_nome ?? "?"} | etapa ${ETAPAS[x.etapa] ?? x.etapa} | ${x.status} | data limite ${dataBr(x.data_limite)}${x.status === "ativa" && x.data_limite && String(x.data_limite) < hoje ? " (VENCIDA)" : ""}${x.agenda_id ? " | saída já agendada" : " | saída ainda não agendada"}`).join("\n");
+}
+
+/** Rescisões em andamento com prazo: atrasadas (data limite vencida), vencendo nos próximos dias, por etapa ou imobiliária.
+ *  "filtro" em texto livre: "atrasadas", "vencendo", "semana", nome de etapa ("chaves", "cálculo") ou da imobiliária. */
+export async function listarRescisoes(token: string, q: Quem, filtro: string): Promise<string> {
+  const r = (await consultar(token, `portal_rescisoes?select=id,numero,imovel,inq_nome,etapa,etapas,status,data_limite,agenda_id,imob_id&status=eq.ativa&order=data_limite.asc.nullslast&limit=300`)) as Obj[];
+  if (!r.length) return "Nenhuma rescisão em andamento visível para este login.";
+  const hoje = hojeSP(), f = semAcento(filtro ?? "");
+  const nomes = q.equipe ? new Map((await imobs(token)).map((i) => [String(i.id), i.nome])) : new Map<string, string>();
+  let l = r;
+  const etapa = Object.keys(ETAPAS).find((k) => f.includes(k) || f.includes(semAcento(ETAPAS[k]).split(" ")[0]));
+  if (/atras|vencid|passou/.test(f)) l = l.filter((x) => x.data_limite && String(x.data_limite) < hoje);
+  else if (/venc|prazo|semana|proxim/.test(f)) l = l.filter((x) => x.data_limite && String(x.data_limite) >= hoje && String(x.data_limite) <= somarDias(hoje, 7));
+  if (etapa) l = l.filter((x) => x.etapa === etapa);
+  if (q.equipe && f && !etapa && !/atras|vencid|venc|prazo|semana|proxim|todas|andamento/.test(f)) {
+    const im = nomesParecidos(f, [...nomes.entries()], (e) => e[1]);
+    if (im.unico) l = l.filter((x) => String(x.imob_id) === im.unico![0]);
+  }
+  const atrasadas = r.filter((x) => x.data_limite && String(x.data_limite) < hoje).length;
+  const semSaida = r.filter((x) => !x.agenda_id).length;
+  const porEtapa: Record<string, number> = {};
+  for (const x of r) porEtapa[ETAPAS[x.etapa] ?? x.etapa] = (porEtapa[ETAPAS[x.etapa] ?? x.etapa] ?? 0) + 1;
+  return `Rescisões em andamento: ${r.length}. Com a data limite vencida: ${atrasadas}. Sem a vistoria de saída agendada: ${semSaida}. Por etapa atual: ${Object.entries(porEtapa).map(([k, n]) => `${k} ${n}`).join("; ")}.` +
+    (l.length ? `\n${l === r ? "Lista" : "As que combinam com o pedido"} (${l.length}):\n` + l.slice(0, 15).map((x) => `- rescisao_id ${x.id} | nº ${x.numero} | ${x.imovel} | locatário ${x.inq_nome ?? "?"} | etapa ${ETAPAS[x.etapa] ?? x.etapa} | data limite ${dataBr(x.data_limite)}${x.data_limite && String(x.data_limite) < hoje ? " (VENCIDA há " + Math.round((Date.parse(hoje) - Date.parse(String(x.data_limite))) / 86400000) + " dia(s))" : ""}${q.equipe ? " | " + (nomes.get(String(x.imob_id)) ?? "") : ""}${x.agenda_id ? "" : " | saída não agendada"}`).join("\n") : "\nNenhuma combina com o filtro pedido.");
 }
 
 export async function proporRescisao(token: string, q: Quem, acao: Obj): Promise<Proposta> {
@@ -62,8 +89,8 @@ export async function proporRescisao(token: string, q: Quem, acao: Obj): Promise
   if (im.incompleto) return { texto: `O cadastro do imóvel ${im.texto} está incompleto. Complete antes (propor_imovel ou a ficha do imóvel).`, abrir: [{ rotulo: "Abrir o imóvel", caminho: `/imoveis/${d.imovel_id}` }] };
   const inq = limpo(d.locatario_nome, 120);
   if (!inq) return { texto: "Falta o nome do locatário.", abrir };
-  const aviso = String(d.data_aviso ?? hojeSP());
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(aviso)) return { texto: "A data do aviso precisa vir como AAAA-MM-DD.", abrir };
+  const aviso = d.data_aviso ? dataFalada(d.data_aviso, "passado") : hojeSP();
+  if (!aviso) return { texto: "Não entendi a data do aviso prévio. Pergunte o dia.", abrir };
   const prazo = Number(d.prazo_dias) > 0 ? Math.min(365, Math.round(Number(d.prazo_dias))) : POLITICAS.rescisao.prazoAvisoPadraoDias;
   const fiador = d.tem_fiador ? limpo(d.fiador_nome, 120) : "";
   if (d.tem_fiador && !fiador) return { texto: "Falta o nome do fiador (ou diga que não tem fiador).", abrir };
@@ -88,8 +115,13 @@ export async function proporAgendarRescisao(token: string, q: Quem, acao: Obj): 
   if (!r) return { texto: "Não achei essa rescisão para este login.", abrir };
   if (r.status !== "ativa") return { texto: "Esta rescisão está encerrada.", abrir };
   if (r.agenda_id) return { texto: "A vistoria de saída desta rescisão já está agendada. Para mudar, use propor_reagendamento com o agendamento.", abrir };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.dia ?? ""))) return { texto: "Falta a data (AAAA-MM-DD).", abrir };
-  if (!/^\d{2}:\d{2}$/.test(String(d.hora ?? ""))) return { texto: "Falta o horário (HH:MM).", abrir };
+  const diaN = dataFalada(d.dia, "futuro");
+  if (!diaN) return { texto: "Falta a data da vistoria de saída. Pergunte o dia.", abrir };
+  d.dia = diaN;
+  const horaN = horaFalada(d.hora);
+  if (!horaN || !/^\d{2}:\d{2}$/.test(horaN)) return { texto: "Vistoria de saída é sempre acompanhada: falta o horário exato (de 15 em 15 minutos, das 08:00 às 16:00). Pergunte o horário.", abrir };
+  if (Number(horaN.slice(3)) % 15) return { texto: `O horário ${horaN} não existe na agenda (é de 15 em 15 minutos). Pergunte se pode ser ${horaN.slice(0, 3)}00 ou ${horaN.slice(0, 3)}15.`, abrir };
+  d.hora = horaN;
   const minimo = q.equipe ? hojeSP() : amanhaSP();
   if (String(d.dia) < minimo) return { texto: q.equipe ? "Essa data já passou." : "A imobiliária agenda a partir de amanhã; para hoje, só com a Renova.", abrir };
   let vist: string | null = null, vistNome = "";
@@ -98,7 +130,9 @@ export async function proporAgendarRescisao(token: string, q: Quem, acao: Obj): 
     if (!v.v) return { texto: v.erro!, abrir };
     vist = v.v.email; vistNome = v.v.nome;
   }
-  const garantia = limpo(d.garantia, 40) || r.garantia || null;
+  const gCod = garantiaCodigo(d.garantia);
+  if (gCod === null) return { texto: "Não reconheci a garantia locatícia. Pergunte qual é: fiança, caução, fiador, título de capitalização, CredAluga, Loft, CredPago, garantidora ou sem garantia.", abrir };
+  const garantia = gCod || r.garantia || null;
   const resumo = `Agendar a vistoria de saída da rescisão nº ${r.numero} (${r.imovel}) em ${dataBr(d.dia)} às ${d.hora}${vistNome ? " com " + vistNome : ""}.`;
   return { texto: `Proposta pronta: ${resumo} Nada foi gravado.`, confirmar: { acao: "agendar_rescisao", args: { p_rescisao_id: d.rescisao_id, p_dia: d.dia, p_inicio: d.hora, p_vistoriador_email: vist, p_obs: limpo(d.obs, 500) || null, p_garantia: garantia }, resumo, rotulo: "Confirmar agendamento da saída" }, abrir };
 }
@@ -117,13 +151,13 @@ export async function proporEtapaRescisao(token: string, acao: Obj): Promise<Pro
 }
 
 // ================================================================ 2. VISTORIADOR (distribuir ou trocar)
-async function acharVistoriador(token: string, nome: string): Promise<{ v?: { email: string; nome: string }; erro?: string }> {
-  const l = ((await chamarRpc(token, "rv_vistoriadores", {})).dado as Obj[] | null) ?? [];
-  const q = semAcento(nome);
-  let c = l.filter((m) => m && m.email && (semAcento(String(m.nome ?? "")).includes(q) || String(m.email).toLowerCase() === q));
-  const ex = c.filter((m) => semAcento(String(m.nome ?? "")) === q); if (ex.length === 1) c = ex;
-  if (c.length !== 1) return { erro: c.length ? `Mais de um vistoriador combina: ${c.slice(0, 8).map((m) => m.nome).join("; ")}. Pergunte qual.` : `Não achei vistoriador ativo com o nome "${limpo(nome, 40)}" no cadastro.` };
-  return { v: { email: String(c[0].email).toLowerCase(), nome: String(c[0].nome ?? c[0].email) } };
+export async function acharVistoriador(token: string, nome: string): Promise<{ v?: { email: string; nome: string }; erro?: string }> {
+  const l = (((await chamarRpc(token, "rv_vistoriadores", {})).dado as Obj[] | null) ?? []).filter((m) => m && m.email);
+  const porEmail = l.find((m) => String(m.email).toLowerCase() === String(nome ?? "").trim().toLowerCase());
+  // nome aproximado: sem acento, só o primeiro nome ou com erro pequeno de digitação
+  const r = porEmail ? { unico: porEmail, candidatos: [porEmail] } : nomesParecidos(String(nome ?? ""), l, (m) => String(m.nome ?? ""));
+  if (!r.unico) return { erro: r.candidatos.length ? `Mais de um vistoriador combina: ${r.candidatos.slice(0, 8).map((m) => m.nome).join("; ")}. Pergunte qual.` : `Não achei vistoriador ativo com o nome "${limpo(nome, 40)}" no cadastro.` };
+  return { v: { email: String(r.unico.email).toLowerCase(), nome: String(r.unico.nome ?? r.unico.email) } };
 }
 
 export async function sugerirVistoriadores(token: string, q: Quem, agendaId: string): Promise<string> {
@@ -392,7 +426,8 @@ export async function proporRenomearItem(token: string, q: Quem, acao: Obj): Pro
 export async function contestacoesVistoria(token: string, q: Quem, texto: string): Promise<string> {
   if (!q.equipe) return "Responder contestação é da equipe Renova. A imobiliária acompanha no quadro de contestações.";
   const t = limpo(texto, 80);
-  const vs = ehUuid(t) ? [{ id: t, endereco: "" }] : (await consultar(token, `app_vistorias?select=id,endereco&endereco=ilike.${termo(t)}&order=atualizado_em.desc&limit=5`)) as Obj[];
+  const porCodigo = ehUuid(t) ? null : await vistoriasPorCodigo(token, t);
+  const vs = ehUuid(t) ? [{ id: t, endereco: "" }] : porCodigo ? porCodigo.map((id) => ({ id, endereco: "" })) : (await vistoriasPorEndereco(token, t, "id,endereco", 5)) as Obj[];
   if (!vs.length) return "Nenhuma vistoria com esse endereço.";
   const cs = (await consultar(token, `rv_contestacoes?select=id,vistoria_id,papel,situacao,responder_ate&situacao=eq.aberta&vistoria_id=in.(${vs.map((v) => v.id).join(",")})`)) as Obj[];
   if (!cs.length) return "Nenhuma contestação aberta nessas vistorias.";

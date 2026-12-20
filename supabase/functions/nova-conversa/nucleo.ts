@@ -4,19 +4,32 @@
 export const URL_BANCO = Deno.env.get("SUPABASE_URL") ?? "";
 export const SERVICO = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 export const cab = () => ({ apikey: SERVICO, Authorization: `Bearer ${SERVICO}`, "Content-Type": "application/json" });
+export { semAcento, termo, garantiaCodigo, horarioAgendamento } from "./normalizar.ts";
+import { caminhosPorIds, codigosDoTexto, combina, horaDe, palavrasBusca, termo as termoBusca } from "./normalizar.ts";
 const pub = () => Deno.env.get("SUPABASE_ANON_KEY") ?? SERVICO;
 
-export const semAcento = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 export const ehUuid = (v: unknown) => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
-/** Texto para usar dentro de filtro do PostgREST (tira o que quebraria o filtro). */
-export const termo = (t: string) => encodeURIComponent("*" + String(t).replace(/[*%(),"\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80).split(" ").join("*") + "*");
 
-/** Consulta de leitura com o token da PRÓPRIA pessoa. */
+/** Falhas de consulta por pessoa (token) desde a última vez que foram zeradas: a consulta que falha devolve lista vazia,
+ *  e isso NÃO pode virar "não encontrei". Quem monta a resposta confere com falhasDe() e avisa que faltou parte. */
+const FALHAS = new Map<string, number>();
+export const falhasDe = (token: string) => FALHAS.get(token) ?? 0;
+export const zerarFalhas = (token: string) => { FALHAS.delete(token); };
+
+/** Consulta de leitura com o token da PRÓPRIA pessoa. Se o banco demorar ou responder com erro, tenta de novo uma vez;
+ *  se falhar de novo, devolve lista vazia e conta a falha (falhasDe). */
 export async function consultar(token: string, caminho: string): Promise<unknown[]> {
-  const r = await fetch(`${URL_BANCO}/rest/v1/${caminho}`, { signal: AbortSignal.timeout(6000), headers: { apikey: pub(), Authorization: `Bearer ${token}` } });
-  if (!r.ok) return [];
-  const j = await r.json();
-  return Array.isArray(j) ? j : [];
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    try {
+      const r = await fetch(`${URL_BANCO}/rest/v1/${caminho}`, { signal: AbortSignal.timeout(tentativa ? 8000 : 6000), headers: { apikey: pub(), Authorization: `Bearer ${token}` } });
+      if (r.ok) { const j = await r.json(); return Array.isArray(j) ? j : []; }
+      // 4xx (filtro inválido, sem permissão) não melhora repetindo
+      if (r.status < 500) { await r.body?.cancel().catch(() => {}); break; }
+      await r.body?.cancel().catch(() => {});
+    } catch { /* tempo ou rede: tenta de novo */ }
+  }
+  FALHAS.set(token, falhasDe(token) + 1);
+  return [];
 }
 
 /** Chama uma função do banco com o token da pessoa. Devolve o resultado ou a mensagem de recusa do próprio banco. */
@@ -87,10 +100,54 @@ export async function gravar(tabela: string, linha: Record<string, unknown>): Pr
 /** Tira o que não pode ficar guardado: sequências longas de dígitos (CPF, telefone, CNPJ) e e-mails. */
 export const semDadoPessoal = (t: string) => t.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[e-mail]").replace(/\d[\d .\/-]{7,}\d/g, "[número]").replace(/\s+/g, " ").trim();
 
-export interface Quem { email: string; equipe: boolean; nome: string; tela: string }
+export type Perfil = "equipe" | "imobiliaria" | "vistoriador" | "outro";
+export interface Quem { email: string; equipe: boolean; nome: string; tela: string; perfil?: Perfil }
 export interface Proposta {
   texto: string; // o que a IA lê (nunca o usuário diretamente)
   confirmar?: Record<string, unknown>; // vira o botão Confirmar na tela
   abrir?: { rotulo: string; caminho: string }[];
   arquivos?: { rotulo: string; url: string }[]; // PDF e outros arquivos com link temporário
+}
+
+/** Se o texto tiver um código de vistoria (REVIST-2026-00489, ou "revist 489", "código 489"), devolve os ids das
+ *  vistorias com esse código (pela revisão e pelo agendamento), com o login da pessoa. Sem código no texto: null (a busca
+ *  segue pelo endereço). */
+export async function vistoriasPorCodigo(token: string, texto: string): Promise<string[] | null> {
+  const cods = codigosDoTexto(texto);
+  if (!cods.length) return null;
+  const lista = cods.map((c) => `"${encodeURIComponent(c)}"`).join(",");
+  const ids = new Set<string>();
+  for (const r of (await consultar(token, `rv_revisoes?select=vistoria_id&codigo_rv=in.(${lista})&limit=5`)) as { vistoria_id: string }[]) ids.add(r.vistoria_id);
+  const ag = (await consultar(token, `portal_agenda?select=id&codigo_rv=in.(${lista})&limit=5`)) as { id: string }[];
+  if (ag.length) for (const v of (await consultar(token, `app_vistorias?select=id&agenda_id=in.(${ag.map((a) => `"${encodeURIComponent(a.id)}"`).join(",")})&limit=10`)) as { id: string }[]) ids.add(v.id);
+  return [...ids];
+}
+
+/** Agendamentos com o código (para quem não vê a vistoria ainda, como a imobiliária antes da liberação). */
+export async function agendamentosPorCodigo(token: string, texto: string): Promise<Record<string, unknown>[] | null> {
+  const cods = codigosDoTexto(texto);
+  if (!cods.length) return null;
+  return (await consultar(token, `portal_agenda?select=id,dia,inicio,tipo,imovel,cidade,empresa,vist_nome,codigo_rv&codigo_rv=in.(${cods.map((c) => `"${encodeURIComponent(c)}"`).join(",")})&limit=5`)) as Record<string, unknown>[];
+}
+
+export { horaDe };
+
+/** Vistorias pelo endereço: primeiro o filtro do banco; se não achar (acento, vírgula, ordem das palavras), confere sem
+ *  acento nas mais recentes que a pessoa pode ver. */
+export async function vistoriasPorEndereco(token: string, texto: string, select: string, limite = 8): Promise<Record<string, unknown>[]> {
+  const l = (await consultar(token, `app_vistorias?select=${select}&endereco=ilike.${termoBusca(texto)}&order=atualizado_em.desc&limit=${limite}`)) as Record<string, unknown>[];
+  if (l.length) return l;
+  const ps = palavrasBusca(texto);
+  if (!ps.length) return [];
+  const todas = (await consultar(token, `app_vistorias?select=${select.includes("endereco") ? select : select + ",endereco"}&order=atualizado_em.desc&limit=800`)) as Record<string, unknown>[];
+  return todas.filter((v) => combina(ps, String(v.endereco ?? ""))).slice(0, limite);
+}
+
+/** Consulta por lista de ids em lotes de 100 (lista longa estoura o endereço ou o tempo). Um lote que falhar não derruba
+ *  os outros: `falhou` avisa que a resposta pode estar incompleta. */
+export async function consultarPorIds(token: string, tabela: string, select: string, campo: string, ids: string[], extra = "", aspas = true): Promise<{ linhas: Record<string, unknown>[]; falhou: boolean }> {
+  const linhas: Record<string, unknown>[] = [];
+  const antes = falhasDe(token);
+  for (const caminho of caminhosPorIds(tabela, select, campo, ids, extra, aspas)) linhas.push(...((await consultar(token, caminho)) as Record<string, unknown>[]));
+  return { linhas, falhou: falhasDe(token) > antes };
 }
