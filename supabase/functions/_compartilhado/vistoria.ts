@@ -9,7 +9,7 @@
 import { tipoSemReparoNoTexto, tirarReparoDaEntrada } from "./sem_reparo_entrada.ts";
 import { blocoPadraoImob, termosDoPadrao } from "./padrao_imob.ts";
 import { chamarAnthropic, ehFalha, falha, type FalhaIa, MODELO, sha256Curto, textoBruto, type Uso, usoDe } from "./anthropic.ts";
-import { gravarCacheComparar, HAIKU, lerCacheComparar, modeloPara, type Origem, politicaIa, registrarCusto, sha256Hex } from "./custos.ts";
+import { gravarCacheComparar, HAIKU, lerCacheComparar, modeloPara, type Origem, politicaIa, registrarCusto, type Rota, sha256Hex } from "./custos.ts";
 
 export { MODELO };
 export const TIMEOUT_MS = 50_000;
@@ -257,6 +257,8 @@ export interface Pedido {
   notaFotos?: string;
   /** Bloco pronto com o inventário do ambiente para este item (painel-ia/inventario.ts: blocoInventarioItem). */
   inventario?: string;
+  /** Instruções extras do servidor (painel-ia: leitura de peças sanitárias, peça essencial sem item, nova passada). */
+  reforco?: string;
 }
 
 export interface Alteracao {
@@ -575,6 +577,7 @@ export function montarMensagem(p: Pedido): string {
   if (padraoImob) linhas.push(padraoImob);
   if (p.coresLocador) linhas.push(p.coresLocador);
   if (p.inventario) linhas.push(p.inventario);
+  if (p.reforco) linhas.push(p.reforco);
   const nFotos = p.imagensServidor?.length ?? p.fotos.length;
 
   if (p.modo === "corrigir") {
@@ -745,6 +748,10 @@ export interface Contexto {
   origem?: Origem;
   /** Teto de tempo do pedido à IA (padrão TIMEOUT_MS). O servidor passa o que cabe no orçamento da chamada. */
   timeoutMs?: number;
+  /** Rota do modelo no lugar da do modo (painel-ia: "descrever_painel", o modelo mais forte). */
+  rota?: Rota;
+  /** Esforço de raciocínio no lugar do padrão do modo. */
+  esforco?: "low" | "medium" | "high";
 }
 
 /** Fotos mandadas à IA no modo corrigir (o texto é o principal; as fotos só conferem). O pedido aceita até 8. */
@@ -867,7 +874,7 @@ export function dicaVazamento(texto: string, tipo: TipoVistoria): string | null 
 /** Modos descrever e corrigir. */
 export async function executarItem(chave: string, original: Pedido, ctx: Contexto = {}): Promise<Resultado | FalhaIa> {
   const pol = await politicaIa();
-  const modelo = modeloPara(pol, original.modo);
+  const modelo = modeloPara(pol, ctx.rota ?? original.modo);
   const minimo = pol.modo_efetivo === "minimo";
 
   // Corrigir texto curtíssimo sem fotos: não vale uma chamada (o app já não manda a correção automática disso).
@@ -914,7 +921,7 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
     modelo,
     system: SYSTEM,
     esquema: ESQUEMA,
-    esforco: modelo === HAIKU ? "low" : ESFORCO[pedido.modo],
+    esforco: ctx.esforco ?? (modelo === HAIKU ? "low" : ESFORCO[pedido.modo]),
     // Corrigir só texto no Haiku: sem raciocínio longo (a resposta gastava ~5x mais tokens do que o texto corrigido).
     // Com fotos ou nos outros modelos, o raciocínio continua. A revisão do painel confere tudo de novo depois.
     pensamento: modelo === HAIKU && pedido.modo === "corrigir" && !pedido.fotos.length ? "desligado" : undefined,
@@ -929,7 +936,7 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
   const ms = Date.now() - inicio;
   // Para conferir o cache nos logs: cache_read_input_tokens > 0 = acerto.
   if (dados.usage) console.log("uso", pedido.modo, pedido.tipoVistoria, modelo, `${ms}ms`, JSON.stringify(dados.usage));
-  await registrarCusto({ origem: ctx.origem ?? "app", rota: pedido.modo, modelo, modo: pol.modo_efetivo, dados, ms });
+  await registrarCusto({ origem: ctx.origem ?? "app", rota: ctx.rota ?? pedido.modo, modelo, modo: pol.modo_efetivo, dados, ms });
   if (dados.stop_reason === "refusal") {
     return falha(502, pedido.modo === "corrigir"
       ? "A IA não conseguiu corrigir este texto. Revise à mão."

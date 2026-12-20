@@ -108,3 +108,21 @@ test("inventário do item: o item que é o objeto recebe a contagem; objeto de o
   assert.deepEqual(l.map((x) => [x.chave, x.papel]), [["vaso_sanitario", "este_item"]]);
   assert.equal(blocoInventarioItem([]), "");
 });
+
+// ---- força máxima: seção de peças sem item e peças não citadas ----
+import { pecasNaoCitadas, SECAO_PECAS } from "./inventario.ts";
+
+test("a seção 'peças sem item' não esconde a falta do item; peça vista e não citada é detectada", () => {
+  const vistos: Visto[] = [{ chave: "vaso_sanitario", fonte: "inventario", confianca: 0.95, itemId: "s", fotoIndice: 4, descricao: "" }];
+  const r = avaliarAmbiente("amb", "Banheiro", [{ id: "s", nome: "Piso", texto: `Granilite cinza em bom estado.\n\n${SECAO_PECAS} vaso sanitário comum de louça branca.` }], vistos);
+  assert.ok(r.achados.some((a) => a.tipo === "item_faltando"), "continua apontando que falta o item do vaso");
+  const itens = [{ id: "s", nome: "Piso" }, { id: "g", nome: "Pia e gabinete" }];
+  const vs: Visto[] = [
+    { chave: "ralo", fonte: "inventario", confianca: 0.9, itemId: "s", fotoIndice: 2, descricao: "" },
+    { chave: "torneira", fonte: "inventario", confianca: 0.9, itemId: "g", fotoIndice: 0, descricao: "" },
+    { chave: "gabinete", fonte: "inventario", confianca: 0.9, itemId: "g", fotoIndice: 1, descricao: "" },
+  ];
+  assert.deepEqual(pecasNaoCitadas(inventarioDoItem("s", "Piso", itens, vs), "Granilite cinza em bom estado."), ["ralo"]);
+  assert.deepEqual(pecasNaoCitadas(inventarioDoItem("s", "Piso", itens, vs), "Granilite cinza com ralo redondo."), []);
+  assert.deepEqual(pecasNaoCitadas(inventarioDoItem("g", "Pia e gabinete", itens, vs), "Pia de louça branca de coluna."), ["gabinete", "torneira"]);
+});

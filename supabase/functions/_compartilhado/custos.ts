@@ -21,7 +21,10 @@ export type Rota =
   | "nova_conversa_dificil"
   // Inventário do ambiente na revisão geral (painel-ia): todas as fotos do ambiente em miniatura, lista o que aparece
   // (vaso, box, tomadas, eletrodomésticos…) para comparar com os itens e os textos. Modelo intermediário (decisão do Tiago, 20/12/2026).
-  | "painel_inventario";
+  | "painel_inventario"
+  // Correção por foto no painel (completar_lote, "Descrever com IA") e texto proposto pela revisão para item sem texto:
+  // capacidade máxima (Tiago, 20/12/2026: "No painel, ela precisa usar a capacidade máxima nesses casos").
+  | "descrever_painel";
 export type ModoIa = "economico" | "completo" | "minimo";
 
 export const HAIKU = "claude-haiku-5-5";
@@ -45,6 +48,7 @@ export const MODELOS_ECONOMICO: Record<Rota, string> = {
   intel: HAIKU,
   nova_conversa: SONNET,
   nova_conversa_dificil: OPUS,
+  descrever_painel: OPUS, // o modelo mais forte (Tiago, 20/12/2026); muda aqui ou em rv_ajustes.ia_modelos
   painel_inventario: SONNET, // modelo intermediário (decisão do Tiago, 20/12/2026: "Intermediário em tudo"); muda aqui ou em rv_ajustes.ia_modelos
 };
 

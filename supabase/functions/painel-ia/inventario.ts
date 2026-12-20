@@ -13,6 +13,16 @@ export function semAcentoInv(s: string): string {
   return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
+/** Começo do parágrafo com as peças essenciais sem item próprio que a correção por foto escreve no item das fotos
+ *  (leitura.ts). As regras de "falta o item" ignoram este trecho, para a falta do item continuar apontada. */
+export const SECAO_PECAS = "Peças sem item próprio vistas nas fotos:";
+
+/** O texto sem o parágrafo de SECAO_PECAS. */
+export function semSecaoPecas(texto: string): string {
+  const i = texto.indexOf(SECAO_PECAS);
+  return i < 0 ? texto : texto.slice(0, i).trimEnd();
+}
+
 export interface ObjetoCatalogo {
   chave: string;
   /** Nome no apontamento (português, minúsculas). */
@@ -225,7 +235,7 @@ export function avaliarAmbiente(ambienteId: string, nomeAmb: string, itens: Item
   const avisos: string[] = [];
   const amb = semAcentoInv(nomeAmb).trim();
   const nomes = itens.map((i) => semAcentoInv(i.nome));
-  const textos = itens.map((i) => semAcentoInv(i.texto));
+  const textos = itens.map((i) => semAcentoInv(semSecaoPecas(i.texto)));
   const porChave = new Map<string, Visto[]>();
   for (const v of vistos) if (objetoDe(v.chave)) porChave.set(v.chave, [...(porChave.get(v.chave) ?? []), v]);
   const faltaNoTexto = new Map<string, { obj: ObjetoCatalogo; v: Visto }[]>(); // por item hospedeiro
@@ -365,4 +375,11 @@ export function blocoInventarioItem(linhas: LinhaInvItem[]): string {
     ...linhas.map(txt),
     "Regras do inventário: só escreva o que as fotos DESTE item mostram; o inventário nunca melhora estado, nunca tira defeito, dano, reparo ou quantidade do texto, e não informa funcionamento.",
   ].join("\n");
+}
+
+/** Peças vistas nas fotos DESTE item (que pertencem a ele) e que o texto não cita: sinal de que a passada ficou fraca. */
+export function pecasNaoCitadas(linhas: LinhaInvItem[], texto: string): string[] {
+  const t = semAcentoInv(semSecaoPecas(texto));
+  return linhas.filter((l) => !l.duvida && l.fotosDoItem.length > 0 && (l.papel === "descrever_aqui" || l.papel === "este_item")
+    && !objetoDe(l.chave)!.termos.test(t)).map((l) => l.nome);
 }
