@@ -290,3 +290,79 @@ export function juntarComRegras<T extends { tipo: string; ambiente_id?: string |
   // a regra do vaso grava "faltou_descrever" desde 20/12/2026 (não trava a liberação); "item_faltando" = revisões antigas
   return regras.filter((r) => !((r.tipo === "item_faltando" || r.tipo === "faltou_descrever") && r.ambiente_id && vasoComFoto.has(r.ambiente_id) && /vaso sanit/i.test(r.descricao)));
 }
+
+// ---------------------------------------------------------------------------
+// Inventário no texto do item (Tiago, 20/12/2026): a correção por foto e o texto da revisão recebem a lista do que
+// aparece no ambiente, para o texto não esquecer peça (vaso, box, ar-condicionado…). A lista NÃO autoriza escrever o
+// que as fotos do item não mostram: cada objeto vem marcado com onde foi visto.
+
+export interface LinhaInvItem {
+  chave: string;
+  nome: string;
+  /** "este_item": o item é o próprio objeto; "outro_item": tem item próprio em outro item do ambiente;
+   *  "descrever_aqui": este item é onde o objeto é descrito (Paredes para tomadas…); "sem_item": não tem item. */
+  papel: "este_item" | "outro_item" | "descrever_aqui" | "sem_item";
+  /** Posições (começando em 0) das fotos DESTE item que mostram o objeto. */
+  fotosDoItem: number[];
+  /** Visto neste item (com ou sem o número da foto: os avisos do item às vezes não dizem a foto). */
+  noItem: boolean;
+  /** Nomes dos outros itens em cujas fotos o objeto aparece. */
+  emOutros: string[];
+  /** Nome do item próprio, quando papel = outro_item. */
+  itemProprio?: string;
+  duvida: boolean;
+}
+
+/** O que o inventário do ambiente diz sobre ESTE item. Só objetos com confiança de aviso para cima. */
+export function inventarioDoItem(itemId: string, nomeItem: string, itensAmb: { id: string; nome: string }[], vistos: Visto[]): LinhaInvItem[] {
+  const nome = semAcentoInv(nomeItem);
+  const nomeDe = (id: string | null) => itensAmb.find((i) => i.id === id)?.nome ?? "";
+  const porChave = new Map<string, Visto[]>();
+  for (const v of vistos) if (objetoDe(v.chave) && v.confianca >= CONF_AVISO) porChave.set(v.chave, [...(porChave.get(v.chave) ?? []), v]);
+  const out: LinhaInvItem[] = [];
+  for (const obj of CATALOGO) {
+    const vs = porChave.get(obj.chave);
+    if (!vs) continue;
+    const fotosDoItem = [...new Set(vs.filter((v) => v.itemId === itemId && v.fotoIndice != null).map((v) => v.fotoIndice!))].sort((a, b) => a - b);
+    const noItem = vs.some((v) => v.itemId === itemId);
+    const emOutros = [...new Set(vs.filter((v) => v.itemId && v.itemId !== itemId).map((v) => nomeDe(v.itemId)).filter(Boolean))];
+    const duvida = Math.max(...vs.map((v) => v.confianca)) < CONF_APONTAR;
+    let papel: LinhaInvItem["papel"];
+    let itemProprio: string | undefined;
+    if (obj.itemProprio.test(nome)) papel = "este_item";
+    else {
+      const proprio = itensAmb.find((i) => i.id !== itemId && obj.itemProprio.test(semAcentoInv(i.nome)));
+      if (proprio) { papel = "outro_item"; itemProprio = proprio.nome; }
+      else if (obj.hospedeiros?.test(nome)) papel = "descrever_aqui";
+      else papel = "sem_item";
+    }
+    // o que não aparece nas fotos deste item e não é deste item não ajuda o texto: fica de fora
+    if (!noItem && papel !== "este_item" && papel !== "descrever_aqui") continue;
+    out.push({ chave: obj.chave, nome: obj.nome, papel, fotosDoItem, noItem, emOutros, ...(itemProprio ? { itemProprio } : {}), duvida });
+  }
+  return out;
+}
+
+/** Bloco do prompt com o inventário do ambiente para ESTE item ("" quando não há nada que ajude). */
+export function blocoInventarioItem(linhas: LinhaInvItem[]): string {
+  if (!linhas.length) return "";
+  const fotos = (l: LinhaInvItem) => l.fotosDoItem.length ? `${l.fotosDoItem.length === 1 ? "foto" : "fotos"} ${l.fotosDoItem.map((k) => k + 1).join(", ")} deste item`
+    : l.noItem ? "fotos deste item (sem o número da foto)" : "";
+  const onde = (l: LinhaInvItem) => [fotos(l), l.emOutros.length ? `fotos de ${l.emOutros.join(", ")}` : ""].filter(Boolean).join("; ") || "fotos do ambiente";
+  const txt = (l: LinhaInvItem) => {
+    const d = l.duvida ? " (talvez; confira nas fotos)" : "";
+    switch (l.papel) {
+      case "este_item": return `- ${l.nome}: é este item (visto em ${onde(l)})${d}. Use para contar e descrever as peças que as fotos deste item mostram.`;
+      case "descrever_aqui": return l.noItem || l.emOutros.length === 0
+        ? `- ${l.nome}: visto em ${onde(l)}${d}. É descrito neste item: se as fotos deste item mostram, descreva (quantidade e estado pelo que se vê).`
+        : `- ${l.nome}: visto só em ${onde(l)}${d}. É descrito neste item, mas só escreva se as fotos deste item mostrarem; senão, avise em "avisos".`;
+      case "outro_item": return `- ${l.nome}: aparece em ${onde(l)}${d}, mas tem item próprio ("${l.itemProprio}"): NÃO descreva neste texto.`;
+      default: return `- ${l.nome}: aparece em ${onde(l)}${d} e a vistoria não tem item para ele: NÃO descreva neste texto; ponha em "avisos" que precisa de item próprio, com o número da foto.`;
+    }
+  };
+  return [
+    "INVENTÁRIO DO AMBIENTE (o que a revisão viu nas fotos do ambiente inteiro; serve para você não esquecer peça):",
+    ...linhas.map(txt),
+    "Regras do inventário: só escreva o que as fotos DESTE item mostram; o inventário nunca melhora estado, nunca tira defeito, dano, reparo ou quantidade do texto, e não informa funcionamento.",
+  ].join("\n");
+}

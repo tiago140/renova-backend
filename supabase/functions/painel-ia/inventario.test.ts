@@ -69,3 +69,42 @@ test("o vaso da regra do banheiro (sem foto) dá lugar ao do inventário (com fo
     { tipo: "faltou_descrever", ambiente_id: "amb", descricao: "Banheiro › Torneira: falta a marca do aparelho (texto e campo marca)." }];
   assert.equal(juntarComRegras(novas, r.achados).length, 1, "só o do vaso sai; o da marca fica");
 });
+
+// ---- inventário no texto do item ----
+import { blocoInventarioItem, inventarioDoItem } from "./inventario.ts";
+
+test("inventário do item: Paredes recebe a tomada vista nela; vaso sem item vai para avisos; box com item próprio não entra", () => {
+  const itens = [{ id: "p", nome: "Paredes" }, { id: "s", nome: "Piso" }, { id: "b", nome: "Box" }];
+  const vistos: Visto[] = [
+    { chave: "tomada", fonte: "inventario", confianca: 0.9, itemId: "p", fotoIndice: 2, descricao: "" },
+    { chave: "vaso_sanitario", fonte: "inventario", confianca: 0.95, itemId: "p", fotoIndice: 5, descricao: "" },
+    { chave: "box", fonte: "inventario", confianca: 0.9, itemId: "p", fotoIndice: 6, descricao: "" },
+    { chave: "luminaria", fonte: "inventario", confianca: 0.9, itemId: "s", fotoIndice: 1, descricao: "" }, // só no Piso
+    { chave: "espelho", fonte: "veredito", confianca: 0.3, itemId: "p", fotoIndice: 1, descricao: "" }, // fraco demais
+  ];
+  const l = inventarioDoItem("p", "Paredes", itens, vistos);
+  const por = new Map(l.map((x) => [x.chave, x]));
+  assert.equal(por.get("tomada")?.papel, "descrever_aqui");
+  assert.deepEqual(por.get("tomada")?.fotosDoItem, [2]);
+  assert.equal(por.get("vaso_sanitario")?.papel, "sem_item");
+  assert.equal(por.get("box")?.papel, "outro_item");
+  assert.equal(por.get("luminaria")?.papel, "descrever_aqui", "luminária é descrita em Paredes ou Teto");
+  assert.ok(!por.has("espelho"));
+  const b = blocoInventarioItem(l);
+  assert.match(b, /tomadas: visto em foto 3 deste item/);
+  assert.match(b, /vaso sanitário: .*NÃO descreva neste texto; ponha em "avisos"/);
+  assert.match(b, /box: .*item próprio \("Box"\)/);
+  assert.match(b, /luminária: visto só em fotos de Piso.*só escreva se as fotos deste item mostrarem/);
+  assert.match(b, /nunca melhora estado, nunca tira defeito/);
+});
+
+test("inventário do item: o item que é o objeto recebe a contagem; objeto de outro item sem foto aqui não entra", () => {
+  const itens = [{ id: "v", nome: "Vaso sanitário" }, { id: "s", nome: "Piso" }];
+  const vistos: Visto[] = [
+    { chave: "vaso_sanitario", fonte: "inventario", confianca: 0.9, itemId: "s", fotoIndice: 0, descricao: "" },
+    { chave: "geladeira", fonte: "inventario", confianca: 0.9, itemId: "s", fotoIndice: 3, descricao: "" },
+  ];
+  const l = inventarioDoItem("v", "Vaso sanitário", itens, vistos);
+  assert.deepEqual(l.map((x) => [x.chave, x.papel]), [["vaso_sanitario", "este_item"]]);
+  assert.equal(blocoInventarioItem([]), "");
+});
