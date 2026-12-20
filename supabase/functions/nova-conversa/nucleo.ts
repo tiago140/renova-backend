@@ -151,3 +151,26 @@ export async function consultarPorIds(token: string, tabela: string, select: str
   for (const caminho of caminhosPorIds(tabela, select, campo, ids, extra, aspas)) linhas.push(...((await consultar(token, caminho)) as Record<string, unknown>[]));
   return { linhas, falhou: falhasDe(token) > antes };
 }
+
+/** CEP e bairro pelo serviço público ViaCEP: com CEP, devolve rua, bairro, cidade e UF; sem CEP, procura pela rua na cidade.
+ *  Só preenche o que faltar; qualquer falha devolve vazio (a NOVA então pergunta). */
+export async function completarEndereco(im: { cep?: string; logradouro?: string; bairro?: string; cidade?: string; uf?: string }): Promise<{ cep?: string; bairro?: string; logradouro?: string; cidade?: string; uf?: string }> {
+  const ok = (r: Response) => r.ok ? r.json().catch(() => null) : null;
+  try {
+    const cep = String(im.cep ?? "").replace(/\D/g, "");
+    if (cep.length === 8) {
+      const j = await ok(await fetch(`https://viacep.com.br/ws/${cep}/json/`, { signal: AbortSignal.timeout(4000) }));
+      if (j && !j.erro) return { cep, bairro: j.bairro || undefined, logradouro: j.logradouro || undefined, cidade: j.localidade || undefined, uf: j.uf || undefined };
+      return {};
+    }
+    const rua = String(im.logradouro ?? "").replace(/[^\p{L}\p{N} ]/gu, " ").trim(), cidade = String(im.cidade ?? "").trim(), uf = String(im.uf ?? "SP").trim().slice(0, 2);
+    if (rua.length < 3 || cidade.length < 3) return {};
+    const l = await ok(await fetch(`https://viacep.com.br/ws/${encodeURIComponent(uf)}/${encodeURIComponent(cidade)}/${encodeURIComponent(rua)}/json/`, { signal: AbortSignal.timeout(4000) }));
+    if (!Array.isArray(l) || !l.length) return {};
+    // vários CEPs na mesma rua (trechos): só usa se todos forem do mesmo bairro; o CEP só se houver um único
+    const bairros = [...new Set(l.map((x: { bairro?: string }) => x.bairro).filter(Boolean))];
+    return { cep: l.length === 1 ? String(l[0].cep).replace(/\D/g, "") : undefined, bairro: bairros.length === 1 ? String(bairros[0]) : undefined };
+  } catch {
+    return {};
+  }
+}

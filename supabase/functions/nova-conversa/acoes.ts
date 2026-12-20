@@ -2,7 +2,7 @@
 // Molde único: a IA PROPÕE (nada é gravado) -> a pessoa clica Confirmar -> executarConfirmado chama a função do banco
 // com o token DELA -> o resultado é registrado em rv_nova_acoes. A NOVA nunca escreve em tabela do sistema.
 import { POLITICAS } from "./politicas.ts";
-import { chamarRpc, consultar, vistoriasPorEndereco, ehUuid, garantiaCodigo, gravar, horarioAgendamento, horaDe, semAcento, semDadoPessoal, termo, vistoriasPorCodigo, consultarPorIds, type Proposta, type Quem } from "./nucleo.ts";
+import { chamarRpc, consultar, vistoriasPorEndereco, ehUuid, garantiaCodigo, gravar, horarioAgendamento, horaDe, semAcento, semDadoPessoal, termo, vistoriasPorCodigo, consultarPorIds, completarEndereco, type Proposta, type Quem } from "./nucleo.ts";
 import { chavesCodigo, codigosDoTexto, dataFalada, metragem, mobiliaCodigo, nomesParecidos, simNao, tipoImovel, tipoVistoria } from "./normalizar.ts";
 import { ESPECIAIS } from "./acoes_mais.ts";
 
@@ -49,7 +49,49 @@ export async function proporAgendamento(token: string, acao: Obj): Promise<Propo
   if (!im || !String(im.logradouro ?? "").trim() || !String(im.cidade ?? "").trim()) return { texto: "Falta o endereço completo (rua, número, bairro e cidade)." };
   const a = await acharImob(token, String(acao.texto ?? ""));
   if (!a.imob) return { texto: a.erro! };
-  const dados: Record<string, unknown> = { tipo, dia: d.dia, imovel: { logradouro: im.logradouro, numero: im.numero ?? "", complemento: im.complemento ?? "", bairro: im.bairro ?? "", cidade: im.cidade, uf: im.uf ?? "SP" } };
+  // cadastro do imóvel completo ANTES do Confirmar (o banco recusa agendar imóvel incompleto): acha o imóvel já cadastrado,
+  // completa CEP e bairro pelo ViaCEP e pergunta, de uma vez, só o que ainda faltar
+  const imovel: Record<string, unknown> = { logradouro: String(im.logradouro).trim(), numero: String(im.numero ?? "").trim(), complemento: im.complemento ?? "", bairro: String(im.bairro ?? "").trim(), cidade: String(im.cidade).trim(), uf: String(im.uf ?? "SP").trim().toUpperCase().slice(0, 2), cep: String(im.cep ?? d.cep ?? "").replace(/\D/g, "") };
+  const tImovel = tipoImovel(im.tipo ?? d.tipo_imovel);
+  if (tImovel) imovel.tipo = tImovel;
+  if (!imovel.cep || !imovel.bairro) {
+    const v = await completarEndereco(imovel as { cep?: string; logradouro?: string; bairro?: string; cidade?: string; uf?: string });
+    if (!imovel.cep && v.cep) imovel.cep = v.cep;
+    if (!imovel.bairro && v.bairro) imovel.bairro = v.bairro;
+  }
+  let imovelId = "";
+  let faltasCadastro: string[] | null = null;
+  const achados = await chamarRpc(token, "rv_rescisao_imoveis", { p_imob: a.imob.id, p_busca: `${imovel.logradouro} ${imovel.numero}`.trim() });
+  // só usa o imóvel já cadastrado quando não há dúvida: mesmo número (com dígitos) e, havendo complemento (apto, bloco),
+  // o mesmo complemento; mais de um candidato = não escolhe (o banco acha o imóvel pelo endereço completo, com complemento)
+  const norm = (t: unknown) => semAcento(String(t ?? "")).replace(/\b(apartamento|apto|ap|bloco|bl|casa|sala|conjunto|cj|lote|unidade|un)\b\.?/g, (m) => m.slice(0, 2)).replace(/[^a-z0-9]/g, "");
+  const numN = semAcento(String(imovel.numero ?? "")).replace(/[^a-z0-9]/g, "");
+  const numDig = /\d/.test(numN) ? numN : "";
+  const rua = (t: unknown) => semAcento(String(t ?? "")).replace(/^(rua|r|avenida|av|travessa|tv|alameda|al|estrada|rodovia|praca)\.?\s+/, "").replace(/[^a-z0-9]/g, "");
+  const ruaN = rua(imovel.logradouro);
+  const compl = norm(imovel.complemento);
+  // comparação exata pelos campos do cadastro (não pelo texto): mesma rua, mesmo número e mesmo complemento (vazio = vazio)
+  const candidatos = numDig ? (Array.isArray(achados.dado) ? achados.dado as Obj[] : []).filter((i) =>
+    semAcento(String(i.numero ?? "")).replace(/[^a-z0-9]/g, "") === numDig && ruaN.length >= 1 &&
+    (rua(i.logradouro) === ruaN || (ruaN.length >= 4 && (rua(i.logradouro).includes(ruaN) || ruaN.includes(rua(i.logradouro))))) &&
+    semAcento(String(i.cidade ?? "")) === semAcento(String(imovel.cidade ?? ""))) : [];
+  const porCompl = candidatos.filter((i) => norm(i.complemento) === compl);
+  const mesmo = porCompl.length === 1 ? porCompl[0] : undefined;
+  if (mesmo?.id) {
+    imovelId = String(mesmo.id);
+    const f = await chamarRpc(token, "rv_imovel_faltas", { p_imovel: imovelId });
+    if (f.ok && Array.isArray(f.dado)) faltasCadastro = f.dado as string[];
+    else if (!mesmo.incompleto) faltasCadastro = [];
+  }
+  const tem = (campo: string) => ({
+    "CEP": String(imovel.cep ?? "").length === 8, "rua": !!imovel.logradouro, "número": !!imovel.numero, "bairro": !!imovel.bairro, "cidade": !!imovel.cidade, "UF": String(imovel.uf ?? "").length === 2,
+    "tipo do imóvel": !!imovel.tipo, "área (m²)": Number(d.m2) > 0, "mobília": !!d.mobilia, "planejados (tem ou não)": typeof d.planejados === "boolean",
+  } as Record<string, boolean>)[campo] ?? false;
+  const exigidos = ["CEP", "rua", "número", "bairro", "cidade", "UF", "tipo do imóvel", "área (m²)", "mobília", "planejados (tem ou não)"];
+  // imóvel novo: tudo é exigido; imóvel cadastrado: só o que o cadastro dele ainda não tem
+  const faltam = (faltasCadastro ?? exigidos).filter((c) => !tem(c));
+  if (faltam.length) return { texto: `Para agendar, o cadastro do imóvel precisa estar completo. Falta: ${faltam.join(", ")}.${imovel.cep && !im.cep ? ` (CEP ${imovel.cep} achado pelo endereço; confirme com a pessoa.)` : ""}${imovel.bairro && !im.bairro ? ` (Bairro ${imovel.bairro} achado pelo CEP.)` : ""} Pergunte tudo isso de uma vez só, numa frase natural (tipo do imóvel: apartamento, casa, sobrado, comercial, terreno ou outro). Não proponha o agendamento antes.` };
+  const dados: Record<string, unknown> = { tipo, dia: d.dia, imovel, ...(imovelId ? { imovel_id: imovelId } : {}) };
   for (const k of ["m2", "mobilia", "planejados", "inquilino", "locador", "obs", "chaves_local"]) if (d[k] !== undefined && d[k] !== null && d[k] !== "") dados[k] = d[k];
   // horário e garantia no formato que o banco aceita (não acompanhada = manhã ou tarde; saída = sempre acompanhada)
   const hr = horarioAgendamento(tipo, d.acompanhada, d.hora ?? d.periodo);
@@ -59,7 +101,8 @@ export async function proporAgendamento(token: string, acao: Obj): Promise<Propo
   if (gar === null) return { texto: "Não reconheci a garantia locatícia. Pergunte qual é: fiança (seguro fiança), caução, fiador, título de capitalização, CredAluga, Loft, CredPago, garantidora ou sem garantia." };
   if (gar) dados.garantia = gar;
   if (tipo === "ENTRADA" && !gar) return { texto: "Vistoria de entrada exige a garantia locatícia (ou sem garantia). Pergunte qual é." };
-  const resumo = `Agendar ${tipo}${hr.acompanhada ? " acompanhada" : ""} em ${dataBr(String(d.dia))} ${hr.rotulo} · ${im.logradouro}${im.numero ? ", " + im.numero : ""}${im.bairro ? " - " + im.bairro : ""}, ${im.cidade} · ${a.imob.nome}`;
+  const cepAchado = imovel.cep && !String(im.cep ?? d.cep ?? "").replace(/\D/g, "") ? ` (CEP ${imovel.cep} achado pelo endereço, confira)` : "";
+  const resumo = `Agendar ${tipo}${hr.acompanhada ? " acompanhada" : ""} em ${dataBr(String(d.dia))} ${hr.rotulo} · ${imovel.logradouro}${imovel.numero ? ", " + imovel.numero : ""}${imovel.bairro ? " - " + imovel.bairro : ""}, ${imovel.cidade}${cepAchado} · ${a.imob.nome}`;
   return { texto: `Proposta pronta: ${resumo}. Nada foi gravado ainda. Peça a confirmação em uma frase; o botão Confirmar aparece para a pessoa.`,
     confirmar: { acao: "agendar", args: { p_imob_id: a.imob.id, p_dados: dados }, resumo, rotulo: "Confirmar agendamento" }, abrir: [{ rotulo: "Abrir a agenda", caminho: "/agenda" }] };
 }
