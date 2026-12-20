@@ -124,6 +124,10 @@ const TIPO_ACHADO_GARANTIA = "garantia";
 const TEXTO_PROPOSTO = { ligado: true, exigirAceitar: false };
 // D3. Gravidade da regra do banheiro sem vaso (sem foto). "alta" trava a liberação automática até alguém resolver.
 const GRAVIDADE_BANHEIRO_SEM_VASO: "alta" | "media" | "baixa" = "media"; // Tiago (20/12/2026): só aponta, não trava a liberação
+//     O tipo também conta: apontamento de regra com tipo em ia_regua_alto.pessoa_regra (item_faltando, sem_texto…) trava
+//     em qualquer gravidade. Por isso a regra do vaso grava "faltou_descrever" (não trava; o texto continua "falta o vaso").
+//     O inventário (origem "ia") só trava em gravidade "alta" com tipo em ia_regua_alto.bloqueia: com "media", não trava.
+const TIPO_BANHEIRO_SEM_VASO = "faltou_descrever";
 const FOLGA_INVENTARIO_MS = 30_000;
 const INVENTARIO_PEDIDO_MIN_MS = 20_000;
 const BUCKET = "vistorias";
@@ -1759,7 +1763,11 @@ function regras(v: Vistoria, entrada: Vistoria | null, fotos: Map<string, FotoIt
       const citaVaso = doAmb.some((i) => /\b(vaso|bacia)\b|^sanitario/.test(
         semAcento(`${texto(i.nome)} ${vigentes.get(texto(i.id)) ?? texto(i.descricao)} ${texto(i.ficha)}`)));
       if (!citaVaso) {
-        achados.push({ origem: "regra", tipo: "item_faltando", gravidade: GRAVIDADE_BANHEIRO_SEM_VASO, ambiente_id: texto(a.id),
+        // Tipo "faltou_descrever" (Tiago, 20/12/2026: falta de peça só aponta, não trava a liberação). Com "item_faltando"
+        // travaria em qualquer gravidade: rv_ia_avaliar_liberacao manda para pessoa todo apontamento de regra cujo tipo
+        // está em rv_ajustes.ia_regua_alto.pessoa_regra, e item_faltando está lá. faltou_descrever não está em
+        // pessoa_regra nem em bloqueia.
+        achados.push({ origem: "regra", tipo: TIPO_BANHEIRO_SEM_VASO, gravidade: GRAVIDADE_BANHEIRO_SEM_VASO, ambiente_id: texto(a.id),
                        descricao: `${nomeAmb(a)}: falta o vaso sanitário (nenhum item nem descrição cita o vaso).` });
       }
     }

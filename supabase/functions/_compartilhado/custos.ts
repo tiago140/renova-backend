@@ -45,7 +45,7 @@ export const MODELOS_ECONOMICO: Record<Rota, string> = {
   intel: HAIKU,
   nova_conversa: SONNET,
   nova_conversa_dificil: OPUS,
-  painel_inventario: SONNET, // decisão do Tiago pendente (custo): trocar aqui ou em rv_ajustes.ia_modelos
+  painel_inventario: SONNET, // modelo intermediário (decisão do Tiago, 20/12/2026: "Intermediário em tudo"); muda aqui ou em rv_ajustes.ia_modelos
 };
 
 export interface Limiares {

@@ -287,5 +287,6 @@ export function juntarComRegras<T extends { tipo: string; ambiente_id?: string |
   regras: T[], inv: { tipo: string; ambiente_id?: string | null; evidencia?: unknown }[],
 ): T[] {
   const vasoComFoto = new Set(inv.filter((a) => a.tipo === "item_faltando" && (a.evidencia as { objeto?: string } | undefined)?.objeto === "vaso_sanitario").map((a) => a.ambiente_id));
-  return regras.filter((r) => !(r.tipo === "item_faltando" && r.ambiente_id && vasoComFoto.has(r.ambiente_id) && /vaso sanit/i.test(r.descricao)));
+  // a regra do vaso grava "faltou_descrever" desde 20/12/2026 (não trava a liberação); "item_faltando" = revisões antigas
+  return regras.filter((r) => !((r.tipo === "item_faltando" || r.tipo === "faltou_descrever") && r.ambiente_id && vasoComFoto.has(r.ambiente_id) && /vaso sanit/i.test(r.descricao)));
 }

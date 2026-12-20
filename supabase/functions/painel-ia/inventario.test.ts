@@ -18,7 +18,7 @@ test("observação da foto: 'junto ao vaso' conta; espelho de tomada e vaso deco
   assert.ok(!objetosNoTexto("Um vaso decorativo na cor branca com planta.", "veredito").some((x) => x.chave === "vaso_sanitario"));
 });
 
-test("banheiro sem item de vaso: item_faltando alto, com a foto de evidência", () => {
+test("banheiro sem item de vaso: item_faltando (gravidade média: só aponta, não trava), com a foto de evidência", () => {
   const itens = [
     { id: "p", nome: "Paredes", texto: "Revestimento cerâmico na cor branca em bom estado; um interruptor em bom estado." },
     { id: "s", nome: "Piso", texto: "Granilite cinza em bom estado." },
@@ -33,7 +33,7 @@ test("banheiro sem item de vaso: item_faltando alto, com a foto de evidência", 
   const r = avaliarAmbiente("amb", "Banheiro", itens, vistos);
   const vaso = r.achados.find((a) => a.tipo === "item_faltando");
   assert.ok(vaso);
-  assert.equal(vaso!.gravidade, "alta");
+  assert.equal(vaso!.gravidade, "media", "Tiago, 20/12/2026: falta de peça só aponta (origem ia + média não trava a liberação)");
   assert.equal(vaso!.item_id, "s");
   assert.equal(vaso!.foto_indice, 4);
   const nd = r.achados.find((a) => a.tipo === "faltou_descrever");
@@ -64,4 +64,8 @@ test("o vaso da regra do banheiro (sem foto) dá lugar ao do inventário (com fo
   const r = avaliarAmbiente("amb", "Banheiro", [{ id: "p", nome: "Paredes", texto: "Azulejo branco." }],
     [{ chave: "vaso_sanitario", fonte: "veredito", confianca: 0.75, itemId: "p", fotoIndice: 0, descricao: "" }]);
   assert.equal(juntarComRegras(regras, r.achados).length, 0);
+  // a regra do vaso agora grava "faltou_descrever" (não trava a liberação): também dá lugar ao do inventário
+  const novas = [{ tipo: "faltou_descrever", ambiente_id: "amb", descricao: "Banheiro: falta o vaso sanitário (nenhum item nem descrição cita o vaso)." },
+    { tipo: "faltou_descrever", ambiente_id: "amb", descricao: "Banheiro › Torneira: falta a marca do aparelho (texto e campo marca)." }];
+  assert.equal(juntarComRegras(novas, r.achados).length, 1, "só o do vaso sai; o da marca fica");
 });
