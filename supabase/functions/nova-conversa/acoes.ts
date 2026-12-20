@@ -64,10 +64,18 @@ export async function proporAgendamento(token: string, acao: Obj): Promise<Propo
   const achados = await chamarRpc(token, "rv_rescisao_imoveis", { p_imob: a.imob.id, p_busca: `${imovel.logradouro} ${imovel.numero}`.trim() });
   // só usa o imóvel já cadastrado quando não há dúvida: mesmo número (com dígitos) e, havendo complemento (apto, bloco),
   // o mesmo complemento; mais de um candidato = não escolhe (o banco acha o imóvel pelo endereço completo, com complemento)
-  const numDig = String(imovel.numero ?? "").replace(/\D/g, "");
-  const compl = semAcento(String(imovel.complemento ?? "")).replace(/[^a-z0-9]/g, "");
-  const candidatos = numDig ? (Array.isArray(achados.dado) ? achados.dado as Obj[] : []).filter((i) => new RegExp(`(^|\\D)${numDig}(\\D|$)`).test(String(i.texto ?? ""))) : [];
-  const porCompl = compl ? candidatos.filter((i) => semAcento(String(i.texto ?? "")).replace(/[^a-z0-9]/g, "").includes(compl)) : candidatos.filter((i) => !/ap(to|artamento)?\.?\s*\d|bloco|casa\s*\d|sala\s*\d|lote/i.test(String(i.texto ?? "").split(numDig).slice(1).join(numDig)));
+  const norm = (t: unknown) => semAcento(String(t ?? "")).replace(/\b(apartamento|apto|ap|bloco|bl|casa|sala|conjunto|cj|lote|unidade|un)\b\.?/g, (m) => m.slice(0, 2)).replace(/[^a-z0-9]/g, "");
+  const numN = semAcento(String(imovel.numero ?? "")).replace(/[^a-z0-9]/g, "");
+  const numDig = /\d/.test(numN) ? numN : "";
+  const rua = (t: unknown) => semAcento(String(t ?? "")).replace(/^(rua|r|avenida|av|travessa|tv|alameda|al|estrada|rodovia|praca)\.?\s+/, "").replace(/[^a-z0-9]/g, "");
+  const ruaN = rua(imovel.logradouro);
+  const compl = norm(imovel.complemento);
+  // comparação exata pelos campos do cadastro (não pelo texto): mesma rua, mesmo número e mesmo complemento (vazio = vazio)
+  const candidatos = numDig ? (Array.isArray(achados.dado) ? achados.dado as Obj[] : []).filter((i) =>
+    semAcento(String(i.numero ?? "")).replace(/[^a-z0-9]/g, "") === numDig && ruaN.length >= 1 &&
+    (rua(i.logradouro) === ruaN || (ruaN.length >= 4 && (rua(i.logradouro).includes(ruaN) || ruaN.includes(rua(i.logradouro))))) &&
+    semAcento(String(i.cidade ?? "")) === semAcento(String(imovel.cidade ?? ""))) : [];
+  const porCompl = candidatos.filter((i) => norm(i.complemento) === compl);
   const mesmo = porCompl.length === 1 ? porCompl[0] : undefined;
   if (mesmo?.id) {
     imovelId = String(mesmo.id);
