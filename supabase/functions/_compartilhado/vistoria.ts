@@ -250,6 +250,13 @@ export interface Pedido {
   padraoImob?: string;
   /** Bloco pronto com a cor/tintas do locador para este item (cores.ts: blocoCoresLocador). */
   coresLocador?: string;
+  /** Só o servidor (painel-ia, correção por foto) preenche, depois de validar(): fotos já rotuladas ("Foto 7",
+   *  "Foto 12 (miniatura)") que vão NO LUGAR de `fotos`, sem o corte de MAX_FOTOS_DESCREVER (o servidor escolhe quantas). */
+  imagensServidor?: { data: string; tipo: string; rotulo: string }[];
+  /** Linha que descreve as fotos de imagensServidor (substitui "Fotos do item: N (acima)."). */
+  notaFotos?: string;
+  /** Bloco pronto com o inventário do ambiente para este item (painel-ia/inventario.ts: blocoInventarioItem). */
+  inventario?: string;
 }
 
 export interface Alteracao {
@@ -567,11 +574,13 @@ export function montarMensagem(p: Pedido): string {
   const padraoImob = blocoPadraoImob(p.padraoImob ?? "");
   if (padraoImob) linhas.push(padraoImob);
   if (p.coresLocador) linhas.push(p.coresLocador);
+  if (p.inventario) linhas.push(p.inventario);
+  const nFotos = p.imagensServidor?.length ?? p.fotos.length;
 
   if (p.modo === "corrigir") {
     linhas.push(
-      p.fotos.length
-        ? `Fotos do item: ${p.fotos.length} (acima). Use só para conferir e contar; divergências vão em "avisos", nunca no texto.`
+      nFotos
+        ? `${p.notaFotos || `Fotos do item: ${nFotos} (acima).`} Use só para conferir e contar; divergências vão em "avisos", nunca no texto.`
         : "Sem fotos.",
     );
     // Delimitado para a IA não confundir o texto do vistoriador com instruções.
@@ -584,8 +593,8 @@ export function montarMensagem(p: Pedido): string {
   } else {
     if (p.textoAtual) linhas.push(`Texto já escrito pelo vistoriador (aproveite o que for correto):\n<texto>\n${p.textoAtual}\n</texto>`);
     linhas.push(
-      p.fotos.length
-        ? `Fotos do item: ${p.fotos.length} (acima).`
+      nFotos
+        ? p.notaFotos || `Fotos do item: ${nFotos} (acima).`
         : "Sem fotos: descreva só com os campos e a ficha, e avise que faltam fotos.",
     );
     linhas.push(`Escreva a descrição no padrão ${padraoImob ? "da imobiliária (acima)" : "Renova"}, preencha contagem e avisos, e responda só com o JSON.`);
@@ -734,6 +743,8 @@ const MSG_RECUSADO = "A IA não aceitou o pedido (fotos ou campos inválidos).";
 /** Quem chamou (para o log de custo). Opcional: sem ele, "app". */
 export interface Contexto {
   origem?: Origem;
+  /** Teto de tempo do pedido à IA (padrão TIMEOUT_MS). O servidor passa o que cabe no orçamento da chamada. */
+  timeoutMs?: number;
 }
 
 /** Fotos mandadas à IA no modo corrigir (o texto é o principal; as fotos só conferem). O pedido aceita até 8. */
@@ -872,12 +883,14 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
 
   // Fotos: no corrigir, só as 3 primeiras (conferência); no descrever, 4; no mínimo, nenhuma.
   const maxFotos = minimo ? 0 : original.modo === "corrigir" ? MAX_FOTOS_CORRIGIR : MAX_FOTOS_DESCREVER;
-  const pedido: Pedido = original.fotos.length > maxFotos
+  let pedido: Pedido = original.fotos.length > maxFotos
     ? { ...original, fotos: original.fotos.slice(0, maxFotos), legendas: original.legendas.slice(0, maxFotos) }
     : original;
-  const cortouPorOrcamento = minimo && original.fotos.length > 0;
+  // fotos escolhidas pelo servidor (correção por foto): vão todas; no mínimo, nenhuma
+  if (minimo && pedido.imagensServidor?.length) pedido = { ...pedido, imagensServidor: [], notaFotos: "" };
+  const cortouPorOrcamento = minimo && (original.fotos.length > 0 || (original.imagensServidor?.length ?? 0) > 0);
 
-  const repeticao = !pedido.fotos.length ? await sha256Hex(`${modelo}|${JSON.stringify(pedido)}`) : null;
+  const repeticao = !pedido.fotos.length && !pedido.imagensServidor?.length ? await sha256Hex(`${modelo}|${JSON.stringify(pedido)}`) : null;
   if (repeticao) {
     const r = jaRespondido(repeticao);
     if (r) return { corpo: r, uso: { entrada: 0, saida: 0 } };
@@ -889,6 +902,10 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
     conteudo.push({ type: "text", text: legenda ? `Foto ${i + 1}: ${legenda}` : `Foto ${i + 1}` });
     conteudo.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } });
   });
+  for (const im of pedido.imagensServidor ?? []) {
+    conteudo.push({ type: "text", text: im.rotulo });
+    conteudo.push({ type: "image", source: { type: "base64", media_type: im.tipo || "image/jpeg", data: im.data } });
+  }
   conteudo.push({ type: "text", text: montarMensagem(pedido) });
 
   const inicio = Date.now();
@@ -902,7 +919,7 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
     // Com fotos ou nos outros modelos, o raciocínio continua. A revisão do painel confere tudo de novo depois.
     pensamento: modelo === HAIKU && pedido.modo === "corrigir" && !pedido.fotos.length ? "desligado" : undefined,
     conteudo,
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: ctx.timeoutMs ?? TIMEOUT_MS,
     maxTokens: 16000,
     msgTempo: MSG_TEMPO,
     recusados: [400],
