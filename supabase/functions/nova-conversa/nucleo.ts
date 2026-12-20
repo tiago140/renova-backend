@@ -129,3 +129,16 @@ export function horarioAgendamento(tipo: string, acompanhadaPedida: unknown, hor
   if (hhmm) return Number(hhmm.slice(0, 2)) < 12 ? { acompanhada, hora: "manha", rotulo: "no período da manhã" } : { acompanhada, hora: "tarde", rotulo: "no período da tarde" };
   return { acompanhada, erro: "Vistoria não acompanhada é por período: falta dizer se é de manhã (9:00 às 11:30) ou à tarde (13:00 às 16:00)." };
 }
+
+/** Se o texto tiver um código de vistoria (REVIST-2026-00489, ENT-..., RV-...), devolve os ids das vistorias com esse código
+ *  (pela revisão e pelo agendamento), com o login da pessoa. Sem código no texto: null (a busca segue pelo endereço). */
+export async function vistoriasPorCodigo(token: string, texto: string): Promise<string[] | null> {
+  const m = String(texto ?? "").toUpperCase().match(/\b[A-Z]{2,8}-\d{4}-\d{3,6}\b/);
+  if (!m) return null;
+  const cod = encodeURIComponent(m[0]);
+  const ids = new Set<string>();
+  for (const r of (await consultar(token, `rv_revisoes?select=vistoria_id&codigo_rv=eq.${cod}&limit=5`)) as { vistoria_id: string }[]) ids.add(r.vistoria_id);
+  const ag = (await consultar(token, `portal_agenda?select=id&codigo_rv=eq.${cod}&limit=5`)) as { id: string }[];
+  if (ag.length) for (const v of (await consultar(token, `app_vistorias?select=id&agenda_id=in.(${ag.map((a) => `"${a.id}"`).join(",")})&limit=10`)) as { id: string }[]) ids.add(v.id);
+  return [...ids];
+}

@@ -3,7 +3,7 @@
 // Mesmo molde de acoes.ts: a IA PROPÕE (nada é gravado) -> a pessoa clica Confirmar -> ESPECIAIS[acao] chama as MESMAS
 // funções e gravações que a tela usa, com o token DELA -> o resultado vai para rv_nova_acoes.
 import { POLITICAS } from "./politicas.ts";
-import { chamarFuncao, chamarRpc, consultar, cpfValido, ehUuid, garantiaCodigo, inserir, semAcento, termo, urlAssinada, type Proposta, type Quem } from "./nucleo.ts";
+import { chamarFuncao, chamarRpc, consultar, cpfValido, ehUuid, garantiaCodigo, inserir, semAcento, termo, urlAssinada, vistoriasPorCodigo, type Proposta, type Quem } from "./nucleo.ts";
 
 // deno-lint-ignore no-explicit-any
 type Obj = any;
@@ -394,7 +394,8 @@ export async function proporRenomearItem(token: string, q: Quem, acao: Obj): Pro
 export async function contestacoesVistoria(token: string, q: Quem, texto: string): Promise<string> {
   if (!q.equipe) return "Responder contestação é da equipe Renova. A imobiliária acompanha no quadro de contestações.";
   const t = limpo(texto, 80);
-  const vs = ehUuid(t) ? [{ id: t, endereco: "" }] : (await consultar(token, `app_vistorias?select=id,endereco&endereco=ilike.${termo(t)}&order=atualizado_em.desc&limit=5`)) as Obj[];
+  const porCodigo = ehUuid(t) ? null : await vistoriasPorCodigo(token, t);
+  const vs = ehUuid(t) ? [{ id: t, endereco: "" }] : porCodigo ? porCodigo.map((id) => ({ id, endereco: "" })) : (await consultar(token, `app_vistorias?select=id,endereco&endereco=ilike.${termo(t)}&order=atualizado_em.desc&limit=5`)) as Obj[];
   if (!vs.length) return "Nenhuma vistoria com esse endereço.";
   const cs = (await consultar(token, `rv_contestacoes?select=id,vistoria_id,papel,situacao,responder_ate&situacao=eq.aberta&vistoria_id=in.(${vs.map((v) => v.id).join(",")})`)) as Obj[];
   if (!cs.length) return "Nenhuma contestação aberta nessas vistorias.";

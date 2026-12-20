@@ -14,7 +14,7 @@ import { modeloPara, politicaIa, registrarCusto } from "../_compartilhado/custos
 import { AVISO_LEI, BOAS_PRATICAS, GERAL, LEI, PERSONA } from "./conhecimento.ts";
 import { MAPA_TELAS, enderecoDaTela } from "./telas.ts";
 import type { Quem } from "./nucleo.ts";
-import { SERVICO, URL_BANCO, cab, chamarRpc, consultar, gravar, semDadoPessoal } from "./nucleo.ts";
+import { SERVICO, URL_BANCO, cab, chamarRpc, consultar, gravar, semDadoPessoal, vistoriasPorCodigo } from "./nucleo.ts";
 import { abrirRevisao, acharImob, buscarAgendamento, buscarImoveis, compararVistorias, executarConfirmado, itensVistoria, operacao, proporAgendamento, proporCorrecao, proporEnderecoVistoria, proporEntrada, proporImovel, proporLiberacao, proporReagendamento, proporSuporte, registrarLocal, registrarSugestao } from "./acoes.ts";
 import { buscarRescisao, contestacoesVistoria, documentosVistoria, fotosVistoria, orcamentoFixin, proporAgendarRescisao, proporAtribuicao, proporCancelamento, proporEnvioVistoria, proporEtapaRescisao, proporFixin, proporMensagem, proporNomes, proporRemoverFoto, proporRemoverItem, proporRenomearItem, proporRescisao, proporRespostaContestacao, proporTrocarFoto, sugerirVistoriadores } from "./acoes_mais.ts";
 import { POLITICAS } from "./politicas.ts";
@@ -110,7 +110,7 @@ Tudo o que muda o sistema (agendar, reagendar, imóvel, endereço, correção, l
 Se faltar dado para propor, peça de volta, tudo de uma vez, só o que falta. Nunca invente dado, id ou data.
 
 ## Consultas
-- buscar_vistoria: "texto" = trecho do endereço (rua e número) ou o código. Devolve as vistorias que ESTA pessoa pode ver: id, tipo, situação no app, se a revisão está LIBERADA, as pendências (vistoriador finalizar, revisão, contestação aberta), data, vistoriador, links do documento e das fotos. Ao responder status: diga primeiro se está liberada ou não e o que falta. Sem pendência e liberada = pronta. Com pendência = não liberada ainda. Quem perguntar "qual a probabilidade" recebe esse status; não existe percentual no sistema e você não estima.
+- buscar_vistoria: "texto" = trecho do endereço (rua e número) ou o código da vistoria (ex.: REVIST-2026-00489), exatamente como a pessoa escreveu. Devolve as vistorias que ESTA pessoa pode ver: id, tipo, situação no app, se a revisão está LIBERADA, as pendências (vistoriador finalizar, revisão, contestação aberta), data, vistoriador, links do documento e das fotos. Ao responder status: diga primeiro se está liberada ou não e o que falta. Sem pendência e liberada = pronta. Com pendência = não liberada ainda. Quem perguntar "qual a probabilidade" recebe esse status; não existe percentual no sistema e você não estima.
 - agenda_do_dia: "dia" = AAAA-MM-DD. Agendamentos do dia que a pessoa pode ver; use para dizer horários e vistoriadores livres.
 - resumo_vistorias: contagem por situação e as mais recentes em andamento.
 - vistorias_do_dia: "dia" = AAAA-MM-DD (hoje, ontem ou a data pedida; para um período, "dia" = início e "dados" = fim, até 31 dias, com o total de cada dia). Quantas vistorias estavam agendadas no dia e, delas, quantas foram feitas (finalizadas no app), quantas estão em andamento, quantas ainda não começaram e quantas foram visitas frustradas, separado por tipo, vistoriador, região e cidade. Quando perguntarem de "hoje", use a data de hoje e responda direto com o número. Use para "quantas vistorias foram feitas hoje", "como foi o dia", "quem fez quantas".
@@ -249,7 +249,10 @@ async function executarAcao(token: string, acao: any, quem: { email: string; equ
       if (t.length < 3) return "Busca muito curta: peça o endereço.";
       const termo = encodeURIComponent("*" + t.split(" ").join("*") + "*");
       // deno-lint-ignore no-explicit-any
-      const vs = (await consultar(token, `app_vistorias?select=id,tipo,status,endereco,vistoriador_email,atualizado_em&endereco=ilike.${termo}&order=atualizado_em.desc&limit=6`)) as any[];
+      const porCodigo = await vistoriasPorCodigo(token, String(acao.texto ?? ""));
+      if (porCodigo && !porCodigo.length) return "Nenhuma vistoria com esse código para este login. Confira o código ou peça o endereço.";
+      // deno-lint-ignore no-explicit-any
+      const vs = (await consultar(token, `app_vistorias?select=id,tipo,status,endereco,vistoriador_email,atualizado_em&${porCodigo ? `id=in.(${porCodigo.join(",")})` : `endereco=ilike.${termo}`}&order=atualizado_em.desc&limit=6`)) as any[];
       if (!vs.length) return "Nenhuma vistoria encontrada para este login com esse endereço.";
       // deno-lint-ignore no-explicit-any
       const ls = (await consultar(token, `rv_links?select=vistoria_id,token,expira_em&cancelado_em=is.null&vistoria_id=in.(${vs.map((v) => v.id).join(",")})&order=criado_em.desc`)) as any[];

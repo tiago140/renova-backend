@@ -2,7 +2,7 @@
 // Molde único: a IA PROPÕE (nada é gravado) -> a pessoa clica Confirmar -> executarConfirmado chama a função do banco
 // com o token DELA -> o resultado é registrado em rv_nova_acoes. A NOVA nunca escreve em tabela do sistema.
 import { POLITICAS } from "./politicas.ts";
-import { chamarRpc, consultar, ehUuid, garantiaCodigo, gravar, horarioAgendamento, semAcento, semDadoPessoal, termo, type Proposta, type Quem } from "./nucleo.ts";
+import { chamarRpc, consultar, ehUuid, garantiaCodigo, gravar, horarioAgendamento, semAcento, semDadoPessoal, termo, vistoriasPorCodigo, type Proposta, type Quem } from "./nucleo.ts";
 import { ESPECIAIS } from "./acoes_mais.ts";
 
 const TIPOS = ["ENTRADA", "SAIDA", "REVISTORIA", "CONSTATACAO"];
@@ -275,7 +275,11 @@ export async function proporEntrada(token: string, q: Quem, acao: Obj): Promise<
 export async function compararVistorias(token: string, q: Quem, texto: string): Promise<{ texto: string; abrir: { rotulo: string; caminho: string }[] }> {
   const t = String(texto ?? "").replace(/[*%(),"\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
   if (t.length < 3) return { texto: "Faltam informações: peça o endereço (rua e número) do imóvel a comparar.", abrir: [] };
-  const vs = (await consultar(token, `app_vistorias?select=id,tipo,endereco,status,entrada_id,atualizado_em&endereco=ilike.${termo(t)}&order=atualizado_em.desc&limit=8`)) as Obj[];
+  const porCodigo = await vistoriasPorCodigo(token, t);
+  let vs = porCodigo?.length ? (await consultar(token, `app_vistorias?select=id,tipo,endereco,status,entrada_id,atualizado_em&id=in.(${porCodigo.join(",")})&limit=8`)) as Obj[] : [];
+  // pelo código acha uma vistoria; as outras do mesmo imóvel vêm pelo endereço dela
+  if (vs.length) vs = (await consultar(token, `app_vistorias?select=id,tipo,endereco,status,entrada_id,atualizado_em&endereco=ilike.${termo(String(vs[0].endereco ?? "").slice(0, 60))}&order=atualizado_em.desc&limit=8`)) as Obj[];
+  else vs = (await consultar(token, `app_vistorias?select=id,tipo,endereco,status,entrada_id,atualizado_em&endereco=ilike.${termo(t)}&order=atualizado_em.desc&limit=8`)) as Obj[];
   if (!vs.length) return { texto: "Nenhuma vistoria encontrada com esse endereço. Peça o endereço mais completo.", abrir: [] };
   const saida = vs.find((v) => /sa[ií]da|revistoria/i.test(String(v.tipo)));
   const entrada = vs.find((v) => /entrada/i.test(String(v.tipo)));
