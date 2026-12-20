@@ -34,23 +34,49 @@ test("essenciais sem item: vaso e box do banheiro vão para o item que mais os m
   assert.equal(blocoEssenciais([]), "");
 });
 
-import { complexidade } from "./leitura.ts";
-test("complexidade: simples, médio e complexo; forte só em área molhada", () => {
+import { blocoPecaComItem, blocoSubitem, complexidade, faixaAcima, PESOS_COMPLEXIDADE } from "./leitura.ts";
+test("complexidade mede a informação, não o cômodo (Tiago, 20/12/2026: qualquer cômodo com muita informação)", () => {
   const base = { pecas: 0, essenciais: 0, textoAtual: "Teto em gesso branco em bom estado.", naoCitadas: 0, avisos: 0 };
-  assert.equal(complexidade({ ...base, nomeAmbiente: "Quarto", nomeItem: "Teto", fotos: 4 }).faixa, "simples");
-  const banheiro = complexidade({ ...base, nomeAmbiente: "Banheiro", nomeItem: "Piso", fotos: 14, pecas: 4, essenciais: 1 });
-  assert.equal(banheiro.faixa, "complexo");
-  assert.ok(banheiro.motivos.some((m) => m.startsWith("área molhada")) && banheiro.motivos.some((m) => m.startsWith("peça essencial")));
-  const moveis = complexidade({ ...base, nomeAmbiente: "Sala", nomeItem: "Móveis e eletrodomésticos", fotos: 32, pecas: 6, naoCitadas: 2 });
-  assert.equal(moveis.faixa, "medio", "fora da área molhada para no médio");
-  assert.ok(moveis.motivos.includes("forte só em área molhada"));
-  assert.equal(complexidade({ ...base, nomeAmbiente: "Sala", nomeItem: "Móveis e eletrodomésticos", fotos: 32, pecas: 6, naoCitadas: 2 }, false).faixa, "complexo");
-  assert.equal(complexidade({ ...base, nomeAmbiente: "Banheiro", nomeItem: "Teto", fotos: 3 }).faixa, "medio", "área molhada sozinha já é médio");
-  assert.equal(complexidade({ ...base, nomeAmbiente: "Quarto", nomeItem: "Paredes", fotos: 12, textoAtual: "Pintura manchada, trincada e com furos; " + "x".repeat(700) }).faixa, "medio");
+  assert.equal(complexidade({ ...base, nomeItem: "Teto", fotos: 4 }).faixa, "simples");
+  // banheiro com pouca informação: simples (o nome do cômodo não pontua mais)
+  assert.equal(complexidade({ ...base, nomeItem: "Teto", fotos: 3 }).faixa, "simples");
+  // sala com muitos móveis e peças vistas e não citadas: complexo (sem trava de área molhada)
+  const moveis = complexidade({ ...base, nomeItem: "Móveis e eletrodomésticos", fotos: 32, pecas: 6, naoCitadas: 2 });
+  assert.equal(moveis.faixa, "complexo"); // 3 fotos + 3 peças + 2 móveis + 2 não citadas = 10
+  assert.ok(!moveis.motivos.some((m) => /molhad/.test(m)));
+  assert.equal(complexidade({ ...base, nomeItem: "Paredes", fotos: 12, textoAtual: "Pintura manchada, trincada e com furos; " + "x".repeat(700) }).faixa, "medio");
 });
 
-test("complexidade (corte E): área molhada com 7 pontos fica no médio; complexo só a partir de 8", () => {
-  const base = { essenciais: 0, textoAtual: "Granilite cinza em bom estado.", naoCitadas: 0, avisos: 0 };
-  assert.equal(complexidade({ ...base, nomeAmbiente: "Cozinha", nomeItem: "Paredes", fotos: 30, pecas: 4 }).faixa, "medio"); // 3+2+2 = 7
-  assert.equal(complexidade({ ...base, nomeAmbiente: "Cozinha", nomeItem: "Paredes", fotos: 30, pecas: 4, naoCitadas: 1 }).faixa, "complexo"); // 8
+test("limiar 8 mantido: 7 pontos é médio, 8 é complexo", () => {
+  const base = { essenciais: 0, textoAtual: "Granilite cinza em bom estado.", naoCitadas: 0, avisos: 0, nomeItem: "Paredes" };
+  assert.equal(PESOS_COMPLEXIDADE.complexo, 8);
+  assert.equal(complexidade({ ...base, fotos: 31, pecas: 8 }).pontos, 7); // 3 + 4
+  assert.equal(complexidade({ ...base, fotos: 31, pecas: 8 }).faixa, "medio");
+  assert.equal(complexidade({ ...base, fotos: 31, pecas: 8, naoCitadas: 1 }).faixa, "complexo");
+});
+
+test("peça essencial sem item: sempre no forte, mesmo com pouca informação", () => {
+  const r = complexidade({ pecas: 1, essenciais: 1, nomeItem: "Piso", textoAtual: "", fotos: 3, naoCitadas: 0, avisos: 0 });
+  assert.equal(r.faixa, "complexo");
+  assert.ok(r.motivos.some((m) => m.includes("sempre no forte")));
+});
+
+test("nova passada: faixa seguinte", () => {
+  assert.equal(faixaAcima("simples"), "medio");
+  assert.equal(faixaAcima("medio"), "complexo");
+  assert.equal(faixaAcima("complexo"), null);
+});
+
+test("subitem: fotos de todos os itens que mostram a peça; instruções do subitem e do item de origem", () => {
+  const itens = [{ id: "p", nome: "Paredes" }, { id: "s", nome: "Piso" }];
+  const v = (chave: string, itemId: string, fotoIndice: number): Visto => ({ chave, fonte: "inventario", confianca: 0.9, itemId, fotoIndice, descricao: "" });
+  const [vaso] = essenciaisSemItem("Banheiro", itens, [v("vaso_sanitario", "s", 4), v("vaso_sanitario", "p", 1), v("vaso_sanitario", "s", 2)], () => false, () => false);
+  assert.equal(vaso.hospedeiroId, "s");
+  assert.deepEqual(vaso.fotosTodas, [{ itemId: "p", pos: 1 }, { itemId: "s", pos: 2 }, { itemId: "s", pos: 4 }]);
+  assert.match(blocoSubitem(vaso, "Banheiro"), /"Vaso sanitário".*Banheiro.*SÓ esta peça \(vaso sanitário\)/s);
+  assert.match(blocoPecaComItem([vaso]), /Não descreva/);
+  assert.equal(blocoPecaComItem([]), "");
+  // pia e tanque entram (Tiago: "Sim")
+  assert.deepEqual(essenciaisSemItem("Cozinha", itens, [v("pia", "p", 0)], () => false, () => false).map((e) => e.nomeItem), ["Pia"]);
+  assert.deepEqual(essenciaisSemItem("Área de serviço", itens, [v("tanque", "p", 0)], () => false, () => false).map((e) => e.nomeItem), ["Tanque"]);
 });

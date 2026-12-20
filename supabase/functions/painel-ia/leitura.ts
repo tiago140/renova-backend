@@ -1,12 +1,15 @@
 // Leitura de peças sanitárias e hidráulicas pelas fotos (Tiago, 20/12/2026: "Ensina a AI a ler isso, o vaso é claro, a
 // tampa, o ralo… No painel, ela precisa usar a capacidade máxima nesses casos").
-// - ehAreaMolhada: item de banheiro, cozinha, área de serviço ou com peça sanitária/hidráulica no nome → mais fotos
-//   médias em 1024 px (painel-ia › CORRECAO_FORTE).
+// - ehAreaMolhada: item de banheiro, cozinha, área de serviço ou com peça sanitária/hidráulica no nome → o pedido leva
+//   a leitura de peças sanitárias (vocabulário). Não muda a faixa do modelo: ela vem da informação (complexidade).
 // - BLOCO_LEITURA_SANITARIA: vocabulário Renova e exemplos escritos de leitura (sem imagem no git), para o pedido.
-// - essenciaisSemItem / SECAO_PECAS: peça essencial que aparece nas fotos e não tem item (vaso, box e chuveiro no
-//   banheiro; pia na cozinha; tanque na área de serviço). Sem caminho seguro para o servidor criar item (as funções do
-//   banco que incluem item e foto exigem um usuário do painel), a correção descreve a peça no item onde as fotos
-//   aparecem, num parágrafo próprio que começa com SECAO_PECAS, e avisa para criar o item.
+// - essenciaisSemItem: peça essencial que aparece nas fotos e não tem item (vaso, box, chuveiro e pia no banheiro;
+//   pia na cozinha; tanque na área de serviço). Tiago, 20/12/2026: "Você consegue criar um sub item e direcionar as
+//   fotos se for preciso para o subitem?" — a correção completa cria o item da peça no ambiente (banco:
+//   rv_ia_criar_subitem, supabase/sql/ia_criar_subitem.sql) com o texto pelas fotos e liga a ele as fotos onde a peça
+//   aparece, que continuam também onde estão. Sem a função no banco (ou no "Descrever com IA", que só devolve texto),
+//   a peça é descrita no item das fotos, num parágrafo que começa com SECAO_PECAS, com aviso para criar o item.
+//   Quem descreve peça essencial vai sempre ao modelo forte (Tiago: "Sim, sempre no forte").
 // Puro (sem rede, sem banco): testado em leitura.test.ts.
 
 import { SECAO_PECAS, semAcentoInv, type Visto } from "./inventario.ts";
@@ -49,6 +52,9 @@ export interface EssencialSemItem extends Essencial {
   hospedeiroId: string;
   /** Posições (começando em 0) das fotos do hospedeiro que mostram a peça. */
   fotos: number[];
+  /** Todas as fotos do ambiente que mostram a peça (item e posição na lista do item), na ordem dos itens: vão para o
+   *  subitem criado (ligadas, sem sair do lugar). */
+  fotosTodas: { itemId: string; pos: number }[];
 }
 
 /**
@@ -76,7 +82,10 @@ export function essenciaisSemItem(nomeAmbiente: string, itens: { id: string; nom
     };
     const host = [...porItem.keys()].filter((id) => itens.some((i) => i.id === id)).sort((a, b) => peso(b) - peso(a))[0];
     if (!host) continue;
-    out.push({ ...p, hospedeiroId: host, fotos: [...(porItem.get(host) ?? [])].sort((a, b) => a - b) });
+    const ordem = (id: string) => itens.findIndex((i) => i.id === id);
+    const fotosTodas = [...porItem.entries()].filter(([id]) => ordem(id) >= 0).sort((a, b) => ordem(a[0]) - ordem(b[0]))
+      .flatMap(([itemId, ps]) => [...ps].sort((a, b) => a - b).map((pos) => ({ itemId, pos })));
+    out.push({ ...p, hospedeiroId: host, fotos: [...(porItem.get(host) ?? [])].sort((a, b) => a - b), fotosTodas });
   }
   return out;
 }
@@ -91,33 +100,49 @@ export function blocoEssenciais(lista: EssencialSemItem[]): string {
     `acionamento, vidro, perfis, ralo, e o estado pelo que a foto mostra). Em "avisos", diga para criar o item próprio ("${lista.map((e) => e.nomeItem).join('", "')}") e mover este parágrafo para ele.`;
 }
 
+/** Instrução do pedido que escreve o texto do SUBITEM criado para a peça (as fotos do pedido são as que mostram a peça,
+ *  vindas de vários itens do ambiente). */
+export function blocoSubitem(e: Essencial, nomeAmbiente: string): string {
+  return `ITEM CRIADO PARA A PEÇA: este item ("${e.nomeItem}") foi criado agora no ambiente ${nomeAmbiente} porque a peça aparece nas ` +
+    `fotos de outros itens e a vistoria não tinha item para ela. As fotos deste pedido vêm desses itens: descreva SÓ esta peça (${e.nome}) ` +
+    `(tipo, material, cor, componentes, acessórios ligados a ela e o estado pelo que a foto mostra), no padrão Renova; ignore o resto do ` +
+    `ambiente (piso, paredes, outras peças), que já tem item próprio. Se a peça não aparecer com clareza, diga isso em "avisos".`;
+}
+
+/** Instrução para o item que tinha as fotos da peça, quando o subitem dela é criado: não repetir a peça aqui. */
+export function blocoPecaComItem(lista: Essencial[]): string {
+  if (!lista.length) return "";
+  return `PEÇA COM ITEM PRÓPRIO NESTA CORREÇÃO: ${lista.map((e) => e.nome).join("; ")} aparece(m) nas fotos deste item e ganha(m) item próprio ` +
+    `("${lista.map((e) => e.nomeItem).join('", "')}"), criado pela correção com estas mesmas fotos. Não descreva essa(s) peça(s) neste item.`;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Complexidade do item (Tiago, 20/12/2026: "se for simples usa o mais básico e barato e se tiver muita informação o mais
-// caro"; e "Forte só em banheiro, cozinha e área de serviço"). Pontos somados, cada um com o motivo; três faixas:
-// simples (modelo econômico), médio (intermediário) e complexo (o mais forte, só em área molhada).
+// caro"; e "Pode ser qualquer comodo, desde de que nas fotos tenham muita informação que será perdida se não usar").
+// Mede a INFORMAÇÃO do item (fotos, peças e objetos vistos, peças vistas e não citadas, defeitos, avisos, texto), não o
+// nome do cômodo. Pontos somados, cada um com o motivo; três faixas: simples (econômico), médio e complexo (o mais
+// forte, em qualquer cômodo, a partir de 8 pontos). Peça essencial sem item: sempre complexo ("Sim, sempre no forte").
 
 export type Faixa = "simples" | "medio" | "complexo";
 
 export const PESOS_COMPLEXIDADE = {
-  /** banheiro, cozinha, área de serviço ou peça sanitária/hidráulica no nome do item */
-  molhada: 3,
-  /** fotos do item: +1 acima de fotos1, +2 acima de fotos2 */
-  fotos1: 8, fotos2: 16,
-  /** peças vistas nas fotos do item (inventário e observações): +1 a cada pecasPorPonto, até pecasMax */
-  pecasPorPonto: 2, pecasMax: 3,
-  /** peça essencial sem item que este item vai descrever (vaso, box…) */
+  /** fotos do item: +1 acima de fotos1, +2 acima de fotos2, +3 acima de fotos3 */
+  fotos1: 8, fotos2: 16, fotos3: 30,
+  /** peças e objetos vistos nas fotos do item (inventário e observações): +1 a cada pecasPorPonto, até pecasMax */
+  pecasPorPonto: 2, pecasMax: 4,
+  /** peça essencial sem item que este item vai descrever (vaso, box…): soma e leva ao complexo */
   essencial: 2,
-  /** defeitos já escritos no texto: +1 com 1 ou mais, +2 com defeitos2 ou mais */
-  defeitos2: 3,
+  /** defeitos já escritos no texto: +1 com 1 ou mais, +2 com defeitos2 ou mais, +3 com defeitos3 ou mais */
+  defeitos2: 3, defeitos3: 6,
   /** avisos já apontados no item: +1 com 1 ou mais */
   avisos: 1,
-  /** móveis e eletrodomésticos: +1; +2 com mais de fotos2 fotos (muitos objetos) */
+  /** móveis e eletrodomésticos (muitos objetos): +1; +2 com mais de fotos2 fotos */
   moveis: 1,
   /** texto atual longo (caracteres) */
   textoLongo: 600,
-  /** peças vistas e não citadas no texto atual (divergência): +1 cada, até divergenciaMax */
-  divergenciaMax: 2,
-  /** faixas: médio a partir de, complexo a partir de (8: corte E, escolhido pelo Tiago em 20/12/2026 para caber no orçamento) */
+  /** peças vistas e não citadas no texto atual (informação que seria perdida): +1 cada, até divergenciaMax */
+  divergenciaMax: 3,
+  /** faixas: médio a partir de, complexo a partir de (8: escolhido pelo Tiago em 20/12/2026 para caber no orçamento) */
   medio: 3, complexo: 8,
 };
 
@@ -125,36 +150,37 @@ const DEFEITO = /(manchad|trinc|quebrad|danific|solt[oa]s?\b|oxidad|enferruj|inf
 const MOVEIS = /\b(moveis|movel|mobilia|eletro|armario|planejad|guarda-?roupa)/;
 
 export interface EntradaComplexidade {
-  nomeAmbiente: string;
-  nomeItem: string;
   fotos: number;
-  /** peças vistas nas fotos deste item que pertencem a ele ou não têm item (inventarioDoItem) */
+  /** peças e objetos vistos nas fotos deste item que pertencem a ele ou não têm item (inventarioDoItem) */
   pecas: number;
   essenciais: number;
+  nomeItem: string;
   textoAtual: string;
   /** peças vistas nas fotos do item e não citadas no texto atual (pecasNaoCitadas) */
   naoCitadas: number;
   avisos: number;
 }
 
-/** Pontua o item e diz a faixa, com os motivos (vão para o registro da correção). `forteSoMolhada`: fora da área molhada
- *  a faixa para no médio (decisão do Tiago, 20/12/2026). */
-export function complexidade(e: EntradaComplexidade, forteSoMolhada = true, p = PESOS_COMPLEXIDADE): { faixa: Faixa; pontos: number; motivos: string[] } {
+/** Pontua o item pela informação das fotos e do texto e diz a faixa, com os motivos (vão para o registro da correção). */
+export function complexidade(e: EntradaComplexidade, p = PESOS_COMPLEXIDADE): { faixa: Faixa; pontos: number; motivos: string[] } {
   const motivos: string[] = [];
   let pontos = 0;
   const soma = (n: number, motivo: string) => { if (n > 0) { pontos += n; motivos.push(`${motivo} (+${n})`); } };
-  const molhada = ehAreaMolhada(e.nomeAmbiente, e.nomeItem);
-  if (molhada) soma(p.molhada, "área molhada");
-  soma(e.fotos > p.fotos2 ? 2 : e.fotos > p.fotos1 ? 1 : 0, `${e.fotos} fotos`);
+  soma(e.fotos > p.fotos3 ? 3 : e.fotos > p.fotos2 ? 2 : e.fotos > p.fotos1 ? 1 : 0, `${e.fotos} fotos`);
   soma(Math.min(p.pecasMax, Math.floor(e.pecas / p.pecasPorPonto)), `${e.pecas} peças vistas`);
   soma(e.essenciais ? p.essencial : 0, "peça essencial sem item");
   const defeitos = (semAcentoInv(e.textoAtual).match(DEFEITO) ?? []).length;
-  soma(defeitos >= p.defeitos2 ? 2 : defeitos ? 1 : 0, `${defeitos} defeito(s) no texto`);
+  soma(defeitos >= p.defeitos3 ? 3 : defeitos >= p.defeitos2 ? 2 : defeitos ? 1 : 0, `${defeitos} defeito(s) no texto`);
   soma(e.avisos ? p.avisos : 0, `${e.avisos} aviso(s) no item`);
   if (MOVEIS.test(semAcentoInv(e.nomeItem))) soma(e.fotos > p.fotos2 ? 2 * p.moveis : p.moveis, "móveis e eletrodomésticos");
   soma(e.textoAtual.length > p.textoLongo ? 1 : 0, "texto longo");
   soma(Math.min(p.divergenciaMax, e.naoCitadas), `${e.naoCitadas} peça(s) vista(s) e não citada(s)`);
   let faixa: Faixa = pontos >= p.complexo ? "complexo" : pontos >= p.medio ? "medio" : "simples";
-  if (faixa === "complexo" && forteSoMolhada && !molhada) { faixa = "medio"; motivos.push("forte só em área molhada"); }
+  if (e.essenciais && faixa !== "complexo") { faixa = "complexo"; motivos.push("peça essencial sem item: sempre no forte"); }
   return { faixa, pontos, motivos };
+}
+
+/** Faixa da nova passada (texto que esqueceu peça vista): a faixa seguinte; o complexo não tem nova passada. */
+export function faixaAcima(f: Faixa): Faixa | null {
+  return f === "simples" ? "medio" : f === "medio" ? "complexo" : null;
 }

@@ -67,7 +67,10 @@ import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/m
 import { blocoCoresLocador, blocoNotaTintas, REGRA_REVESTIMENTO, type CoresPintura, coresDoAgendamento, itemPintavel, notaDeTintas, parteDoItem } from "../_compartilhado/cores.ts";
 import { executarItem, validar } from "../_compartilhado/vistoria.ts";
 import { amostraEspalhada, dhashRgba, escolherPorAngulo, type FotoAngulo } from "./amostra.ts";
-import { BLOCO_LEITURA_SANITARIA, blocoEssenciais, complexidade, ehAreaMolhada, type EssencialSemItem, essenciaisSemItem, type Faixa, semSecaoPecas } from "./leitura.ts";
+import {
+  BLOCO_LEITURA_SANITARIA, blocoEssenciais, blocoPecaComItem, blocoSubitem, complexidade, ehAreaMolhada, type EssencialSemItem, essenciaisSemItem,
+  type Faixa, faixaAcima, semSecaoPecas,
+} from "./leitura.ts";
 import {
   avaliarAmbiente, blocoInventarioItem, catalogoParaPrompt, CHAVES_CATALOGO, inventarioDoItem, type ItemInv, type LinhaInvItem, pecasNaoCitadas, juntarComRegras, objetoDe,
   objetosNoTexto, type Visto,
@@ -100,7 +103,7 @@ const LADO_NIVEL3 = 1024;
 // (Tiago, 20/12/2026: "Mantém a miniatura, mas use mais fotos, e ângulos não fica melhor?"). Até FOTOS_MEDIAS_ITEM fotos
 // em tamanho médio (~LADO_FOTO_MEDIA px), escolhidas por ângulo (amostra.ts › escolherPorAngulo: sem quase-duplicatas,
 // marcadas e cantos primeiro, depois a mais diferente das já escolhidas), e TODAS as demais em miniatura (~240 px, a
-// gravada pelo app), até MAX_MINIATURAS_ITEM — com as médias, no máximo 92 imagens, dentro do limite de 100 imagens
+// gravada pelo app), até MAX_MINIATURAS_ITEM — com as médias, no máximo MAX_IMAGENS_PEDIDO (99), dentro do limite de 100 imagens
 // por pedido da API (em 12/2026 o item com mais fotos tinha 55). Antes: correção 8 fotos de 1024 px pedidas e só 4
 // usadas (corte de MAX_FOTOS_DESCREVER), sem miniaturas; revisão 6 de 512 px + até 30 miniaturas.
 // Custo (modelo da correção, preços de rv_ajustes.ia_precos, médias de 12/2026: 6,98 médias e 1,76 miniaturas por item da correção):
@@ -108,25 +111,25 @@ const LADO_NIVEL3 = 1024;
 // o orçamento de redução); por vistoria (52 itens) ~R$ 0,34 → R$ 0,40 a R$ 0,49.
 const FOTOS_MEDIAS_ITEM = 12;
 // Modelo por COMPLEXIDADE do item (Tiago, 20/12/2026: "No painel, ela precisa usar a capacidade máxima nesses casos";
-// "Forte só em banheiro, cozinha e área de serviço"; "se for simples usa o mais básico e barato e se tiver muita
-// informação o mais caro"). Vale para a correção completa, o "Descrever com IA" e o texto proposto pela revisão:
-//   - leitura.ts › complexidade soma pontos (área molhada, fotos, peças vistas, peça essencial sem item, defeitos e
-//     avisos, móveis e eletro com muitos objetos, texto longo, peça vista e não citada) e dá a faixa; os pesos ficam
-//     em leitura.ts › PESOS_COMPLEXIDADE. Fora da área molhada a faixa para no médio (forteSoMolhada).
+// "se for simples usa o mais básico e barato e se tiver muita informação o mais caro"; "Pode ser qualquer comodo, desde
+// de que nas fotos tenham muita informação que será perdida se não usar"). Vale para a correção completa, o "Descrever
+// com IA" e o texto proposto pela revisão:
+//   - leitura.ts › complexidade soma pontos pela INFORMAÇÃO do item (fotos, peças e objetos vistos, peça vista e não
+//     citada, defeitos e avisos, móveis e eletro, texto longo), em qualquer cômodo; pesos em PESOS_COMPLEXIDADE.
 //   - faixas (corte E, Tiago, 20/12/2026): simples e médio no modelo econômico (6 e 12 fotos de 768 px); complexo (a
-//     partir de 8 pontos e só em área molhada) no mais forte, 20 fotos de 1024 px. Modelo (rota em custos.ts), esforço de
-//     raciocínio, fotos médias e lado delas. 1024 px = a versão do app,
-//     sem gasto de processamento para reduzir. Área molhada leva também a leitura de peças sanitárias.
-//   - refazer: texto que volta "igual" (refazerIgual) ou sem peça vista nas fotos do item → nova passada na faixa
-//     acima permitida (área molhada: complexo; fora dela: médio); a primeira conta como falha e fica registrada.
+//     partir de 8 pontos) no mais forte, 20 fotos de 1024 px (1024 px = a versão do app, sem processamento para reduzir).
+//     Quem descreve peça essencial sem item vai sempre ao complexo ("Sim, sempre no forte"). Área molhada leva também a
+//     leitura de peças sanitárias (vocabulário), sem mudar a faixa.
+//   - refazer: texto sem peça vista nas fotos do item (ou "igual", se refazerIgual) → nova passada na faixa seguinte
+//     (leitura.ts › faixaAcima); a primeira conta como falha e fica registrada.
 //   - inventarioAntes: a correção completa roda o inventário de cada ambiente antes dos itens (se não houver no cache).
-//   - essenciaisNoItem: peça essencial sem item (vaso, box, chuveiro, pia, tanque) é descrita no item onde as fotos
-//     aparecem, num parágrafo "Peças sem item próprio vistas nas fotos:", com aviso para criar o item (decisão do
-//     Tiago: descrever dentro do Piso ou Paredes; o servidor também não tem caminho seguro para criar item).
+//   - subitemIa: peça essencial sem item (vaso, box, chuveiro, pia, tanque) ganha item próprio no ambiente, criado pela
+//     correção completa (banco: rv_ia_criar_subitem), com o texto pelas fotos e as fotos da peça LIGADAS a ele (continuam
+//     também onde estão). Sem a função no banco, essenciaisNoItem: a peça é descrita no item das fotos, num parágrafo
+//     "Peças sem item próprio vistas nas fotos:", com aviso para criar o item.
 // A faixa e os motivos vão no registro da correção (alteracoes.motivo) e na resposta.
 const CORRECAO_FORTE = {
   ligado: true,
-  forteSoMolhada: true,
   faixas: {
     simples: { rota: "descrever" as Rota, esforco: "low" as const, fotos: 6, lado: 768 },
     // médio no modelo econômico com mais fotos (corte E, Tiago, 20/12/2026: cabe nos limites de ia_orcamento); para usar o
@@ -138,9 +141,12 @@ const CORRECAO_FORTE = {
   refazerIgual: false, // corte E: nova passada só quando esquece peça vista, não por "igual" sozinho
   inventarioAntes: true,
   essenciaisNoItem: true,
+  subitemIa: true,
 };
 const LADO_FOTO_MEDIA = 768;
 const MAX_MINIATURAS_ITEM = 80;
+// Teto de imagens por pedido à IA (o limite do serviço é 100): médias + miniaturas, no máximo 99 (20 médias + 79).
+const MAX_IMAGENS_PEDIDO = 99;
 // Processamento para o hash perceptual das miniaturas (abrir a miniatura: ~6 ms cada), por chamada da função (vale para
 // todos os itens dela). Só os itens com mais fotos que FOTOS_MEDIAS_ITEM precisam do hash; sem orçamento, a escolha usa
 // a hora e a posição das fotos.
@@ -940,7 +946,8 @@ async function fotosDoTexto(admin: SupabaseClient, todasFotos: FotoItem[], orc: 
   const escolha = escolherPorAngulo(angulos, nMedias);
   const medias = new Set(escolha.escolhidas);
   const resto = comCaminho.map((_x, j) => j).filter((j) => !medias.has(j));
-  const restoVai = resto.length > MAX_MINIATURAS_ITEM ? amostraEspalhada(resto, MAX_MINIATURAS_ITEM).map((i) => resto[i]) : resto;
+  const maxMinis = Math.max(0, Math.min(MAX_MINIATURAS_ITEM, MAX_IMAGENS_PEDIDO - escolha.escolhidas.length));
+  const restoVai = resto.length > maxMinis ? amostraEspalhada(resto, maxMinis).map((i) => resto[i]) : resto;
   const vaiMini = new Set(restoVai);
   const imgsMedias = await emParalelo(escolha.escolhidas, PARALELO_FOTOS, (j) => baixarFoto(admin, comCaminho[j].f.caminho!, lado, orc, true));
   const mediaDe = new Map(escolha.escolhidas.map((j, i) => [j, imgsMedias[i]]));
@@ -1575,7 +1582,7 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   const vaiPropor = CORRECAO_FORTE.ligado && TEXTO_PROPOSTO.ligado && !textoAtual.trim() && !comparar && pol.modo_efetivo !== "minimo";
   const molhada = ehAreaMolhada(nomeAmb, nomeItem);
   const invProp = vaiPropor ? await inventarioDoTexto(admin, pol, c, item) : null;
-  const cxProp = invProp ? await faixaDoItem(admin, vistoriaId, nomeAmb, nomeItem, itemId, todasFotos.length, textoAtual, invProp) : null;
+  const cxProp = invProp ? await faixaDoItem(admin, vistoriaId, nomeItem, itemId, todasFotos.length, textoAtual, invProp, 0) : null;
   const cfgProp = cxProp ? CORRECAO_FORTE.faixas[cxProp.faixa] : null;
   if (cxProp) console.log("painel-ia: texto proposto", itemId, cxProp.faixa, cxProp.pontos, cxProp.motivos.join("; "));
   const ft = pol.modo_efetivo === "minimo" ? null : cfgProp
@@ -2198,15 +2205,16 @@ async function inventarioDoTexto(admin: SupabaseClient, pol: Politica, c: Carga,
   }
 }
 
-/** Faixa de complexidade do item (leitura.ts › complexidade) com o que o servidor já sabe dele. */
-async function faixaDoItem(admin: SupabaseClient, vistoriaId: string, nomeAmb: string, nomeItem: string, itemId: string, nFotos: number,
-                           textoAtual: string, inv: { linhas: LinhaInvItem[]; essenciais: EssencialSemItem[] }): Promise<{ faixa: Faixa; pontos: number; motivos: string[] }> {
+/** Faixa de complexidade do item (leitura.ts › complexidade) com o que o servidor já sabe dele. `essenciais`: quantas
+ *  peças essenciais sem item este item vai descrever (0 quando elas ganham subitem próprio). */
+async function faixaDoItem(admin: SupabaseClient, vistoriaId: string, nomeItem: string, itemId: string, nFotos: number,
+                           textoAtual: string, inv: { linhas: LinhaInvItem[]; essenciais: EssencialSemItem[] },
+                           essenciais = inv.essenciais.length): Promise<{ faixa: Faixa; pontos: number; motivos: string[] }> {
   const { count } = await admin.from("rv_ia_achados").select("id", { count: "exact", head: true })
     .eq("vistoria_id", vistoriaId).eq("item_id", itemId).eq("situacao", "aberto").is("substituido_em", null);
   const pecas = inv.linhas.filter((l) => !l.duvida && l.noItem && l.papel !== "outro_item").length;
-  return complexidade({ nomeAmbiente: nomeAmb, nomeItem, fotos: nFotos, pecas, essenciais: inv.essenciais.length, textoAtual,
-                        naoCitadas: textoAtual.trim() ? pecasNaoCitadas(inv.linhas, textoAtual).length : 0, avisos: count ?? 0 },
-                      CORRECAO_FORTE.forteSoMolhada);
+  return complexidade({ nomeItem, fotos: nFotos, pecas, essenciais, textoAtual,
+                        naoCitadas: textoAtual.trim() ? pecasNaoCitadas(inv.linhas, textoAtual).length : 0, avisos: count ?? 0 });
 }
 
 /** Correção completa: o inventário de cada ambiente com fotos ANTES de reescrever os itens (CORRECAO_FORTE.inventarioAntes).
@@ -3054,7 +3062,13 @@ interface OpcoesDescrever {
   faixa?: Faixa;
   /** Instrução da nova passada (o que a passada anterior não citou). */
   reforco?: string;
+  /** Inventário já lido (inventarioDoTexto), para não ler de novo. */
+  inv?: InvTexto;
+  /** Peças essenciais que ganham subitem nesta correção (rv_ia_criar_subitem): este item não as descreve. */
+  comSubitem?: EssencialSemItem[];
 }
+
+type InvTexto = { bloco: string; linhas: LinhaInvItem[]; essenciais: EssencialSemItem[] };
 
 async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, itemId: string, textoAtual = "", memo?: Memo,
                                    op: OpcoesDescrever = {}): Promise<Json> {
@@ -3067,20 +3081,26 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   const nomeAmb = [texto(amb.nome), texto(amb.complemento)].filter(Boolean).join(" ") || "Ambiente";
   const nomeItem = texto(item.nome) || "Item";
   const tipo = semAcento(texto(c.v.tipo)) in NOME_TIPO ? semAcento(texto(c.v.tipo)) : "entrada";
-  // as mesmas fotos do texto da revisão (fotosDoTexto): médias escolhidas por ângulo e as demais em miniatura; área
-  // molhada com força máxima: mais médias, em 1024 px (CORRECAO_FORTE)
+  // as mesmas fotos do texto da revisão (fotosDoTexto): médias escolhidas por ângulo e as demais em miniatura, em
+  // quantidade e tamanho pela faixa (CORRECAO_FORTE); área molhada leva a leitura de peças sanitárias
   const molhada = ehAreaMolhada(nomeAmb, nomeItem);
   const pol = await politicaIa();
-  const inv = await inventarioDoTexto(admin, pol, c, item);
-  const inventario = inv.bloco;
+  const inv0 = op.inv ?? await inventarioDoTexto(admin, pol, c, item);
+  // peça que ganha subitem nesta correção: sai das essenciais deste item e das peças "não citadas"
+  const subChaves = new Set((op.comSubitem ?? []).map((e) => e.chave));
+  const inv: InvTexto = subChaves.size
+    ? { ...inv0, essenciais: inv0.essenciais.filter((e) => !subChaves.has(e.chave)), linhas: inv0.linhas.filter((l) => !subChaves.has(l.chave)) }
+    : inv0;
+  const inventario = inv0.bloco;
   const todas = c.fotos.get(itemId) ?? [];
-  // faixa pela complexidade (CORRECAO_FORTE); desligado: como antes (modelo do "descrever", 12 fotos de 768 px)
-  const cx = CORRECAO_FORTE.ligado ? await faixaDoItem(admin, vistoriaId, nomeAmb, nomeItem, itemId, todas.length, textoAtual, inv) : null;
+  // faixa pela informação do item (CORRECAO_FORTE); desligado: como antes (modelo do "descrever", 12 fotos de 768 px)
+  const cx = CORRECAO_FORTE.ligado ? await faixaDoItem(admin, vistoriaId, nomeItem, itemId, todas.length, textoAtual, inv) : null;
   const faixa: Faixa | null = CORRECAO_FORTE.ligado ? op.faixa ?? cx!.faixa : null;
   const cfg = faixa ? CORRECAO_FORTE.faixas[faixa] : null;
   const ft = cfg ? await fotosDoTexto(admin, todas, orc, cfg.fotos, cfg.lado) : await fotosDoTexto(admin, todas, orc);
   if (!ft.imagens.length) throw new ErroHttp(400, "Este item ainda não tem fotos no servidor para a IA descrever.");
-  const reforco = [molhada ? BLOCO_LEITURA_SANITARIA : "", blocoEssenciais(inv.essenciais), op.reforco ?? ""].filter(Boolean).join("\n\n");
+  const reforco = [molhada ? BLOCO_LEITURA_SANITARIA : "", blocoEssenciais(inv.essenciais), blocoPecaComItem(op.comSubitem ?? []), op.reforco ?? ""]
+    .filter(Boolean).join("\n\n");
   let ficha: Json | null = null;
   try { ficha = texto(item.ficha) ? JSON.parse(texto(item.ficha)) : null; } catch { ficha = null; }
   const parte = !/^(saida|revistoria)$/.test(tipo) ? parteDoItem(nomeItem) : null;
@@ -3106,7 +3126,7 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   const chave = await chaveIa();
   if (!chave) throw new ErroHttp(500, "Servidor sem a chave da IA.");
   const r = await executarItem(chave, pedido, {
-    ...(op.timeoutMs ? { timeoutMs: op.timeoutMs } : {}),
+    ...(op.timeoutMs ? { timeoutMs: op.timeoutMs } : faixa === "complexo" ? { timeoutMs: DESCREVER_FORTE_TIMEOUT_MS } : {}),
     ...(cfg ? { rota: cfg.rota, esforco: cfg.esforco } : {}),
   });
   if (ehFalha(r)) throw new ErroHttp(r.status, r.mensagem);
@@ -3121,6 +3141,100 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
            fotos_medias: ft.medias, miniaturas: ft.minis, ambiente: nomeAmb, item: nomeItem, molhada,
            faixa, pontos: cx?.pontos ?? null, motivos_faixa: cx?.motivos ?? [],
            modelo: texto(corpo.modelo), pecas_nao_citadas: pecasNaoCitadas(inv.linhas, texto(corpo.texto)), essenciais: inv.essenciais.map((e) => e.nomeItem) };
+}
+
+/** Texto do SUBITEM da peça essencial (correção completa, CORRECAO_FORTE.subitemIa): pedido "descrever" do item novo,
+ *  com as fotos do ambiente que mostram a peça (de qualquer item), sempre na faixa complexo ("Sim, sempre no forte"). */
+async function descreverSubitemIa(admin: SupabaseClient, vistoriaId: string, ambienteId: string, e: EssencialSemItem, memo: Memo,
+                                  orc: OrcamentoCpu, timeoutMs: number): Promise<{ texto: string; avisos: string[]; fotoIds: string[]; nomeAmb: string; modelo: string }> {
+  const c = await carregar(admin, vistoriaId, memo);
+  const amb = lista(c.v.snapshot.ambientes).find((x) => texto(x?.id) === ambienteId) ?? {};
+  const nomeAmb = [texto(amb.nome), texto(amb.complemento)].filter(Boolean).join(" ") || "Ambiente";
+  const tipo = semAcento(texto(c.v.tipo)) in NOME_TIPO ? semAcento(texto(c.v.tipo)) : "entrada";
+  const vistas = new Set<string>();
+  const fotos: FotoItem[] = [];
+  for (const { itemId, pos } of e.fotosTodas) {
+    const f = (c.fotos.get(itemId) ?? [])[pos];
+    if (!f || !f.caminho || vistas.has(f.id)) continue;
+    vistas.add(f.id);
+    fotos.push(f);
+  }
+  // a peça foi vista sem a posição da foto (aviso sem número): o texto sai das fotos do item de origem e nenhuma foto é
+  // ligada (o aviso pede para o revisor ligar a foto certa)
+  const semPosicao = !fotos.length;
+  if (semPosicao) fotos.push(...(c.fotos.get(e.hospedeiroId) ?? []).filter((f) => f.caminho));
+  if (!fotos.length) throw new ErroHttp(400, `Sem foto no servidor que mostre ${e.nome}.`);
+  const cfg = CORRECAO_FORTE.faixas.complexo;
+  const ft = await fotosDoTexto(admin, fotos, orc, cfg.fotos, cfg.lado);
+  if (!ft.imagens.length) throw new ErroHttp(400, `Sem foto no servidor que mostre ${e.nome}.`);
+  const pedido = validar({
+    modo: "descrever", tipoVistoria: tipo, ambiente: nomeAmb.slice(0, 200), item: e.nomeItem, quantidade: 1,
+    material: "", pintura: "", cor: "", estado: "", ficha: null, fotos: [], legendas: [],
+  });
+  if (typeof pedido === "string") throw new ErroHttp(400, pedido);
+  pedido.imagensServidor = ft.imagens.map((x) => ({ data: x.data, tipo: x.tipo, rotulo: x.rotulo }));
+  pedido.notaFotos = ft.nota;
+  pedido.reforco = [BLOCO_LEITURA_SANITARIA, blocoSubitem(e, nomeAmb)].join("\n\n");
+  const chave = await chaveIa();
+  if (!chave) throw new ErroHttp(500, "Servidor sem a chave da IA.");
+  const r = await executarItem(chave, pedido, { timeoutMs, rota: cfg.rota, esforco: cfg.esforco });
+  if (ehFalha(r)) throw new ErroHttp(r.status, r.mensagem);
+  const corpo = r.corpo as Json;
+  return { texto: texto(corpo.texto).trim(), avisos: textosDeLista(corpo.avisos), fotoIds: semPosicao ? [] : fotos.map((f) => f.id), nomeAmb, modelo: texto(corpo.modelo) };
+}
+
+/** A função do banco que cria o subitem (rv_ia_criar_subitem, supabase/sql/ia_criar_subitem.sql) está aplicada? Uma
+ *  consulta por chamada da função (resposta guardada). Sem ela, a correção cai no parágrafo das peças sem item. */
+let subitemNoBanco: Promise<boolean> | null = null;
+function temSubitemNoBanco(admin: SupabaseClient): Promise<boolean> {
+  if (!subitemNoBanco) {
+    subitemNoBanco = (async () => {
+      const { data, error } = await admin.rpc("rv_ia_criar_subitem", { p_vistoria: "00000000-0000-0000-0000-000000000000", p_ambiente: "", p_nome: "", p_so_conferir: true });
+      if (error) console.log("painel-ia: subitem pela IA indisponível no banco (cai no parágrafo):", error.code ?? "", error.message ?? "");
+      return !error && (data as Json | null)?.existe === true;
+    })();
+  }
+  return subitemNoBanco;
+}
+
+/** Cria os subitens das peças essenciais deste item (texto pelo modelo forte + fotos ligadas). Devolve os que ficaram
+ *  prontos (os outros seguem no parágrafo do item na próxima correção). Nunca lança. */
+async function criarSubitensIa(admin: SupabaseClient, vistoriaId: string, ambienteId: string, nomeHost: string, lista: EssencialSemItem[],
+                               memo: Memo, orc: OrcamentoCpu, prazo: number, tempo: () => number): Promise<EssencialSemItem[]> {
+  const feitos: EssencialSemItem[] = [];
+  for (const e of lista) {
+    if (prazo - Date.now() < COMPLETAR_PEDIDO_MIN_MS) break; // pedido forte só começa se couber inteiro
+    try {
+      const d = await descreverSubitemIa(admin, vistoriaId, ambienteId, e, memo, orc, tempo());
+      if (!d.texto) continue;
+      const motivo = `${e.nome} visto nas fotos de ${nomeHost} e sem item próprio`;
+      const { data, error } = await admin.rpc("rv_ia_criar_subitem", {
+        p_vistoria: vistoriaId, p_ambiente: ambienteId, p_nome: e.nomeItem, p_descricao: d.texto, p_fotos: d.fotoIds, p_motivo: motivo,
+      });
+      if (error) { console.error("painel-ia: rv_ia_criar_subitem", error); continue; }
+      const res = (data ?? {}) as Json;
+      const subId = texto(res.item_id);
+      const ligadas = Number(res.fotos_ligadas) || 0, ja = Number(res.fotos_ja_ligadas) || 0;
+      const aviso = `Item "${e.nomeItem}" criado pela IA em ${d.nomeAmb}: ${e.nome} aparece nas fotos e a vistoria não tinha item para ele. ` +
+        (ligadas + ja
+          ? `Texto escrito pelas fotos e ${ligadas + ja} foto(s) ligada(s) a ele (as fotos continuam também nos itens de origem). Confira o texto e as fotos.`
+          : `Texto escrito pelas fotos de ${nomeHost}; nenhuma foto foi ligada (a IA não marcou em qual foto a peça aparece). Confira o texto e inclua a foto da peça.`);
+      if (subId) {
+        const { error: ec } = await admin.from("rv_correcoes").insert({
+          vistoria_id: vistoriaId, item_id: subId, ambiente: d.nomeAmb, item: e.nomeItem, texto_original: "", texto_corrigido: d.texto,
+          por: "IA", origem: "ia", situacao: "aplicada", tipo: "fato",
+          alteracoes: [{ tipo: "fato", de: "", para: "", motivo: `item criado pela IA (${motivo}) — faixa complexo (peça essencial sem item: sempre no forte)` }],
+          avisos: [aviso, ...d.avisos],
+        });
+        if (ec) console.error("painel-ia: correção do subitem", ec);
+      }
+      console.log("painel-ia: subitem criado", vistoriaId, e.chave, subId, `fotos ${ligadas} novas, ${ja} já ligadas`);
+      feitos.push(e);
+    } catch (err) {
+      console.error("painel-ia: subitem", e.chave, err instanceof Error ? err.message : err);
+    }
+  }
+  return feitos;
 }
 
 // ===== Correção completa pelas fotos, no servidor (Tiago, 07/12/2026) =====
@@ -3143,8 +3257,10 @@ const COMPLETAR_PEDIDO_MIN_MS = 60_000;
 const COMPLETAR_TIMEOUT_MS = 100_000;
 // O inventário antes dos itens (CORRECAO_FORTE.inventarioAntes) usa até isto do começo da chamada; o que faltar fica
 // para a próxima chamada da fila (cache: o que já foi feito não é pago de novo).
-const COMPLETAR_INVENTARIO_MS = 70_000;
-const COMPLETAR_BAIXAR_MS = 20_000; // tempo reservado para baixar até 92 imagens e ler o inventário antes do pedido à IA
+const COMPLETAR_INVENTARIO_MS = 40_000;
+const COMPLETAR_BAIXAR_MS = 20_000; // tempo reservado para baixar até 99 imagens e ler o inventário antes do pedido à IA
+// "Descrever com IA" (botão do painel) na faixa complexo: o modelo forte com até 99 imagens leva mais que o padrão
+const DESCREVER_FORTE_TIMEOUT_MS = 90_000;
 
 async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: string, memo: Memo, orc: OrcamentoCpu, prazo: number): Promise<"ok" | "igual"> {
   const c = await carregar(admin, vistoriaId, memo);
@@ -3153,17 +3269,24 @@ async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: 
   const vigente = (c.vigentes.get(itemId) ?? texto(item.descricao)).trim();
   // o pedido à IA fica dentro do prazo: desconta o tempo de baixar as fotos (COMPLETAR_BAIXAR_MS) e uma folga de 5 s
   const tempo = () => Math.max(15_000, Math.min(COMPLETAR_TIMEOUT_MS, prazo - Date.now() - COMPLETAR_BAIXAR_MS - 5_000));
-  let r = await descreverItemPainel(admin, vistoriaId, itemId, vigente, memo, { orc, timeoutMs: tempo() });
+  // peça essencial sem item que este item hospeda (vaso, box, chuveiro, pia, tanque): com a função no banco, ganha
+  // subitem próprio ANTES do texto deste item (CORRECAO_FORTE.subitemIa); sem ela, vai no parágrafo deste item
+  const inv = await inventarioDoTexto(admin, await politicaIa(), c, item);
+  const comSubitem = CORRECAO_FORTE.ligado && CORRECAO_FORTE.subitemIa && inv.essenciais.length && await temSubitemNoBanco(admin)
+    ? await criarSubitensIa(admin, vistoriaId, texto(item.ambiente_id), texto(item.nome), inv.essenciais, memo, orc, prazo, tempo)
+    : [];
+  // o texto deste item só começa se couber um pedido inteiro (senão volta para a fila; o subitem já feito não se repete)
+  if (comSubitem.length && prazo - Date.now() < COMPLETAR_PEDIDO_MIN_MS) throw new ErroHttp(503, "Sem tempo nesta chamada: o item volta para a fila.");
+  const opBase: OpcoesDescrever = { orc, inv, comSubitem };
+  let r = await descreverItemPainel(admin, vistoriaId, itemId, vigente, memo, { ...opBase, timeoutMs: tempo() });
   let novo = texto(r.texto).trim();
   if (!novo) throw new ErroHttp(502, "A IA não devolveu texto para este item.");
-  // passada fraca (CORRECAO_FORTE.refazer): voltou igual, ou não cita peça que o inventário viu nas fotos do item →
-  // nova passada na faixa acima permitida, dizendo o que faltou. A primeira conta como falha (registrada no motivo).
+  // passada fraca (CORRECAO_FORTE.refazer): não cita peça que o inventário viu nas fotos do item (ou voltou igual, se
+  // refazerIgual) → nova passada na faixa seguinte, dizendo o que faltou. A primeira conta como falha (registrada no motivo).
   const faltou = textosDeLista(r.pecas_nao_citadas);
   const faixa1 = texto(r.faixa) as Faixa | "";
   const motivoFaixa = faixa1 ? `faixa ${faixa1 === "medio" ? "médio" : faixa1} (${Number(r.pontos) || 0} pontos: ${textosDeLista(r.motivos_faixa).join(", ") || "item simples"})` : "";
-  // a faixa acima permitida: área molhada vai ao complexo; fora dela, o simples vai ao médio
-  const acima: Faixa | null = !faixa1 || faixa1 === "complexo" ? null
-    : r.molhada || !CORRECAO_FORTE.forteSoMolhada ? "complexo" : faixa1 === "simples" ? "medio" : null;
+  const acima: Faixa | null = faixa1 ? faixaAcima(faixa1) : null;
   const fraca = (CORRECAO_FORTE.refazerIgual && novo === vigente) || faltou.length > 0;
   let refeita = "";
   if (CORRECAO_FORTE.ligado && CORRECAO_FORTE.refazer && acima && fraca && prazo - Date.now() >= COMPLETAR_PEDIDO_MIN_MS) {
@@ -3171,7 +3294,7 @@ async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: 
       `${faltou.length ? ` e não citou ${faltou.join(", ")}, que o inventário viu nas fotos deste item` : ""}. ` +
       "Olhe de novo cada foto inteira (fundo, cantos, o que está atrás) e descreva toda peça deste item que as fotos mostram; o que já está certo no texto continua igual.";
     try {
-      const r2 = await descreverItemPainel(admin, vistoriaId, itemId, vigente, memo, { orc, timeoutMs: tempo(), faixa: acima, reforco });
+      const r2 = await descreverItemPainel(admin, vistoriaId, itemId, vigente, memo, { ...opBase, timeoutMs: tempo(), faixa: acima, reforco });
       const novo2 = texto(r2.texto).trim();
       if (novo2) {
         refeita = `; primeira passada na ${motivoFaixa} foi fraca${faltou.length ? ` (não citou ${faltou.join(", ")})` : " (texto igual)"}, refeita na faixa ${acima === "medio" ? "médio" : acima}`;
