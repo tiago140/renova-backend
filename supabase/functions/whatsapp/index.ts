@@ -100,8 +100,9 @@ async function enviarFila(limite = 40) {
   return { enviados: ok, erros: er };
 }
 
+// Sem a chave secreta do app salva, o aviso da Meta não tem como ser conferido: quem chama trata como "não configurado" (401).
 async function assinaturaOk(req: Request, bruto: string, s: Record<string, string>) {
-  if (!s.whats_app_secret) return true; // sem a chave secreta do app salva, aceita (os dados só atualizam situação)
+  if (!s.whats_app_secret) return false;
   const sig = (req.headers.get("x-hub-signature-256") || "").replace(/^sha256=/, "");
   const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(s.whats_app_secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const h = Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(bruto)))).map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -142,6 +143,7 @@ Deno.serve(async (req) => {
   // 2) Meta avisando entrega, leitura ou resposta
   if (b.object === "whatsapp_business_account") {
     const s = await segredos();
+    if (!s.whats_app_secret) return new Response("Webhook não configurado", { status: 401 });
     if (!(await assinaturaOk(req, bruto, s))) return new Response("assinatura inválida", { status: 401 });
     try { await webhook(b); } catch (e) { console.error(e); }
     return new Response("ok", { status: 200 });
