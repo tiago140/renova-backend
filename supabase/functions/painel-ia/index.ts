@@ -118,15 +118,17 @@ const FOTOS_MEDIAS_ITEM = 12;
 //     citada, defeitos e avisos, móveis e eletro, texto longo), em qualquer cômodo; pesos em PESOS_COMPLEXIDADE.
 //   - faixas (corte E, Tiago, 20/12/2026): simples e médio no modelo econômico (6 e 12 fotos de 768 px); complexo (a
 //     partir de 8 pontos) no mais forte, 20 fotos de 1024 px (1024 px = a versão do app, sem processamento para reduzir).
-//     Quem descreve peça essencial sem item vai sempre ao complexo ("Sim, sempre no forte"). Área molhada leva também a
+//     O texto do subitem da peça essencial vai sempre ao complexo ("Sim, sempre no forte"). Área molhada leva também a
 //     leitura de peças sanitárias (vocabulário), sem mudar a faixa.
 //   - refazer: texto sem peça vista nas fotos do item (ou "igual", se refazerIgual) → nova passada na faixa seguinte
 //     (leitura.ts › faixaAcima), no máximo até refazerAte (médio); a primeira conta como falha e fica registrada.
 //   - inventarioAntes: a correção completa roda o inventário de cada ambiente antes dos itens (se não houver no cache).
 //   - subitemIa: peça essencial sem item (vaso, box, chuveiro, pia, tanque) ganha item próprio no ambiente, criado pela
 //     correção completa (banco: rv_ia_criar_subitem), com o texto pelas fotos e as fotos da peça LIGADAS a ele (continuam
-//     também onde estão). Sem a função no banco, essenciaisNoItem: a peça é descrita no item das fotos, num parágrafo
-//     "Peças sem item próprio vistas nas fotos:", com aviso para criar o item.
+//     também onde estão). A peça NUNCA é escrita no texto de outro item (Tiago, 20/12/2026, 13:28: "nunca coloque isso
+//     pelo amor de Deus, só coloque o item e pronto acabou"): se o subitem falhar (ou no "Descrever com IA"), o item das
+//     fotos não a descreve e fica só o aviso na correção para o revisor criar o item. O parágrafo antigo das peças sem
+//     item (inventario.ts › SECAO_PECAS) sai do texto na próxima correção completa.
 // A faixa e os motivos vão no registro da correção (alteracoes.motivo) e na resposta.
 const CORRECAO_FORTE = {
   ligado: true,
@@ -140,7 +142,6 @@ const CORRECAO_FORTE = {
   refazer: true,
   refazerIgual: false, // corte E: nova passada só quando esquece peça vista, não por "igual" sozinho
   inventarioAntes: true,
-  essenciaisNoItem: true,
   subitemIa: true,
   // corte G + H (Tiago, 20/12/2026: "Ajuste que cabe nos limites"): a nova passada sobe no máximo até o médio (modelo
   // econômico; o médio não tem nova passada) e o texto do subitem fica no modelo forte com esforço médio
@@ -157,8 +158,11 @@ const MAX_IMAGENS_PEDIDO = 99;
 const ORCAMENTO_HASH_MS = 600;
 const PARALELO_MINIATURAS = 8;
 const PARALELO_FOTOS = 4;
-// Inventário do ambiente na revisão geral (inventario.ts): todas as fotos do ambiente em miniatura, em pedidos de até
-// INVENTARIO_FOTOS_POR_PEDIDO fotos, no modelo da rota painel_inventario (custos.ts).
+// Inventário do ambiente (inventario.ts): todas as fotos do ambiente em miniatura, em pedidos de até
+// INVENTARIO_FOTOS_POR_PEDIDO fotos. Na revisão geral, no modelo da rota painel_inventario (custos.ts: o mais barato); na
+// correção por foto (inventarioAntesDaCorrecao), no modelo da rota descrever_medio (intermediário). Tiago, 20/12/2026,
+// 13:24: "esse custo só é para existir na função correção por foto, a de texto continua na mais barata possível".
+// O inventário já pago num modelo mais forte é reaproveitado pela revisão (modelosInventario), sem pagar de novo.
 const VERSAO_INVENTARIO = "i1";
 const INVENTARIO_FOTOS_POR_PEDIDO = 40;
 const INVENTARIO_PARALELO = 3;
@@ -171,7 +175,8 @@ const TIMEOUT_INVENTARIO_MS = 90_000;
 const LIMITE_FUNCAO_MS = 150_000;
 // ---------------------------------------------------------------------------------------------------------------------
 // Pontos que dependem de decisão do Tiago (20/12/2026). Valor atual = o que está no código hoje; para mudar, troque aqui.
-// (O modelo do inventário fica em _compartilhado/custos.ts, MODELOS_ECONOMICO.painel_inventario; as gravidades do
+// (O modelo do inventário fica em _compartilhado/custos.ts, MODELOS_ECONOMICO.painel_inventario (revisão) e
+// descrever_medio (correção por foto); as gravidades do
 // inventário, em inventario.ts, GRAVIDADE_INVENTARIO.)
 // D1. Tipo do apontamento da garantia que pede tudo novo. ATENÇÃO: a regra de tipos da tabela rv_ia_achados NÃO aceita
 //     "garantia" (a gravação da revisão geral falha quando ele dispara). Opções sem mudar o banco: um tipo aceito, como
@@ -193,7 +198,7 @@ const BUCKET = "vistorias";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Versões dos prompts: mudou o prompt, muda a chave de cache (veredito/texto antigo não é reaproveitado).
 const VERSAO_FOTO = "f1";
-const VERSAO_TEXTO = "t12"; // t12: até 12 fotos médias (~768 px) escolhidas por ângulo, sem quase-duplicatas, e as demais em miniatura (as mesmas da correção por foto) + inventário do ambiente quando houver; t11: fotos espalhadas pelo item (não só as primeiras), miniaturas das demais e item sem texto ganha o texto completo pelas fotos (seção 18); t10: seguro fiança e afins — peça em bom estado não ganha defeito pela foto; t9: mancha só vista na foto é ignorada, pintura nova não é trocada por mancha, quantidade contada nas fotos entra quando falta; t8: cores só as do app (metal "cromado" existe; pintura "cromo" → "cinza crômio"; "bege" em parede/teto/porta/janela → "areia"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
+const VERSAO_TEXTO = "t13"; // t13: peça essencial sem item nunca vai no texto de outro item (sem o parágrafo "peças sem item próprio"; vira só o subitem); inventário da revisão no modelo mais barato; t12: até 12 fotos médias (~768 px) escolhidas por ângulo, sem quase-duplicatas, e as demais em miniatura (as mesmas da correção por foto) + inventário do ambiente quando houver; t11: fotos espalhadas pelo item (não só as primeiras), miniaturas das demais e item sem texto ganha o texto completo pelas fotos (seção 18); t10: seguro fiança e afins — peça em bom estado não ganha defeito pela foto; t9: mancha só vista na foto é ignorada, pintura nova não é trocada por mancha, quantidade contada nas fotos entra quando falta; t8: cores só as do app (metal "cromado" existe; pintura "cromo" → "cinza crômio"; "bege" em parede/teto/porta/janela → "areia"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
 // Lote: orçamento de tempo por chamada da função (a Edge Function tem limite de parede) e tamanho do lote.
 const LOTE_TEMPO_MS = 45_000;
 const LOTE_MAX_PEDIDOS = 200;
@@ -2139,6 +2144,24 @@ function fotosDoAmbiente(c: Carga, ambId: string): { doAmb: Json[]; fotosAmb: Fo
   return { doAmb, fotosAmb };
 }
 
+/** Modelos cujo inventário já pago serve, do mais forte para o mais barato: o da correção por foto (descrever_medio), o da
+ *  revisão (painel_inventario) e o do texto. Quem lê o cache fica com o primeiro que achar. */
+function modelosInventario(pol: Politica): string[] {
+  return [...new Set([modeloPara(pol, "descrever_medio"), modeloPara(pol, "painel_inventario"), modeloPara(pol, "painel_texto")])];
+}
+
+/** Resposta do inventário já no cache para uma parte, no modelo mais forte disponível entre `modelos`. */
+async function inventarioEmCache(admin: SupabaseClient, modelos: string[], nomeAmb: string, nomesItens: string[], parte: FotoAmb[]): Promise<{ chave: string; resposta: Json; usos: number } | null> {
+  const chaves = await Promise.all(modelos.map((m) => chaveInventario(m, nomeAmb, nomesItens, parte)));
+  const { data } = await admin.from("rv_ia_texto_cache").select("chave, resposta, usos").in("chave", chaves);
+  const achadas = new Map(((data ?? []) as Json[]).filter((d) => d?.resposta).map((d) => [texto(d.chave), d]));
+  for (const ch of chaves) {
+    const d = achadas.get(ch);
+    if (d) return { chave: ch, resposta: d.resposta, usos: Number(d.usos) || 1 };
+  }
+  return null;
+}
+
 /** Chave do cache de uma parte do inventário (a mesma em inventarioIa e em inventarioParaTexto). */
 async function chaveInventario(modelo: string, nomeAmb: string, nomesItens: string[], parte: FotoAmb[]): Promise<string> {
   return await sha256Hex(`${VERSAO_INVENTARIO}|painel_inventario|${modelo}|${semAcento(nomeAmb)}|${nomesItens.map(semAcento).join(",")}|${parte.map((x) => idFoto(x.f)).join(",")}`);
@@ -2180,15 +2203,13 @@ async function inventarioDoTexto(admin: SupabaseClient, pol: Politica, c: Carga,
     const { doAmb, fotosAmb } = fotosDoAmbiente(c, ambId);
     if (!doAmb.length) return vazio;
     const nomesItens = doAmb.map((i) => texto(i.nome));
-    const modelos = [...new Set([modeloPara(pol, "painel_inventario"), modeloPara(pol, "painel_texto")])];
+    const modelos = modelosInventario(pol);
     const partes: FotoAmb[][] = [];
     for (let i = 0; i < fotosAmb.length; i += INVENTARIO_FOTOS_POR_PEDIDO) partes.push(fotosAmb.slice(i, i + INVENTARIO_FOTOS_POR_PEDIDO));
     const vistos: Visto[] = [];
     await Promise.all(partes.map(async (parte) => {
-      const chaves = await Promise.all(modelos.map((m) => chaveInventario(m, nomeAmb, nomesItens, parte)));
-      const { data } = await admin.from("rv_ia_texto_cache").select("resposta").in("chave", chaves).limit(1);
-      const r = (data ?? [])[0] as Json | undefined;
-      if (r?.resposta) vistos.push(...vistosDaResposta(r.resposta, parte));
+      const r = await inventarioEmCache(admin, modelos, nomeAmb, nomesItens, parte);
+      if (r) vistos.push(...vistosDaResposta(r.resposta, parte));
     }));
     let g = guardadosMemo.get(c);
     if (!g) { g = vistosGuardados(admin, c.v, c.fotos); guardadosMemo.set(c, g); }
@@ -2196,10 +2217,10 @@ async function inventarioDoTexto(admin: SupabaseClient, pol: Politica, c: Carga,
     vistos.push(...(await g).filter((v) => v.itemId && ids.has(v.itemId)));
     const itensAmb = doAmb.map((i) => ({ id: texto(i.id), nome: texto(i.nome) }));
     const linhas = inventarioDoItem(texto(item.id), texto(item.nome), itensAmb, vistos);
-    // peça essencial sem item próprio e sem citação em nenhum texto do ambiente (fora do parágrafo das peças sem item)
+    // peça essencial sem item próprio e sem citação em nenhum texto do ambiente (fora do parágrafo antigo das peças sem item)
     const textos = doAmb.map((i) => semAcento(semSecaoPecas(c.vigentes.get(texto(i.id)) ?? texto(i.descricao))));
     const nomesSa = doAmb.map((i) => semAcento(texto(i.nome)));
-    const essenciais = !CORRECAO_FORTE.essenciaisNoItem ? [] : essenciaisSemItem(nomeAmb, itensAmb, vistos,
+    const essenciais = essenciaisSemItem(nomeAmb, itensAmb, vistos,
       (ch) => nomesSa.some((n) => objetoDe(ch)?.itemProprio.test(n) ?? false),
       (ch) => textos.some((t) => objetoDe(ch)?.termos.test(t) ?? false)).filter((e) => e.hospedeiroId === texto(item.id));
     return { bloco: blocoInventarioItem(linhas), linhas, essenciais };
@@ -2222,10 +2243,14 @@ async function faixaDoItem(admin: SupabaseClient, vistoriaId: string, nomeItem: 
 }
 
 /** Correção completa: o inventário de cada ambiente com fotos ANTES de reescrever os itens (CORRECAO_FORTE.inventarioAntes).
- *  O que já está no cache não é pago de novo; o resultado fica no cache e inventarioDoTexto o lê. Nunca lança. */
+ *  Só aqui o inventário vai no modelo intermediário (rota descrever_medio); a revisão geral usa o mais barato. Acima de 60%
+ *  do teto da vistoria, politicaDaVistoria volta ao modelo do texto. O que já está no cache (no intermediário) não é pago de
+ *  novo; o resultado fica no cache e inventarioDoTexto o lê. Nunca lança. */
 async function inventarioAntesDaCorrecao(admin: SupabaseClient, c: Carga, vistoriaId: string, orc: OrcamentoCpu, inicio: number, prazo: number): Promise<number> {
   try {
-    const pol = await politicaDaVistoria(admin, await politicaIa(), vistoriaId);
+    const base = await politicaIa();
+    const daCorrecao: Politica = { ...base, modelos: { ...base.modelos, painel_inventario: modeloPara(base, "descrever_medio") } };
+    const pol = await politicaDaVistoria(admin, daCorrecao, vistoriaId);
     if (pol.modo_efetivo === "minimo") return 0;
     const a = novoAmbiente(admin, pol, vistoriaId, null, undefined, orc, inicio);
     const tipoVist = NOME_TIPO[semAcento(texto(c.v.tipo))] ?? texto(c.v.tipo);
@@ -2247,15 +2272,18 @@ async function inventarioAntesDaCorrecao(admin: SupabaseClient, c: Carga, vistor
  *  "Foto N" = posição da foto na parte (a numeração não muda se uma miniatura faltar). null = aguardando o lote. */
 async function inventarioIa(a: Ambiente, tipoVist: string, nomeAmb: string, nomesItens: string[], fotosAmb: FotoAmb[], prazo: number): Promise<{ vistos: Visto[]; avisos: string[]; parcial: boolean } | null> {
   const modelo = modeloPara(a.pol, "painel_inventario");
+  // serve o já pago neste modelo ou num mais forte (a revisão aproveita o da correção); nunca um mais barato que o pedido
+  const todos = modelosInventario(a.pol);
+  const aceitos = todos.includes(modelo) ? todos.slice(0, todos.indexOf(modelo) + 1) : [modelo];
   const partes: FotoAmb[][] = [];
   for (let i = 0; i < fotosAmb.length; i += INVENTARIO_FOTOS_POR_PEDIDO) partes.push(fotosAmb.slice(i, i + INVENTARIO_FOTOS_POR_PEDIDO));
   const respostas = await emParalelo(partes, 2, async (parte, p): Promise<Json | "pendente" | "sem_tempo" | null> => {
     const chave = await chaveInventario(modelo, nomeAmb, nomesItens, parte);
-    const { data } = await a.admin.from("rv_ia_texto_cache").select("resposta, usos").eq("chave", chave).maybeSingle();
-    if (data?.resposta) {
-      await a.admin.from("rv_ia_texto_cache").update({ usos: (Number(data.usos) || 1) + 1 }).eq("chave", chave);
+    const ja = await inventarioEmCache(a.admin, aceitos, nomeAmb, nomesItens, parte);
+    if (ja) {
+      await a.admin.from("rv_ia_texto_cache").update({ usos: ja.usos + 1 }).eq("chave", ja.chave);
       a.funil.cache++;
-      return data.resposta;
+      return ja.resposta;
     }
     if (prazo - Date.now() < INVENTARIO_PEDIDO_MIN_MS) return "sem_tempo"; // orçamento de tempo: não começa pedido novo
     const imgs = await emParalelo(parte, PARALELO_MINIATURAS, (x) => baixarMini(a.admin, x.f.caminho!));
@@ -3039,7 +3067,7 @@ async function descreverUmaVez(admin: SupabaseClient, email: string, vistoriaId:
     .eq("vistoria_id", vistoriaId).eq("item_id", itemId).maybeSingle();
   if (ja) {
     if (!texto(ja.texto)) throw new ErroHttp(409, "A IA já está descrevendo este item. Aguarde alguns segundos.");
-    return { ok: true, texto: texto(ja.texto), avisos: textosDeLista(ja.avisos), cor_locador: ja.cor_locador ?? null, fotos: ja.fotos ?? 0, ja_descrito: true };
+    return { ok: true, texto: semSecaoPecas(texto(ja.texto)), avisos: textosDeLista(ja.avisos), cor_locador: ja.cor_locador ?? null, fotos: ja.fotos ?? 0, ja_descrito: true };
   }
   const c = await carregar(admin, vistoriaId);
   const item = lista(c.v.snapshot.itens).find((i) => texto(i?.id) === itemId);
@@ -3098,7 +3126,9 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   const inventario = inv0.bloco;
   const todas = c.fotos.get(itemId) ?? [];
   // faixa pela informação do item (CORRECAO_FORTE); desligado: como antes (modelo do "descrever", 12 fotos de 768 px)
-  const cx = CORRECAO_FORTE.ligado ? await faixaDoItem(admin, vistoriaId, nomeItem, itemId, todas.length, textoAtual, inv) : null;
+  // o parágrafo antigo das peças sem item não vai à IA (sai do texto); as peças essenciais não contam (este item não as descreve)
+  textoAtual = semSecaoPecas(textoAtual);
+  const cx = CORRECAO_FORTE.ligado ? await faixaDoItem(admin, vistoriaId, nomeItem, itemId, todas.length, textoAtual, inv, 0) : null;
   const faixa: Faixa | null = CORRECAO_FORTE.ligado ? op.faixa ?? cx!.faixa : null;
   const cfg = faixa ? CORRECAO_FORTE.faixas[faixa] : null;
   const ft = cfg ? await fotosDoTexto(admin, todas, orc, cfg.fotos, cfg.lado) : await fotosDoTexto(admin, todas, orc);
@@ -3135,16 +3165,18 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   });
   if (ehFalha(r)) throw new ErroHttp(r.status, r.mensagem);
   const corpo = r.corpo as Json;
-  const avisos = textosDeLista(corpo.avisos);
-  // peça essencial sem item: o aviso sai sempre (não depende de a IA lembrar)
+  const avisos = textosDeLista(corpo.avisos).filter((x) => !/pe[çc]as sem item pr[óo]prio/i.test(x));
+  // peça essencial sem item (sem subitem nesta correção): só o aviso para o revisor, nunca no texto deste item
   for (const e of inv.essenciais) {
-    const msg = `${nomeAmb}: ${e.nome} aparece nas fotos deste item e a vistoria não tem item para ele. Crie o item "${e.nomeItem}" (Incluir item) e mova para ele o parágrafo "Peças sem item próprio vistas nas fotos".`;
+    const msg = `${nomeAmb}: ${e.nome} aparece nas fotos deste item e a vistoria não tem item para ele. Crie o item "${e.nomeItem}" (Incluir item) e ligue a ele a foto da peça.`;
     if (!avisos.includes(msg)) avisos.push(msg);
   }
-  return { ok: true, texto: texto(corpo.texto), avisos, cor_locador: corLocador || null, fotos: ft.imagens.length,
+  // garantia: se a IA escrever mesmo assim o parágrafo das peças sem item, ele sai
+  const textoFinal = semSecaoPecas(texto(corpo.texto));
+  return { ok: true, texto: textoFinal, avisos, cor_locador: corLocador || null, fotos: ft.imagens.length,
            fotos_medias: ft.medias, miniaturas: ft.minis, ambiente: nomeAmb, item: nomeItem, molhada,
            faixa, pontos: cx?.pontos ?? null, motivos_faixa: cx?.motivos ?? [],
-           modelo: texto(corpo.modelo), pecas_nao_citadas: pecasNaoCitadas(inv.linhas, texto(corpo.texto)), essenciais: inv.essenciais.map((e) => e.nomeItem) };
+           modelo: texto(corpo.modelo), pecas_nao_citadas: pecasNaoCitadas(inv.linhas, textoFinal), essenciais: inv.essenciais.map((e) => e.nomeItem) };
 }
 
 /** Texto do SUBITEM da peça essencial (correção completa, CORRECAO_FORTE.subitemIa): pedido "descrever" do item novo,
@@ -3188,13 +3220,13 @@ async function descreverSubitemIa(admin: SupabaseClient, vistoriaId: string, amb
 }
 
 /** A função do banco que cria o subitem (rv_ia_criar_subitem, supabase/sql/ia_criar_subitem.sql) está aplicada? Uma
- *  consulta por chamada da função (resposta guardada). Sem ela, a correção cai no parágrafo das peças sem item. */
+ *  consulta por chamada da função (resposta guardada). Sem ela, a peça fica só no aviso para o revisor (nunca no texto). */
 let subitemNoBanco: Promise<boolean> | null = null;
 function temSubitemNoBanco(admin: SupabaseClient): Promise<boolean> {
   if (!subitemNoBanco) {
     subitemNoBanco = (async () => {
       const { data, error } = await admin.rpc("rv_ia_criar_subitem", { p_vistoria: "00000000-0000-0000-0000-000000000000", p_ambiente: "", p_nome: "", p_so_conferir: true });
-      if (error) console.log("painel-ia: subitem pela IA indisponível no banco (cai no parágrafo):", error.code ?? "", error.message ?? "");
+      if (error) console.log("painel-ia: subitem pela IA indisponível no banco (fica só o aviso):", error.code ?? "", error.message ?? "");
       return !error && (data as Json | null)?.existe === true;
     })();
   }
@@ -3202,7 +3234,7 @@ function temSubitemNoBanco(admin: SupabaseClient): Promise<boolean> {
 }
 
 /** Cria os subitens das peças essenciais deste item (texto pelo modelo forte + fotos ligadas). Devolve os que ficaram
- *  prontos (os outros seguem no parágrafo do item na próxima correção). Nunca lança. */
+ *  prontos (os outros ficam só no aviso da correção do item, para o revisor; tentados de novo na próxima). Nunca lança. */
 async function criarSubitensIa(admin: SupabaseClient, vistoriaId: string, ambienteId: string, nomeHost: string, lista: EssencialSemItem[],
                                memo: Memo, orc: OrcamentoCpu, prazo: number, tempo: () => number): Promise<EssencialSemItem[]> {
   const feitos: EssencialSemItem[] = [];
@@ -3274,7 +3306,7 @@ async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: 
   // o pedido à IA fica dentro do prazo: desconta o tempo de baixar as fotos (COMPLETAR_BAIXAR_MS) e uma folga de 5 s
   const tempo = () => Math.max(15_000, Math.min(COMPLETAR_TIMEOUT_MS, prazo - Date.now() - COMPLETAR_BAIXAR_MS - 5_000));
   // peça essencial sem item que este item hospeda (vaso, box, chuveiro, pia, tanque): com a função no banco, ganha
-  // subitem próprio ANTES do texto deste item (CORRECAO_FORTE.subitemIa); sem ela, vai no parágrafo deste item
+  // subitem próprio ANTES do texto deste item (CORRECAO_FORTE.subitemIa); sem ela (ou se falhar), só o aviso na correção
   const inv = await inventarioDoTexto(admin, await politicaIa(), c, item);
   const comSubitem = CORRECAO_FORTE.ligado && CORRECAO_FORTE.subitemIa && inv.essenciais.length && await temSubitemNoBanco(admin)
     ? await criarSubitensIa(admin, vistoriaId, texto(item.ambiente_id), texto(item.nome), inv.essenciais, memo, orc, prazo, tempo)
@@ -3316,7 +3348,8 @@ async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: 
     vistoria_id: vistoriaId, item_id: itemId, ambiente: texto(r.ambiente), item: texto(r.item),
     texto_original: vigente, texto_corrigido: novo, por: "IA", origem: "ia", situacao: "aplicada", tipo: "fato",
     alteracoes: [{ tipo: "fato", de: "", para: "", motivo: (vigente ? "correção completa pelas fotos (continuou o texto do vistoriador)" : "item sem texto: descrito pelas fotos") +
-      (motivoFaixa ? ` — ${refeita ? `faixa ${texto(r.faixa) === "medio" ? "médio" : texto(r.faixa)}${refeita}` : motivoFaixa}` : "") }],
+      (motivoFaixa ? ` — ${refeita ? `faixa ${texto(r.faixa) === "medio" ? "médio" : texto(r.faixa)}${refeita}` : motivoFaixa}` : "") +
+      (semSecaoPecas(vigente) !== vigente ? "; tirado o parágrafo antigo das peças sem item próprio (a peça vira item próprio)" : "") }],
     avisos: r.avisos ?? [],
   });
   if (error) { console.error("painel-ia: completar gravar", error); throw new ErroHttp(500, "Não foi possível gravar o texto do item."); }

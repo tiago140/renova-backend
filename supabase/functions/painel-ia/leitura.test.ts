@@ -16,6 +16,7 @@ test("seção de peças sem item: sai na hora de conferir se falta o item", () =
   const t = `Piso de granilite cinza em bom estado.\n\n${SECAO_PECAS} vaso sanitário comum de louça branca.`;
   assert.equal(semSecaoPecas(t), "Piso de granilite cinza em bom estado.");
   assert.equal(semSecaoPecas("Sem seção."), "Sem seção.");
+  assert.equal(semSecaoPecas("Piso cinza.\n\npeças sem item proprio vistas nas fotos: vaso."), "Piso cinza.");
 });
 
 test("essenciais sem item: vaso e box do banheiro vão para o item que mais os mostra; com item próprio ou citado, não", () => {
@@ -29,7 +30,9 @@ test("essenciais sem item: vaso e box do banheiro vão para o item que mais os m
   assert.deepEqual(essenciaisSemItem("Sala", itens, vistos, () => false, () => false), []);
   const b = blocoEssenciais(r);
   assert.match(b, /vaso sanitário \(fotos 5, 6\); box \(foto 7\)/);
-  assert.ok(b.includes(`"${SECAO_PECAS}"`));
+  // nunca pede o parágrafo das peças sem item (Tiago, 20/12/2026, 13:28): só manda não descrever a peça neste item
+  assert.ok(!b.includes(SECAO_PECAS));
+  assert.match(b, /NÃO descreva/);
   assert.match(b, /"Vaso sanitário", "Box"/);
   assert.equal(blocoEssenciais([]), "");
 });
