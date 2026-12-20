@@ -50,8 +50,9 @@ export const POLITICAS = {
   envioVistoria: { linkDocumento: "contestacao" as "contestacao" | "nenhum", linkFotos: true, pdfNaMensagem: false, pdfLinkMinutos: 60 },
   // N5. Fotos: remover = tirar da vistoria (o arquivo fica guardado e pode ser restaurado); trocar = tirar a antiga e
   //     incluir a nova pelo mesmo caminho da tela (feito no painel). Item: remover = Excluir do laudo (restaurável).
-  //     "Trocar item" não tem função no sistema: fica parado na pergunta ao Tiago (null).
-  fotosItens: { removerFoto: "tirar_da_vistoria" as const, trocarFoto: "tirar_antiga_e_incluir_nova" as const, removerItem: "excluir_do_laudo" as const, trocarItem: null as null | string },
+  //     "Trocar item" (respondida pelo Tiago em 19/12/2026, 21:43): renomear o item (propor_renomear_item, rv_renomear_item)
+  //     + mudar o texto (propor_correcao) + trocar as fotos (propor_trocar_foto). Toda a equipe Renova faz.
+  fotosItens: { removerFoto: "tirar_da_vistoria" as const, trocarFoto: "tirar_antiga_e_incluir_nova" as const, removerItem: "excluir_do_laudo" as const, trocarItem: "renomear_mudar_texto_trocar_fotos" as null | string },
   // N6. Contestação: respostas iguais às da tela (Procede, Não procede, Manutenção). Respondidos todos os apontamentos, o
   //     banco devolve a vistoria para liberada. O laudo de contestação (PDF) continua na tela.
   contestacao: { situacoes: { procede: "corrigido", nao_procede: "mantido", manutencao: "manutencao" } as Record<string, string> },

@@ -368,6 +368,26 @@ export async function proporRemoverItem(token: string, q: Quem, acao: Obj): Prom
   return { texto: `Proposta pronta: ${resumo} ${aviso} Mostre o aviso com destaque. Nada foi gravado.`, confirmar: { acao: "remover_item", args: { p_vistoria: d.vistoria_id, p_alvo: "item", p_id: i.id, p_motivo: limpo(d.motivo, 500) || null }, resumo, aviso, segunda_confirmacao: true, rotulo: "Remover o item" }, abrir: revisao(d.vistoria_id) };
 }
 
+// "Trocar item" (Tiago, 19/12/2026) = renomear o item + mudar o texto (propor_correcao) + trocar as fotos (propor_trocar_foto).
+// Aqui só o nome: rv_renomear_item, a mesma regra de rv_renomear_ambiente (o banco confere de novo).
+export async function proporRenomearItem(token: string, q: Quem, acao: Obj): Promise<Proposta> {
+  if (!q.equipe) return { texto: "Renomear item é da equipe Renova." };
+  const d = json(acao.dados);
+  if (!d || !ehUuid(d.vistoria_id) || typeof d.item_id !== "string" || !d.item_id) return { texto: "Faltam a vistoria e o item (item_id). Use itens_vistoria antes.", abrir: ehUuid(d?.vistoria_id) ? revisao(d.vistoria_id) : undefined };
+  const novo = limpo(d.nome_novo, 80);
+  if (novo.length < 2) return { texto: "Falta o nome novo do item (pelo menos 2 letras).", abrir: revisao(d.vistoria_id) };
+  const s = await snapshot(token, d.vistoria_id);
+  const i = s?.itens.find((x) => x.id === d.item_id);
+  if (!s || !i) return { texto: "Esse item não está nesta vistoria.", abrir: revisao(d.vistoria_id) };
+  if (i.origem === "painel") return { texto: "Este item foi incluído pelo painel: o nome dele se muda em Editar, no ambiente, na revisão.", abrir: revisao(d.vistoria_id) };
+  const antes = String(i.nome ?? "");
+  if (antes === novo) return { texto: `O item já se chama "${novo}". Nada a mudar.`, abrir: revisao(d.vistoria_id) };
+  const amb = s.ambientes.find((a) => String(a.id) === String(i.ambiente_id));
+  const resumo = `Renomear o item de "${amb?.nome ? amb.nome + " › " : ""}${antes}" para "${amb?.nome ? amb.nome + " › " : ""}${novo}". O nome novo vale para o laudo, o PDF, a versão web, os links e as fotos do item; o texto e as fotos continuam como estão.`;
+  return { texto: `Proposta pronta: ${resumo} Nada foi gravado. Para trocar também o texto, use propor_correcao; para trocar fotos, propor_trocar_foto.`,
+    confirmar: { acao: "renomear_item", args: { p_vistoria: d.vistoria_id, p_item: i.id, p_nome: novo }, resumo, linhas: [`De: ${antes}`, `Para: ${novo}`], rotulo: "Confirmar novo nome do item" }, abrir: revisao(d.vistoria_id) };
+}
+
 // ================================================================ 14. CONTESTAÇÕES (responder = liberar)
 export async function contestacoesVistoria(token: string, q: Quem, texto: string): Promise<string> {
   if (!q.equipe) return "Responder contestação é da equipe Renova. A imobiliária acompanha no quadro de contestações.";
@@ -517,6 +537,7 @@ export const ESPECIAIS: Record<string, Especial> = {
     },
   },
   remover_item: umRpc("rv_excluir_do_laudo", (a) => a.p_vistoria, (d) => `Pronto: item fora da vistoria${(d as Obj)?.fotos ? " com " + (d as Obj).fotos + " foto(s)" : ""}. Fica em "Excluídos do laudo", na revisão, e pode ser restaurado.`, true),
+  renomear_item: umRpc("rv_renomear_item", (a) => a.p_vistoria, (d, a) => `Pronto: o item agora se chama "${(d as Obj)?.nome ?? a.p_nome}"${(d as Obj)?.antes ? ` (antes: "${(d as Obj).antes}")` : ""}. Já vale no laudo, no PDF e nos links.`, true),
   responder_contestacao: {
     equipe: true,
     fazer: async (token, _q, c) => {
