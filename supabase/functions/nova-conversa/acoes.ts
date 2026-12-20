@@ -2,7 +2,8 @@
 // Molde único: a IA PROPÕE (nada é gravado) -> a pessoa clica Confirmar -> executarConfirmado chama a função do banco
 // com o token DELA -> o resultado é registrado em rv_nova_acoes. A NOVA nunca escreve em tabela do sistema.
 import { POLITICAS } from "./politicas.ts";
-import { chamarRpc, consultar, ehUuid, garantiaCodigo, gravar, horarioAgendamento, semAcento, semDadoPessoal, termo, vistoriasPorCodigo, consultarPorIds, type Proposta, type Quem } from "./nucleo.ts";
+import { chamarRpc, consultar, vistoriasPorEndereco, ehUuid, garantiaCodigo, gravar, horarioAgendamento, horaDe, semAcento, semDadoPessoal, termo, vistoriasPorCodigo, consultarPorIds, type Proposta, type Quem } from "./nucleo.ts";
+import { chavesCodigo, codigosDoTexto, dataFalada, metragem, mobiliaCodigo, nomesParecidos, simNao, tipoImovel, tipoVistoria } from "./normalizar.ts";
 import { ESPECIAIS } from "./acoes_mais.ts";
 
 const TIPOS = ["ENTRADA", "SAIDA", "REVISTORIA", "CONSTATACAO"];
@@ -17,20 +18,33 @@ const abrirVistoria = (id: string) => [{ rotulo: "Abrir a vistoria", caminho: `/
 export async function acharImob(token: string, nome: string): Promise<{ imob?: { id: string; nome: string }; erro?: string }> {
   const ims = (await consultar(token, `portal_imobiliarias?select=id,nome&limit=400`)) as Obj[];
   if (!ims.length) return { erro: "Este login não tem imobiliária. Diga para falar com a equipe Renova." };
-  const q = semAcento(nome ?? "");
-  let cand = ims.length === 1 ? ims : q ? ims.filter((i) => semAcento(i.nome).includes(q)) : [];
-  const exata = cand.filter((i) => semAcento(i.nome) === q); if (exata.length === 1) cand = exata;
-  if (cand.length !== 1) return { erro: cand.length ? `Mais de uma imobiliária combina: ${cand.slice(0, 8).map((i) => i.nome).join("; ")}. Pergunte qual é.` : "Não achei a imobiliária com esse nome. Pergunte o nome como está no cadastro." };
-  return { imob: cand[0] };
+  if (ims.length === 1) return { imob: ims[0] };
+  // nome aproximado: sem acento, parcial ("Lopes" acha "Lopes Imóveis") e com erro pequeno de digitação
+  const r = nomesParecidos(String(nome ?? ""), ims, (i) => i.nome);
+  if (r.unico) return { imob: r.unico };
+  if (!String(nome ?? "").trim()) return { erro: "Falta o nome da imobiliária. Pergunte qual é." };
+  return { erro: r.candidatos.length ? `Mais de uma imobiliária combina: ${r.candidatos.slice(0, 8).map((i) => i.nome).join("; ")}. Pergunte qual é.` : "Não achei a imobiliária com esse nome. Pergunte o nome como está no cadastro." };
 }
 
 // ---------------------------------------------------------------- agendar
 export async function proporAgendamento(token: string, acao: Obj): Promise<Proposta> {
   const d = json(acao.dados);
   if (!d || typeof d !== "object") return { texto: "Faltam os dados do agendamento (ou vieram ilegíveis): monte de novo." };
-  const tipo = String(d.tipo ?? "").toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  if (!TIPOS.includes(tipo)) return { texto: "Falta o tipo da vistoria." };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.dia ?? ""))) return { texto: "Falta a data (AAAA-MM-DD)." };
+  // o que a pessoa falou vira o código do banco: "saída" = SAIDA, "amanhã" = data, "semi mobiliado" = semi, "na portaria" = portaria
+  const tipo = tipoVistoria(d.tipo) ?? "";
+  if (!TIPOS.includes(tipo)) return { texto: "Falta o tipo da vistoria (entrada, saída, revistoria ou constatação)." };
+  const dia = dataFalada(d.dia, "futuro");
+  if (!dia) return { texto: "Falta a data da vistoria. Pergunte o dia." };
+  if (dia < hojeSP()) return { texto: `A data ${dataBr(dia)} já passou. Pergunte o dia certo.` };
+  d.dia = dia;
+  const mob = mobiliaCodigo(d.mobilia);
+  if (mob === null) return { texto: "Não entendi a mobília: pergunte se o imóvel é mobiliado, semimobiliado ou sem mobília." };
+  d.mobilia = mob || undefined;
+  const ch = chavesCodigo(d.chaves_local);
+  if (ch === null) return { texto: "Não entendi onde ficam as chaves: imobiliária, portaria, com o locatário, cofre, condomínio ou outro lugar (diga qual em observação)." };
+  d.chaves_local = ch || undefined;
+  if (d.planejados !== undefined && d.planejados !== null && d.planejados !== "") { const p = simNao(d.planejados); d.planejados = p === null ? undefined : p; }
+  if (d.m2 !== undefined && d.m2 !== null && d.m2 !== "") { const n = metragem(d.m2); if (n === null) return { texto: "A metragem veio ilegível: pergunte quantos m² tem o imóvel." }; d.m2 = n; }
   const im = d.imovel && typeof d.imovel === "object" ? d.imovel : null;
   if (!im || !String(im.logradouro ?? "").trim() || !String(im.cidade ?? "").trim()) return { texto: "Falta o endereço completo (rua, número, bairro e cidade)." };
   const a = await acharImob(token, String(acao.texto ?? ""));
@@ -54,28 +68,63 @@ export async function proporAgendamento(token: string, acao: Obj): Promise<Propo
 export async function buscarAgendamento(token: string, q: Quem, texto: string): Promise<string> {
   const t = String(texto ?? "").replace(/[*%(),"\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
   if (t.length < 3) return "Busca muito curta: peça o endereço ou o código RV.";
-  const lin = (a: Obj, extra = "") => `- id ${a.id} | ${a.dia} ${String(a.inicio ?? "").slice(11, 16) || "sem hora"} | ${a.tipo} | ${a.imovel}${a.cidade ? ", " + a.cidade : ""} | ${a.empresa ?? ""} | vistoriador ${a.vist_nome ?? "a definir"}${a.codigo_rv ? " | código " + a.codigo_rv : ""}${extra}`;
+  const lin = (a: Obj, extra = "") => `- agenda_id ${a.id} | ${dataBr(String(a.dia))} ${horaDe(a.inicio)} | ${a.tipo} | ${a.imovel}${a.cidade ? ", " + a.cidade : ""} | ${a.empresa ?? ""} | vistoriador ${a.vist_nome ?? "a definir"}${a.codigo_rv ? " | código " + a.codigo_rv : ""}${extra}`;
+  const cods = codigosDoTexto(t);
   if (q.equipe) {
     const x = termo(t);
-    const r = (await consultar(token, `portal_agenda?select=id,dia,inicio,tipo,imovel,cidade,empresa,vist_nome,codigo_rv&or=(imovel.ilike.${x},codigo_rv.ilike.${x})&order=dia.desc&limit=8`)) as Obj[];
-    return r.length ? r.map((a) => lin(a)).join("\n") : "Nenhum agendamento encontrado com esse endereço ou código.";
+    const filtro = cods.length ? `codigo_rv=in.(${cods.map((c) => `"${c}"`).join(",")})` : `or=(imovel.ilike.${x},codigo_rv.ilike.${x},codigo_cliente.ilike.${x},bairro.ilike.${x},obs.ilike.${x})`;
+    const r = (await consultar(token, `portal_agenda?select=id,dia,inicio,tipo,imovel,cidade,empresa,vist_nome,codigo_rv&${filtro}&order=dia.desc&limit=8`)) as Obj[];
+    if (r.length) return r.map((a) => lin(a)).join("\n");
+    return (await canceladasCom(token, null, t, cods)) || "Nenhum agendamento encontrado com esse endereço ou código (nem entre os cancelados). Peça o endereço como está no cadastro ou o código.";
   }
   const ims = (await consultar(token, `portal_imobiliarias?select=id,nome&limit=50`)) as Obj[];
+  if (!ims.length) {
+    // vistoriador: vê só a própria agenda (as regras do banco filtram)
+    const x = termo(t);
+    const r = (await consultar(token, `portal_agenda?select=id,dia,inicio,tipo,imovel,cidade,empresa,vist_nome,codigo_rv&${cods.length ? `codigo_rv=in.(${cods.map((c) => `"${c}"`).join(",")})` : `or=(imovel.ilike.${x},codigo_rv.ilike.${x},bairro.ilike.${x})`}&order=dia.desc&limit=8`)) as Obj[];
+    return r.length ? r.map((a) => lin(a)).join("\n") : "Nenhum agendamento deste login com esse endereço ou código.";
+  }
   const saida: string[] = [];
   for (const im of ims.slice(0, 5)) {
-    const r = await chamarRpc(token, "rv_imob_agenda_busca", { p_imob_id: im.id, busca: t, limite: 6 });
-    for (const a of (Array.isArray(r.dado) ? (r.dado as Obj[]) : []).slice(0, 6)) {
-      const ed = (await chamarRpc(token, "rv_imob_agendamento", { p_imob_id: im.id, p_agenda: a.id })).dado as Obj;
-      saida.push(lin(a, ` | ${ed?.editavel ? "pode ser alterado por esta imobiliária" : "só a Renova altera: " + String(ed?.bloqueio ?? "")}`));
+    for (const busca of cods.length ? cods : [t]) {
+      const r = await chamarRpc(token, "rv_imob_agenda_busca", { p_imob_id: im.id, busca, limite: 6 });
+      for (const a of (Array.isArray(r.dado) ? (r.dado as Obj[]) : []).slice(0, 6)) {
+        const ed = (await chamarRpc(token, "rv_imob_agendamento", { p_imob_id: im.id, p_agenda: a.id })).dado as Obj;
+        saida.push(lin(a, ` | ${ed?.editavel ? "pode ser alterado por esta imobiliária" : "só a Renova altera: " + String(ed?.bloqueio ?? "")}`));
+      }
     }
   }
-  return saida.length ? saida.slice(0, 8).join("\n") : "Nenhum agendamento encontrado com esse endereço.";
+  if (saida.length) return saida.slice(0, 8).join("\n");
+  for (const im of ims.slice(0, 5)) { const c = await canceladasCom(token, im.id, t, cods); if (c) return c; }
+  return "Nenhum agendamento encontrado com esse endereço (nem entre os cancelados).";
+}
+
+/** Agendamentos cancelados (rv_canceladas_periodo, a mesma lista laranja da Agenda) que combinam com o endereço ou código. */
+async function canceladasCom(token: string, imobId: string | null, t: string, cods: string[]): Promise<string> {
+  const hoje = hojeSP();
+  const de = new Date(Date.parse(hoje) - 180 * 86400000).toISOString().slice(0, 10), ate = new Date(Date.parse(hoje) + 180 * 86400000).toISOString().slice(0, 10);
+  const r = await chamarRpc(token, "rv_canceladas_periodo", { p_de: de, p_ate: ate, p_imob_id: imobId });
+  const l = Array.isArray(r.dado) ? (r.dado as Obj[]) : [];
+  const ps = semAcento(t).split(" ").filter((p) => p.length > 1);
+  const ach = l.filter((c) => cods.length ? cods.includes(String(c.codigo_rv ?? "")) : ps.every((p) => semAcento(`${c.imovel ?? ""} ${c.bairro ?? ""} ${c.codigo_cliente ?? ""} ${c.codigo_rv ?? ""}`).includes(p)));
+  if (!ach.length) return "";
+  return "Encontrei entre os CANCELADOS (não estão mais na agenda):\n" + ach.slice(-5).reverse().map((c) => `- ${dataBr(String(c.dia))} ${horaDe(c.inicio)} | ${c.tipo} | ${c.imovel}${c.cidade ? ", " + c.cidade : ""} | ${c.empresa ?? ""}${c.codigo_rv ? " | código " + c.codigo_rv : ""} | cancelado em ${String(c.em ?? "").slice(0, 10).split("-").reverse().join("/")} ${c.por_tipo === "imobiliaria" ? "pela imobiliária" : "pela Renova"}${c.motivo ? " | motivo: " + String(c.motivo).slice(0, 160) : ""}`).join("\n");
 }
 
 export async function buscarImoveis(token: string, texto: string, nomeImob: string): Promise<string> {
   const t = String(texto ?? "").replace(/[*%(),"\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
   if (t.length < 3) return "Busca muito curta: peça rua e número.";
   const a = await acharImob(token, nomeImob);
+  if (!a.imob && !String(nomeImob ?? "").trim()) {
+    // equipe sem dizer a imobiliária: procura no cadastro inteiro (as regras do banco só deixam a equipe ver tudo)
+    const x = termo(t);
+    const l = (await consultar(token, `rv_imoveis?select=id,logradouro,numero,complemento,bairro,cidade,tipo,m2,mobilia,imob_id,codigo_imobiliaria&or=(logradouro.ilike.${x},codigo_imobiliaria.ilike.${x},bairro.ilike.${x})&order=atualizado_em.desc.nullslast&limit=8`)) as Obj[];
+    const ps = semAcento(t).split(" ").filter((p) => p.length > 1);
+    const bons = l.length ? l : ((await consultar(token, `rv_imoveis?select=id,logradouro,numero,complemento,bairro,cidade,tipo,m2,mobilia,imob_id,codigo_imobiliaria&logradouro=ilike.${termo(ps.filter((p) => !/^\d+$/.test(p)).join(" ") || t)}&order=atualizado_em.desc.nullslast&limit=30`)) as Obj[]).filter((i) => ps.every((p) => semAcento(`${i.logradouro} ${i.numero} ${i.complemento} ${i.bairro} ${i.cidade}`).includes(p)));
+    if (!bons.length) return a.erro ?? "Nenhum imóvel encontrado com esse endereço.";
+    const nomes = new Map(((await consultar(token, `portal_imobiliarias?select=id,nome&limit=400`)) as Obj[]).map((i) => [String(i.id), String(i.nome)]));
+    return bons.slice(0, 8).map((i) => `- id ${i.id} | ${[i.codigo_imobiliaria, [i.logradouro, i.numero].filter(Boolean).join(", ") + (i.complemento ? " " + i.complemento : ""), i.bairro, i.cidade].filter(Boolean).join(" - ")} | ${i.tipo ?? "tipo ?"} | ${i.m2 ?? "?"} m² | ${i.mobilia ?? "mobília ?"} | imobiliária ${nomes.get(String(i.imob_id)) ?? "sem imobiliária"}`).join("\n");
+  }
   if (!a.imob) return a.erro!;
   const r = await chamarRpc(token, "rv_rescisao_imoveis", { p_imob: a.imob.id, p_busca: t });
   const l = Array.isArray(r.dado) ? (r.dado as Obj[]) : [];
@@ -87,7 +136,9 @@ export async function buscarImoveis(token: string, texto: string, nomeImob: stri
 export async function proporReagendamento(token: string, q: Quem, acao: Obj): Promise<Proposta> {
   const d = json(acao.dados);
   if (!d || typeof d.agenda_id !== "string" || !d.agenda_id) return { texto: "Falta o agendamento: busque pelo endereço (buscar_agendamento) e use o id que vier." };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.dia ?? ""))) return { texto: "Falta a nova data (AAAA-MM-DD)." };
+  const diaN = dataFalada(d.dia, "futuro");
+  if (!diaN) return { texto: "Falta a nova data. Pergunte o dia." };
+  d.dia = diaN;
   if (String(d.dia) < hojeSP()) return { texto: "Essa data já passou." };
   const abrir = [{ rotulo: "Abrir a agenda", caminho: "/agenda" }, { rotulo: "Abrir o agendamento", caminho: `/agenda/${d.agenda_id}` }];
   if (!q.equipe) {
@@ -122,7 +173,7 @@ export async function proporReagendamento(token: string, q: Quem, acao: Obj): Pr
     novoEnd = String(im.texto ?? "");
   }
   const dados = { id: a.id, imovel_id: novoEnd ? d.imovel_id : a.imovel_id, dia: d.dia, hora, tipo: a.tipo, acompanhada: hr.acompanhada, imob_id: a.imob_id ?? null, vist_email: a.vist_email ?? null, m2: a.m2 ?? null, mobilia: a.mobilia ?? null, planejados: a.planejados ?? null, chaves_local: a.chaves_local ?? null, chaves_contato: a.chaves_contato ?? null, locacao_id: a.locacao_id ?? null, garantia: a.garantia ?? null, obs: a.obs ?? null };
-  const resumo = `Mudar ${a.tipo} de ${a.imovel}${a.cidade ? ", " + a.cidade : ""} (${a.empresa ?? "imobiliária"}) de ${dataBr(String(a.dia))} ${String(a.inicio ?? "").slice(11, 16)} para ${dataBr(String(d.dia))} ${hr.rotulo}${novoEnd ? `; endereço passa a ser ${novoEnd}` : ""}${a.vist_nome ? "; vistoriador atual: " + a.vist_nome : ""}`;
+  const resumo = `Mudar ${a.tipo} de ${a.imovel}${a.cidade ? ", " + a.cidade : ""} (${a.empresa ?? "imobiliária"}) de ${dataBr(String(a.dia))} ${horaDe(a.inicio)} para ${dataBr(String(d.dia))} ${hr.rotulo}${novoEnd ? `; endereço passa a ser ${novoEnd}` : ""}${a.vist_nome ? "; vistoriador atual: " + a.vist_nome : ""}`;
   return { texto: `Proposta pronta: ${resumo}. Nada foi gravado. Se há vistoriador definido, avise que ele continua o mesmo e vale conferir a disponibilidade dele.`,
     confirmar: { acao: "reagendar_equipe", args: { dados }, resumo, rotulo: "Confirmar novo horário" }, abrir };
 }
@@ -139,13 +190,16 @@ export async function proporImovel(token: string, q: Quem, acao: Obj): Promise<P
   for (const k of campos) if (d[k] !== undefined && d[k] !== null && String(d[k]).trim() !== "") novo[k] = typeof d[k] === "string" ? d[k].trim() : d[k];
   if (novo.cep) novo.cep = String(novo.cep).replace(/\D/g, "");
   if (novo.uf) novo.uf = String(novo.uf).toUpperCase().slice(0, 2);
-  if (novo.mobilia && !["sem", "semi", "mobiliado"].includes(String(novo.mobilia))) return { texto: "Mobília precisa ser sem, semi ou mobiliado." };
+  if (novo.mobilia !== undefined) { const m = mobiliaCodigo(novo.mobilia); if (!m) return { texto: "Não entendi a mobília: pergunte se é mobiliado, semimobiliado ou sem mobília." }; novo.mobilia = m; }
+  if (novo.tipo !== undefined) { const ti = tipoImovel(novo.tipo); if (!ti) return { texto: "Não entendi o tipo do imóvel: apartamento, casa, sobrado, comercial, terreno ou outro." }; novo.tipo = ti; }
+  if (novo.m2 !== undefined) { const n = metragem(novo.m2); if (n === null) return { texto: "A metragem veio ilegível: pergunte quantos m²." }; novo.m2 = n; }
+  if (novo.planejados !== undefined) { const p = simNao(novo.planejados); if (p === null) delete novo.planejados; else novo.planejados = p; }
   const abrir = [{ rotulo: "Abrir os imóveis", caminho: "/imoveis" }];
   const id = ehUuid(d.id) ? String(d.id) : "";
   if (!id) {
     const falta = ["cep", "logradouro", "numero", "bairro", "cidade", "uf", "tipo", "m2", "mobilia"].filter((k) => !novo[k]);
     if (novo.planejados === undefined) falta.push("planejados (tem ou não)");
-    if (falta.length) return { texto: `Para cadastrar o imóvel falta: ${falta.join(", ")}. Peça tudo de uma vez. (O tipo é apartamento, casa, sobrado, comercial ou outro.)`, abrir };
+    if (falta.length) return { texto: `Para cadastrar o imóvel falta: ${falta.join(", ")}. Peça tudo de uma vez. (O tipo é apartamento, casa, sobrado, comercial, terreno ou outro.)`, abrir };
     // procura antes, para não duplicar
     const ja = await buscarImoveis(token, `${novo.logradouro} ${novo.numero}`, a.imob.nome);
     if (ja.split("\n").some((l) => l.startsWith("- id") && semAcento(l).includes(semAcento(String(novo.numero))))) {
@@ -279,8 +333,8 @@ export async function compararVistorias(token: string, q: Quem, texto: string): 
   let vs = porCodigo?.length ? (await consultar(token, `app_vistorias?select=id,tipo,endereco,status,entrada_id,atualizado_em&id=in.(${porCodigo.join(",")})&limit=8`)) as Obj[] : [];
   // pelo código acha uma vistoria; as outras do mesmo imóvel vêm pelo endereço dela
   if (vs.length) vs = (await consultar(token, `app_vistorias?select=id,tipo,endereco,status,entrada_id,atualizado_em&endereco=ilike.${termo(String(vs[0].endereco ?? "").slice(0, 60))}&order=atualizado_em.desc&limit=8`)) as Obj[];
-  else vs = (await consultar(token, `app_vistorias?select=id,tipo,endereco,status,entrada_id,atualizado_em&endereco=ilike.${termo(t)}&order=atualizado_em.desc&limit=8`)) as Obj[];
-  if (!vs.length) return { texto: "Nenhuma vistoria encontrada com esse endereço. Peça o endereço mais completo.", abrir: [] };
+  else vs = (await vistoriasPorEndereco(token, t, "id,tipo,endereco,status,entrada_id,atualizado_em")) as Obj[];
+  if (!vs.length) return { texto: q.equipe ? "Nenhuma vistoria encontrada com esse endereço ou código. Tente buscar_vistoria com o nome do locatário ou peça o número da casa." : "Nenhuma vistoria liberada com esse endereço para esta imobiliária. A imobiliária vê a vistoria (e o comparativo) depois que ela é liberada: se a saída ainda está em revisão, o comparativo aparece em seguida. Confira o status com buscar_vistoria.", abrir: [] };
   const saida = vs.find((v) => /sa[ií]da|revistoria/i.test(String(v.tipo)));
   const entrada = vs.find((v) => /entrada/i.test(String(v.tipo)));
   if (!saida && !entrada) return { texto: `Vistorias achadas: ${vs.map((v) => `${v.tipo} (${v.status})`).join("; ")}. Não há entrada nem saída para comparar.`, abrir: [] };
@@ -314,9 +368,9 @@ export async function operacao(token: string, q: Quem, financeiro: () => Promise
   const por = (l: Obj[], k: string) => { const m: Record<string, number> = {}; for (const a of l) m[a[k] ?? "sem nome"] = (m[a[k] ?? "sem nome"] ?? 0) + 1; return Object.entries(m).sort((x, y) => y[1] - x[1]).slice(0, 8).map(([n, c]) => `${n} ${c}`).join("; "); };
   let s = `Janela: últimos ${P.janelaDias} dias. "Não subiu" = agendada, vencida há ${P.naoSubiuAposHoras} horas ou mais, sem a vistoria finalizada no app e sem visita frustrada registrada.\n`;
   s += `Não subiram: ${sem.length} (${nunca.length} sem nada no app; ${andamento.length} iniciadas e não finalizadas).`;
-  if (sem.length) s += `\nPor vistoriador: ${por(sem, "vist_nome")}.\nPor imobiliária: ${por(sem, "empresa")}.\nMais antigas:\n` + sem.slice(-8).reverse().map((a) => `- ${a.dia} ${String(a.inicio ?? "").slice(11, 16)} | ${a.tipo} | ${a.imovel} | ${a.empresa ?? ""} | ${a.vist_nome ?? "sem vistoriador"}`).join("\n");
+  if (sem.length) s += `\nPor vistoriador: ${por(sem, "vist_nome")}.\nPor imobiliária: ${por(sem, "empresa")}.\nMais antigas:\n` + sem.slice(-8).reverse().map((a) => `- ${dataBr(String(a.dia))} ${horaDe(a.inicio)} | ${a.tipo} | ${a.imovel} | ${a.empresa ?? ""} | ${a.vist_nome ?? "sem vistoriador"}`).join("\n");
   if (incompleto) s += "\n(Atenção: parte da consulta demorou e não voltou; os números de não subidas podem estar incompletos.)";
-  const rev = (await consultar(token, `rv_revisoes?select=vistoria_id,atualizado_em&situacao=eq.em_revisao&order=atualizado_em.asc&limit=10`)) as Obj[];
+  const rev = (await consultar(token, `rv_revisoes?select=vistoria_id,atualizado_em&situacao=eq.em_revisao&order=atualizado_em.asc&limit=1000`)) as Obj[];
   const ct = (await consultar(token, `rv_contestacoes?select=vistoria_id,responder_ate&situacao=eq.aberta&limit=200`)) as Obj[];
   const venc = ct.filter((c) => c.responder_ate && String(c.responder_ate).slice(0, 10) < hoje).length;
   s += `\nEm revisão pela Renova: ${rev.length}${rev.length ? ` (a mais antiga parada desde ${String(rev[0].atualizado_em).slice(0, 10)})` : ""}. Contestações abertas: ${ct.length}, com prazo vencido: ${venc}.`;
