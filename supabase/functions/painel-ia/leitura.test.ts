@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blocoEssenciais, ehAreaMolhada, essenciaisSemItem, SECAO_PECAS, semSecaoPecas } from "./leitura.ts";
+import { blocoEssenciais, ehAreaMolhada, essenciaisSemItem, SECAO_PECAS, semSecaoPecas, tirarCabecalhoPecas } from "./leitura.ts";
 import type { Visto } from "./inventario.ts";
 
 test("área molhada: pelo ambiente ou pela peça do item", () => {
@@ -17,6 +17,10 @@ test("seção de peças sem item: sai na hora de conferir se falta o item", () =
   assert.equal(semSecaoPecas(t), "Piso de granilite cinza em bom estado.");
   assert.equal(semSecaoPecas("Sem seção."), "Sem seção.");
   assert.equal(semSecaoPecas("Piso cinza.\n\npeças sem item proprio vistas nas fotos: vaso."), "Piso cinza.");
+  // o cabeçalho sai e a descrição fica, como frase do texto
+  assert.equal(tirarCabecalhoPecas(t), "Piso de granilite cinza em bom estado.\n\nVaso sanitário comum de louça branca.");
+  assert.equal(tirarCabecalhoPecas("Piso cinza. Peças sem item próprio vistas nas fotos: box de vidro."), "Piso cinza.\n\nBox de vidro.");
+  assert.equal(tirarCabecalhoPecas("Sem cabeçalho."), "Sem cabeçalho.");
 });
 
 test("essenciais sem item: vaso e box do banheiro vão para o item que mais os mostra; com item próprio ou citado, não", () => {
@@ -30,10 +34,9 @@ test("essenciais sem item: vaso e box do banheiro vão para o item que mais os m
   assert.deepEqual(essenciaisSemItem("Sala", itens, vistos, () => false, () => false), []);
   const b = blocoEssenciais(r);
   assert.match(b, /vaso sanitário \(fotos 5, 6\); box \(foto 7\)/);
-  // nunca pede o parágrafo das peças sem item (Tiago, 20/12/2026, 13:28): só manda não descrever a peça neste item
+  // peça sem subitem: frase normal dentro do texto, nunca o cabeçalho antigo (Tiago, 20/12/2026, 13:28 e 13:31)
   assert.ok(!b.includes(SECAO_PECAS));
-  assert.match(b, /NÃO descreva/);
-  assert.match(b, /"Vaso sanitário", "Box"/);
+  assert.match(b, /DENTRO do texto deste item, como frase normal/);
   assert.equal(blocoEssenciais([]), "");
 });
 
