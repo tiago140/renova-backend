@@ -30,6 +30,7 @@ Gerado a partir de `supabase/functions/`. Pastas que começam com `_` são códi
 - `ler-foto` → app
 - `ler-laudo` → painel-rv
 - `nova-api` → geral
+- `nova-anexos-limpeza` → geral (escrita, aguarda publicar)
 - `painel-ia` → ia
 - `painel-laudo-dados` → painel-rv
 - `painel-publico` → painel-rv
