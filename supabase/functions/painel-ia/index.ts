@@ -68,8 +68,8 @@ import { blocoCoresLocador, blocoNotaTintas, REGRA_REVESTIMENTO, type CoresPintu
 import { executarItem, validar } from "../_compartilhado/vistoria.ts";
 import { amostraEspalhada, dhashRgba, escolherPorAngulo, type FotoAngulo } from "./amostra.ts";
 import {
-  BLOCO_LEITURA_SANITARIA, blocoEssenciais, blocoPecaComItem, blocoSubitem, complexidade, ehAreaMolhada, type EssencialSemItem, essenciaisSemItem,
-  type Faixa, faixaAcima, semSecaoPecas, tirarCabecalhoPecas,
+  BLOCO_LEITURA_SANITARIA, blocoEssenciais, blocoManterPecas, blocoPecaComItem, blocoSubitem, complexidade, ehAreaMolhada, type EssencialSemItem, essenciaisSemItem,
+  type Faixa, faixaAcima, garantirPecas, pecaDescrita, PECAS_QUE_NAO_SOMEM, semSecaoPecas, tirarCabecalhoPecas, trechosDaPeca,
 } from "./leitura.ts";
 import {
   avaliarAmbiente, blocoInventarioItem, catalogoParaPrompt, CHAVES_CATALOGO, inventarioDoItem, type ItemInv, type LinhaInvItem, pecasNaoCitadas, juntarComRegras, objetoDe,
@@ -198,7 +198,7 @@ const BUCKET = "vistorias";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Versões dos prompts: mudou o prompt, muda a chave de cache (veredito/texto antigo não é reaproveitado).
 const VERSAO_FOTO = "f1";
-const VERSAO_TEXTO = "t14"; // t14: peça sem item com foto vira subitem; sem foto específica, frase normal no texto do item (nunca o cabeçalho "peças sem item próprio"); t13: sem o parágrafo "peças sem item próprio"; inventário da revisão no modelo mais barato; t12: até 12 fotos médias (~768 px) escolhidas por ângulo, sem quase-duplicatas, e as demais em miniatura (as mesmas da correção por foto) + inventário do ambiente quando houver; t11: fotos espalhadas pelo item (não só as primeiras), miniaturas das demais e item sem texto ganha o texto completo pelas fotos (seção 18); t10: seguro fiança e afins — peça em bom estado não ganha defeito pela foto; t9: mancha só vista na foto é ignorada, pintura nova não é trocada por mancha, quantidade contada nas fotos entra quando falta; t8: cores só as do app (metal "cromado" existe; pintura "cromo" → "cinza crômio"; "bege" em parede/teto/porta/janela → "areia"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
+const VERSAO_TEXTO = "t15"; // t15: peça essencial nunca some — só conta como descrita no texto do item que a hospeda (menção "à frente do vaso" no Piso não conta), o texto do item mantém a peça que já descrevia (sem subitem) e a garantia devolve a frase que a IA tirou; o subitem parte da descrição antiga; t14: peça sem item com foto vira subitem; sem foto específica, frase normal no texto do item (nunca o cabeçalho "peças sem item próprio"); t13: sem o parágrafo "peças sem item próprio"; inventário da revisão no modelo mais barato; t12: até 12 fotos médias (~768 px) escolhidas por ângulo, sem quase-duplicatas, e as demais em miniatura (as mesmas da correção por foto) + inventário do ambiente quando houver; t11: fotos espalhadas pelo item (não só as primeiras), miniaturas das demais e item sem texto ganha o texto completo pelas fotos (seção 18); t10: seguro fiança e afins — peça em bom estado não ganha defeito pela foto; t9: mancha só vista na foto é ignorada, pintura nova não é trocada por mancha, quantidade contada nas fotos entra quando falta; t8: cores só as do app (metal "cromado" existe; pintura "cromo" → "cinza crômio"; "bege" em parede/teto/porta/janela → "areia"), sifão sanfonado com estado e vazamento, e com foto todo componente sem defeito aparente ganha "em bom estado"; t7: as fotos vão junto com o texto — a IA escreve o que vê (cor, material, peças: motivo "foto") e o defeito visto só na foto (motivo "defeito na foto", o revisor confere); fato de voz/termo/ficha não espera Aceitar; t6: regras de português do Brasil (padrao.ts › PORTUGUES_BR) e sifão/encanamento dizem se vaza; t5: "no mesmo padrão" nunca sai (ganha o item principal); estado/funcionamento validados por regra; t2: molde por item e leitura do contexto antes de apontar falta; t3: lições da equipe; t4: MODO INTERVIR (fato aplicado no texto, completa com campos/ficha)
 // Lote: orçamento de tempo por chamada da função (a Edge Function tem limite de parede) e tamanho do lote.
 const LOTE_TEMPO_MS = 45_000;
 const LOTE_MAX_PEDIDOS = 200;
@@ -2217,12 +2217,13 @@ async function inventarioDoTexto(admin: SupabaseClient, pol: Politica, c: Carga,
     vistos.push(...(await g).filter((v) => v.itemId && ids.has(v.itemId)));
     const itensAmb = doAmb.map((i) => ({ id: texto(i.id), nome: texto(i.nome) }));
     const linhas = inventarioDoItem(texto(item.id), texto(item.nome), itensAmb, vistos);
-    // peça essencial sem item próprio e sem citação em nenhum texto do ambiente (fora do parágrafo antigo das peças sem item)
-    const textos = doAmb.map((i) => semAcento(semSecaoPecas(c.vigentes.get(texto(i.id)) ?? texto(i.descricao))));
+    // peça essencial sem item próprio e não DESCRITA no texto de um item que a hospeda (leitura.ts › pecaDescrita): a
+    // menção de posição no Piso ("à frente do vaso", "na área do box") não conta — REVIST-2026-00489, 20/12/2026
+    const textosAmb = doAmb.map((i) => ({ nome: texto(i.nome), texto: c.vigentes.get(texto(i.id)) ?? texto(i.descricao) }));
     const nomesSa = doAmb.map((i) => semAcento(texto(i.nome)));
     const essenciais = essenciaisSemItem(nomeAmb, itensAmb, vistos,
       (ch) => nomesSa.some((n) => objetoDe(ch)?.itemProprio.test(n) ?? false),
-      (ch) => textos.some((t) => objetoDe(ch)?.termos.test(t) ?? false)).filter((e) => e.hospedeiroId === texto(item.id));
+      (ch) => pecaDescrita(ch, textosAmb)).filter((e) => e.hospedeiroId === texto(item.id));
     return { bloco: blocoInventarioItem(linhas), linhas, essenciais };
   } catch (e) {
     console.error("painel-ia: inventário do item", e instanceof Error ? e.message : e);
@@ -3102,6 +3103,21 @@ interface OpcoesDescrever {
 
 type InvTexto = { bloco: string; linhas: LinhaInvItem[]; essenciais: EssencialSemItem[] };
 
+/** Peças essenciais que podem sair do texto deste item: as que ganham subitem nesta correção, as que têm item próprio no
+ *  ambiente com texto e as descritas no texto de outro item que as hospeda (ex.: torneira no texto de Pia e gabinete). */
+function pecasQuePodemSair(c: Carga, item: Json, subChaves: Set<string>): Set<string> {
+  const ambId = texto(item.ambiente_id), itemId = texto(item.id);
+  const outros = lista(c.v.snapshot.itens).filter((i) => texto(i?.ambiente_id) === ambId && texto(i?.id) !== itemId)
+    .map((i) => ({ nome: texto(i.nome), texto: (c.vigentes.get(texto(i.id)) ?? texto(i.descricao)).trim() }));
+  const sair = new Set(subChaves);
+  for (const ch of PECAS_QUE_NAO_SOMEM) {
+    const ob = objetoDe(ch);
+    if (!ob) continue;
+    if (outros.some((o) => o.texto && ob.itemProprio.test(semAcento(o.nome))) || pecaDescrita(ch, outros)) sair.add(ch);
+  }
+  return sair;
+}
+
 async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, itemId: string, textoAtual = "", memo?: Memo,
                                    op: OpcoesDescrever = {}): Promise<Json> {
   const orc = op.orc ?? { ms: ORCAMENTO_REDUCAO_MS };
@@ -3128,12 +3144,16 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   // faixa pela informação do item (CORRECAO_FORTE); desligado: como antes (modelo do "descrever", 12 fotos de 768 px)
   // o cabeçalho antigo das peças sem item não vai à IA (a descrição fica, como frase do texto)
   textoAtual = tirarCabecalhoPecas(textoAtual);
+  // peça essencial já descrita no texto: fica (e a garantia devolve a frase se a IA tirar), salvo a que ganhou subitem
+  // agora ou já tem item próprio / outro item que a hospeda com texto (a descrição está lá)
+  const podemSair = pecasQuePodemSair(c, item, subChaves);
+  const manter = PECAS_QUE_NAO_SOMEM.filter((ch) => !podemSair.has(ch)).flatMap((ch) => trechosDaPeca(textoAtual, ch));
   const cx = CORRECAO_FORTE.ligado ? await faixaDoItem(admin, vistoriaId, nomeItem, itemId, todas.length, textoAtual, inv) : null;
   const faixa: Faixa | null = CORRECAO_FORTE.ligado ? op.faixa ?? cx!.faixa : null;
   const cfg = faixa ? CORRECAO_FORTE.faixas[faixa] : null;
   const ft = cfg ? await fotosDoTexto(admin, todas, orc, cfg.fotos, cfg.lado) : await fotosDoTexto(admin, todas, orc);
   if (!ft.imagens.length) throw new ErroHttp(400, "Este item ainda não tem fotos no servidor para a IA descrever.");
-  const reforco = [molhada ? BLOCO_LEITURA_SANITARIA : "", blocoEssenciais(inv.essenciais), blocoPecaComItem(op.comSubitem ?? []), op.reforco ?? ""]
+  const reforco = [molhada ? BLOCO_LEITURA_SANITARIA : "", blocoEssenciais(inv.essenciais), blocoManterPecas(manter), blocoPecaComItem(op.comSubitem ?? []), op.reforco ?? ""]
     .filter(Boolean).join("\n\n");
   let ficha: Json | null = null;
   try { ficha = texto(item.ficha) ? JSON.parse(texto(item.ficha)) : null; } catch { ficha = null; }
@@ -3171,8 +3191,14 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
     const msg = `${nomeAmb}: ${e.nome} aparece nas fotos deste item e a vistoria não tem item para ele; foi descrito no texto deste item. Confira.`;
     if (!avisos.includes(msg)) avisos.push(msg);
   }
-  // garantia: se a IA escrever mesmo assim o cabeçalho antigo, ele sai (a descrição fica)
-  const textoFinal = tirarCabecalhoPecas(texto(corpo.texto));
+  // garantia: se a IA escrever mesmo assim o cabeçalho antigo, ele sai (a descrição fica); e a frase de peça essencial
+  // que estava no texto e a IA tirou volta (leitura.ts › garantirPecas)
+  const g = garantirPecas(textoAtual, tirarCabecalhoPecas(texto(corpo.texto)), podemSair);
+  const textoFinal = g.texto;
+  for (const ch of g.devolvidas) {
+    const nome = objetoDe(ch)?.nome ?? ch;
+    avisos.push(`${nomeAmb}: a descrição de ${nome} que estava neste texto foi mantida (a IA a tinha retirado e a vistoria não tem item para ${nome}). Confira.`);
+  }
   return { ok: true, texto: textoFinal, avisos, cor_locador: corLocador || null, fotos: ft.imagens.length,
            fotos_medias: ft.medias, miniaturas: ft.minis, ambiente: nomeAmb, item: nomeItem, molhada,
            faixa, pontos: cx?.pontos ?? null, motivos_faixa: cx?.motivos ?? [],
@@ -3182,7 +3208,7 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
 /** Texto do SUBITEM da peça essencial (correção completa, CORRECAO_FORTE.subitemIa): pedido "descrever" do item novo,
  *  com as fotos do ambiente que mostram a peça (de qualquer item), sempre na faixa complexo ("Sim, sempre no forte"). */
 async function descreverSubitemIa(admin: SupabaseClient, vistoriaId: string, ambienteId: string, e: EssencialSemItem, memo: Memo,
-                                  orc: OrcamentoCpu, timeoutMs: number): Promise<{ texto: string; avisos: string[]; fotoIds: string[]; nomeAmb: string; modelo: string }> {
+                                  orc: OrcamentoCpu, timeoutMs: number, textoBase = ""): Promise<{ texto: string; avisos: string[]; fotoIds: string[]; nomeAmb: string; modelo: string }> {
   const c = await carregar(admin, vistoriaId, memo);
   const amb = lista(c.v.snapshot.ambientes).find((x) => texto(x?.id) === ambienteId) ?? {};
   const nomeAmb = [texto(amb.nome), texto(amb.complemento)].filter(Boolean).join(" ") || "Ambiente";
@@ -3202,6 +3228,8 @@ async function descreverSubitemIa(admin: SupabaseClient, vistoriaId: string, amb
   if (!ft.imagens.length) throw new ErroHttp(400, `Sem foto no servidor que mostre ${e.nome}.`);
   const pedido = validar({
     modo: "descrever", tipoVistoria: tipo, ambiente: nomeAmb.slice(0, 200), item: e.nomeItem, quantidade: 1,
+    // a descrição da peça que já estava no texto de outro item vai junto ("aproveite o que for correto"): nada se perde
+    ...(textoBase.trim() ? { textoAtual: textoBase.trim().slice(0, 6000) } : {}),
     material: "", pintura: "", cor: "", estado: "", ficha: null, fotos: [], legendas: [],
   });
   if (typeof pedido === "string") throw new ErroHttp(400, pedido);
@@ -3230,15 +3258,26 @@ function temSubitemNoBanco(admin: SupabaseClient): Promise<boolean> {
   return subitemNoBanco;
 }
 
+/** Frases dos textos do ambiente que já descrevem a peça (o parágrafo antigo sem o cabeçalho entra): base do subitem. */
+function trechosDoAmbiente(c: Carga, ambienteId: string, chave: string): string {
+  const out: string[] = [];
+  for (const i of lista(c.v.snapshot.itens).filter((x) => texto(x?.ambiente_id) === ambienteId)) {
+    for (const t of trechosDaPeca(c.vigentes.get(texto(i.id)) ?? texto(i.descricao), chave)) if (!out.includes(t)) out.push(t);
+  }
+  return out.map((t) => t.charAt(0).toLocaleUpperCase("pt-BR") + t.slice(1)).join(". ") + (out.length ? "." : "");
+}
+
 /** Cria os subitens das peças essenciais deste item (texto pelo modelo forte + fotos ligadas). Devolve os que ficaram
  *  prontos (os outros são descritos no texto do item, frase normal, sem cabeçalho). Nunca lança. */
 async function criarSubitensIa(admin: SupabaseClient, vistoriaId: string, ambienteId: string, nomeHost: string, lista: EssencialSemItem[],
                                memo: Memo, orc: OrcamentoCpu, prazo: number, tempo: () => number): Promise<EssencialSemItem[]> {
   const feitos: EssencialSemItem[] = [];
+  const c = await carregar(admin, vistoriaId, memo);
   for (const e of lista) {
     if (prazo - Date.now() < COMPLETAR_PEDIDO_MIN_MS) break; // pedido forte só começa se couber inteiro
     try {
-      const d = await descreverSubitemIa(admin, vistoriaId, ambienteId, e, memo, orc, tempo());
+      const base = trechosDoAmbiente(c, ambienteId, e.chave);
+      const d = await descreverSubitemIa(admin, vistoriaId, ambienteId, e, memo, orc, tempo(), base);
       if (!d.texto) continue;
       const motivo = `${e.nome} visto nas fotos de ${nomeHost} e sem item próprio`;
       const { data, error } = await admin.rpc("rv_ia_criar_subitem", {
