@@ -7,15 +7,16 @@
 //   pia na cozinha; tanque na área de serviço). Tiago, 20/12/2026: "Você consegue criar um sub item e direcionar as
 //   fotos se for preciso para o subitem?" — a correção completa cria o item da peça no ambiente (banco:
 //   rv_ia_criar_subitem, supabase/sql/ia_criar_subitem.sql) com o texto pelas fotos e liga a ele as fotos onde a peça
-//   aparece, que continuam também onde estão. A peça NUNCA vai no texto de outro item (Tiago, 20/12/2026, 13:28: "nunca
-//   coloque isso pelo amor de Deus, só coloque o item e pronto acabou"): se o subitem não sair (ou no "Descrever com
-//   IA", que só devolve texto), o item das fotos não a descreve e fica só o aviso para o revisor criar o item.
+//   aparece, que continuam também onde estão. Regra final (Tiago, 20/12/2026, 13:28 e 13:31): (1) peça COM foto em que
+//   aparece → subitem; (2) sem foto específica (só ao fundo, sem posição de foto), no "Descrever com IA" ou (3) se o
+//   subitem falhar → descrita no texto do item onde aparece, como frase normal do próprio texto. NUNCA o cabeçalho
+//   antigo "Peças sem item próprio vistas nas fotos:" nem lista separada.
 //   O texto do subitem vai sempre ao modelo forte (Tiago: "Sim, sempre no forte").
-//   SECAO_PECAS/semSecaoPecas ficam só para ler textos antigos que ainda têm aquele parágrafo (e tirá-lo na correção).
+//   SECAO_PECAS/semSecaoPecas/tirarCabecalhoPecas ficam só para ler e limpar os textos antigos que têm o cabeçalho.
 // Puro (sem rede, sem banco): testado em leitura.test.ts.
 
 import { semAcentoInv, type Visto } from "./inventario.ts";
-export { SECAO_PECAS, semSecaoPecas } from "./inventario.ts";
+export { SECAO_PECAS, semSecaoPecas, tirarCabecalhoPecas } from "./inventario.ts";
 
 const AMB_MOLHADO = /^(banheiro|lavabo|wc|suite|cozinha|copa|area de servico|area servico|lavanderia|varanda gourmet|espaco gourmet|churrasqueira)\b/;
 const ITEM_HIDRAULICO = /\b(vaso|bacia|sanitari|box|chuveiro|ducha|pia|cuba|lavatorio|tanque|torneira|registro|ralo|sifao|banheira|hidromassagem|aquecedor|bancada|gabinete|metais|acessorio|misturador|valvula|descarga|filtro)/;
@@ -37,7 +38,8 @@ Exemplo de leitura escrita (as PEÇAS e os MATERIAIS de uma foto de banheiro; o 
 Limites: só o que as fotos mostram com certeza; marca só se estiver legível; funcionamento, vazamento e descarga não se veem em foto (não escreva "funcionando", "sem vazamento"); nunca melhore estado nem tire defeito, dano, reparo ou quantidade que o texto já tem.`;
 
 export interface Essencial { chave: string; nome: string; nomeItem: string }
-// peça essencial por tipo de ambiente (sem acento): sem item próprio, a correção cria o item dela (subitem)
+// peça essencial por tipo de ambiente (sem acento): sem item próprio, a correção cria o item dela (subitem) ou, sem foto
+// específica, a descreve no texto do item onde aparece
 const ESSENCIAIS: { amb: RegExp; pecas: Essencial[] }[] = [
   { amb: /^(banheiro|lavabo|wc|suite)\b/, pecas: [
     { chave: "vaso_sanitario", nome: "vaso sanitário", nomeItem: "Vaso sanitário" },
@@ -92,14 +94,15 @@ export function essenciaisSemItem(nomeAmbiente: string, itens: { id: string; nom
   return out;
 }
 
-/** Instrução para o item que tem as fotos de peças essenciais sem item próprio: NÃO descrevê-las aqui (nem em parágrafo
- *  à parte). Elas ganham item próprio (subitem) ou ficam no aviso para o revisor criar o item. */
+/** Instrução para o item onde aparecem peças essenciais sem item próprio e sem subitem nesta correção (sem foto
+ *  específica, "Descrever com IA" ou subitem que falhou): descrevê-las DENTRO do texto, como frase normal, sem cabeçalho. */
 export function blocoEssenciais(lista: EssencialSemItem[]): string {
   if (!lista.length) return "";
   const pecas = lista.map((e) => `${e.nome}${e.fotos.length ? ` (${e.fotos.length === 1 ? "foto" : "fotos"} ${e.fotos.map((k) => k + 1).join(", ")})` : ""}`);
-  return `PEÇA SEM ITEM PRÓPRIO: ${pecas.join("; ")} aparece(m) nas fotos deste item, mas não é(são) deste item. NÃO descreva essa(s) peça(s) ` +
-    `neste texto, nem em parágrafo à parte, nem em lista de peças: o texto fala só deste item. O item próprio ("${lista.map((e) => e.nomeItem).join('", "')}") ` +
-    `é criado à parte.`;
+  return `PEÇA SEM ITEM PRÓPRIO: ${pecas.join("; ")} aparece(m) nas fotos deste item e a vistoria não tem item para ela(s). Descreva cada uma ` +
+    `DENTRO do texto deste item, como frase normal do próprio texto, no padrão Renova (tipo, material, cor, componentes e o estado pelo que a foto ` +
+    `mostra), por exemplo "…, com vaso sanitário de louça branca com assento e tampa, em bom estado.". Sem cabeçalho, sem título, sem lista ` +
+    `separada e nunca a expressão "peças sem item próprio".`;
 }
 
 /** Instrução do pedido que escreve o texto do SUBITEM criado para a peça (as fotos do pedido são as que mostram a peça,

@@ -14,8 +14,8 @@ export function semAcentoInv(s: string): string {
 }
 
 /** Começo do parágrafo que a correção por foto ESCREVIA no item das fotos com as peças essenciais sem item próprio
- *  (até 20/12/2026). Não é mais escrito (Tiago, 20/12/2026, 13:28: "nunca coloque isso"; a peça vira só o subitem). Fica
- *  para ler os textos antigos: as regras de "falta o item" ignoram o trecho e a correção o tira do texto. */
+ *  (até 20/12/2026). O cabeçalho não é mais escrito (Tiago, 20/12/2026, 13:28: "nunca coloque isso"). Fica para ler os
+ *  textos antigos: as regras de "falta o item" ignoram o trecho e a correção tira o cabeçalho (tirarCabecalhoPecas). */
 export const SECAO_PECAS = "Peças sem item próprio vistas nas fotos:";
 const RE_SECAO_PECAS = /pe[çc]as sem item pr[óo]prio[^\n:]*:/i;
 
@@ -23,6 +23,19 @@ const RE_SECAO_PECAS = /pe[çc]as sem item pr[óo]prio[^\n:]*:/i;
 export function semSecaoPecas(texto: string): string {
   const m = RE_SECAO_PECAS.exec(texto);
   return m ? texto.slice(0, m.index).trimEnd() : texto;
+}
+
+/** O texto sem o CABEÇALHO "Peças sem item próprio vistas nas fotos:" (em qualquer caixa), mantendo a descrição que vinha
+ *  depois dele como frase normal do texto (primeira letra maiúscula). Nunca perde a descrição da peça. */
+export function tirarCabecalhoPecas(texto: string): string {
+  let t = texto;
+  for (let m = RE_SECAO_PECAS.exec(t); m; m = RE_SECAO_PECAS.exec(t)) {
+    const antes = t.slice(0, m.index).trimEnd();
+    const depois = t.slice(m.index + m[0].length).trimStart();
+    const frase = depois ? depois.charAt(0).toLocaleUpperCase("pt-BR") + depois.slice(1) : "";
+    t = antes && frase ? `${antes}\n\n${frase}` : antes || frase;
+  }
+  return t;
 }
 
 export interface ObjetoCatalogo {
