@@ -34,7 +34,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 ## geral (1)
 - `pacote_2026_11_28_tarde.sql`
 
-## ia (26)
+## ia (27)
 - `api_nova_reserva_uso.sql`
 - `correcao_nova_lote.sql`
 - `ia_agora_chave_valida.sql`
@@ -42,6 +42,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `ia_custo_ajuste.sql`
 - `ia_custos.sql`
 - `ia_custos_2.sql`
+- `ia_criar_subitem.sql` (subitem da peça essencial criado pela correção completa, com as fotos ligadas por referência; escrito, aguarda aplicar)
 - `ia_mobilia.sql` (mobília e planejados detectados pela IA; view portal_vistorias_vid; aplicado em 11/12/2026)
 - `ia_descrever_uma_vez.sql`
 - `ia_intervencao.sql`

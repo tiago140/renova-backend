@@ -21,7 +21,12 @@ export type Rota =
   | "nova_conversa_dificil"
   // Inventário do ambiente na revisão geral (painel-ia): todas as fotos do ambiente em miniatura, lista o que aparece
   // (vaso, box, tomadas, eletrodomésticos…) para comparar com os itens e os textos. Modelo intermediário (decisão do Tiago, 20/12/2026).
-  | "painel_inventario";
+  | "painel_inventario"
+  // Correção por foto no painel (completar_lote, "Descrever com IA") e texto proposto pela revisão para item sem texto:
+  // capacidade máxima (Tiago, 20/12/2026: "No painel, ela precisa usar a capacidade máxima nesses casos").
+  | "descrever_painel"
+  // A mesma correção na faixa "médio" de complexidade (painel-ia › leitura.ts › complexidade), se voltar ao intermediário.
+  | "descrever_medio";
 export type ModoIa = "economico" | "completo" | "minimo";
 
 export const HAIKU = "claude-haiku-5-5";
@@ -45,6 +50,10 @@ export const MODELOS_ECONOMICO: Record<Rota, string> = {
   intel: HAIKU,
   nova_conversa: SONNET,
   nova_conversa_dificil: OPUS,
+  // faixa "complexo" (muita informação nas fotos, em qualquer cômodo, ou peça essencial sem item): o modelo mais forte
+  // (Tiago, 20/12/2026). Muda só aqui: rv_ia_salvar_config (Ajustes → Custo da IA) não aceita esta rota em ia_modelos.
+  descrever_painel: OPUS,
+  descrever_medio: SONNET, // faixa "médio" se voltar ao intermediário (hoje o médio usa a rota "descrever"); muda só aqui, como a de cima
   painel_inventario: SONNET, // modelo intermediário (decisão do Tiago, 20/12/2026: "Intermediário em tudo"); muda aqui ou em rv_ajustes.ia_modelos
 };
 
