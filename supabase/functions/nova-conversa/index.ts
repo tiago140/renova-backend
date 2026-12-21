@@ -17,8 +17,8 @@ import type { Quem } from "./nucleo.ts";
 import { SERVICO, URL_BANCO, cab, chamarRpc, consultar, falhasDe, gravar, semDadoPessoal, zerarFalhas, type Perfil } from "./nucleo.ts";
 import { agendaDoDia, buscarVistoria, financeiroTexto, listarVistorias, vistoriasDoDia } from "./consultas.ts";
 import { capturar, limparMemoria, memoriaTexto, type Memoria } from "./memoria.ts";
-import { abrirRevisao, acharImob, buscarAgendamento, buscarImoveis, compararVistorias, executarConfirmado, itensVistoria, operacao, proporAgendamento, proporCorrecao, proporEnderecoVistoria, proporEntrada, proporImovel, proporLiberacao, proporReagendamento, proporSuporte, registrarLocal, registrarSugestao } from "./acoes.ts";
-import { buscarRescisao, listarRescisoes, contestacoesVistoria, documentosVistoria, fotosVistoria, orcamentoFixin, proporAgendarRescisao, proporAtribuicao, proporCancelamento, proporEnvioVistoria, proporEtapaRescisao, proporFixin, proporMensagem, proporNomes, proporRemoverFoto, proporRemoverItem, proporRenomearItem, proporRescisao, proporRespostaContestacao, proporTrocarFoto, sugerirVistoriadores } from "./acoes_mais.ts";
+import { abrirRevisao, acharImob, cartaoUnico, buscarAgendamento, buscarImoveis, compararVistorias, ehDireto, executarConfirmado, itensVistoria, operacao, proporAgendamento, proporCorrecao, proporEnderecoVistoria, proporEntrada, proporImovel, proporLiberacao, proporReagendamento, proporSuporte, proporTrocarItem, registrarLocal, registrarSugestao } from "./acoes.ts";
+import { buscarRescisao, listarRescisoes, contestacoesVistoria, documentosVistoria, fotosVistoria, orcamentoFixin, proporAgendarRescisao, proporAtribuicao, proporCancelamento, proporEnvioVistoria, proporEtapaRescisao, proporFixin, proporMensagem, proporNomes, proporRemoverFoto, proporRemoverItem, proporRenomearAmbiente, proporRenomearItem, proporRescisao, proporRespostaContestacao, proporSituacaoItem, proporTrocarFoto, sugerirVistoriadores } from "./acoes_mais.ts";
 import { POLITICAS } from "./politicas.ts";
 import { consultarCorrecaoFotos, proporCorrigirFotos } from "./corrigir_fotos.ts";
 import { CONHECIMENTO_TELAS } from "./conhecimento.ts";
@@ -93,7 +93,8 @@ const ESQUEMA = {
           "buscar_rescisao", "documentos_vistoria", "fotos_vistoria", "contestacoes_vistoria", "orcamento_fixin", "sugerir_vistoriador",
           "propor_rescisao", "propor_agendar_rescisao", "propor_etapa_rescisao", "propor_atribuicao", "propor_cancelamento", "propor_nomes",
           "propor_mensagem", "propor_envio_vistoria", "propor_remover_foto", "propor_trocar_foto", "propor_remover_item", "propor_renomear_item",
-          "propor_resposta_contestacao", "propor_fixin", "propor_corrigir_fotos", "situacao_correcao_fotos"] },
+          "propor_resposta_contestacao", "propor_fixin", "propor_corrigir_fotos", "situacao_correcao_fotos",
+          "propor_situacao_item", "propor_renomear_ambiente", "propor_trocar_item"] },
         dados: { type: "string" },
         escopo: { type: "string", enum: ["pessoa", "geral", "imobiliaria"] },
         texto: { type: "string" },
@@ -119,7 +120,11 @@ Você age preenchendo "acao". Enquanto precisar consultar ou preparar algo, deix
 Datas, horários e códigos podem ir como a pessoa falou ("hoje", "amanhã", "segunda que vem", "dia 22", "semana passada", "mês passado", "9h", "nove e meia", "de manhã", "semi mobiliado", "na portaria", "saída", "revist 489"): o sistema converte, contando a partir de hoje em São Paulo. Nomes de vistoriador e imobiliária também podem ir aproximados (sem acento, só o primeiro nome).
 "certeza": "alta" quando a resposta se apoia no que o sistema devolveu ou na base de conhecimento; "baixa" quando você não tem certeza, a consulta voltou vazia ou com falha e não houve outro caminho, ou a pergunta pede um raciocínio que você não conseguiu fechar. Com "baixa", uma revisão mais cuidadosa refaz a resposta antes de chegar à pessoa.
 Antes de dizer que não achou ou que não conseguiu consultar, tente outro caminho uma vez: outra consulta (buscar_agendamento, listar_vistorias, buscar_rescisao), outro dado (só a rua, só o número, o código, o nome do locatário) ou outro período. Resultado com "falhou" ou "não voltou a tempo" é falha do sistema, não ausência: repita a consulta uma vez antes de responder.
-Tudo o que muda o sistema (agendar, reagendar, imóvel, endereço, correção, liberação, importar entrada, rescisão, vistoriador, cancelamento, nomes das partes, mensagens, envio de vistoria, fotos e itens (remover, trocar foto, renomear item), contestação, orçamento FixIn, correção da vistoria pelas fotos, pedido ao suporte) é uma PROPOSTA: nada é gravado até a pessoa clicar em Confirmar, e a gravação usa o login dela. Depois de propor, resuma em uma frase o que vai acontecer e peça a confirmação; o botão aparece sozinho. Se a proposta voltar com um motivo para não seguir, explique o motivo e o próximo passo; não insista.
+Você MUDA o sistema de verdade, com o login da própria pessoa, dentro do que o banco permite para ela. Há dois jeitos, e quem escolhe é o sistema, não você:
+- FEITO NA HORA (o que dá para voltar atrás): corrigir texto, situação do item, renomear item ou ambiente, nomes das partes, imóvel, vistoriador, reagendar, endereço da vistoria, tirar foto, tirar item, etapa da rescisão, correção pelas fotos, agendar, cancelar, orçamento FixIn e pedido ao suporte. Você propõe e o sistema já faz; o resultado volta como "FEITO AGORA". Aí NÃO peça confirmação, não diga "nada foi gravado" e não repita a frase de pronto: o sistema já a mostrou. Só responda o que mais a pessoa perguntou.
+- UM TOQUE (o que não dá para voltar atrás ou sai da Renova): liberar vistoria, mensagem para imobiliária, para vistoriadores ou para as partes, enviar a vistoria, abrir rescisão, trocar foto e importar entrada (rodam no painel). Nessas, nada é gravado até o clique: resuma em uma frase o que vai acontecer e peça a confirmação; o botão aparece sozinho, com o verbo.
+Várias partes no mesmo pedido ("troque tal coisa por tal coisa") vão JUNTAS: proponha cada parte na mesma mensagem e o sistema junta num cartão só, ou faz todas na hora. Nunca entregue só uma parte de um pedido composto.
+Se a proposta voltar com um motivo para não seguir, explique o motivo e o próximo passo; não insista. Se o sistema disser que uma função ainda não existe no banco, conte isso em uma frase ("essa parte ainda não foi aplicada no banco; avisei a Renova") e siga com o que deu.
 Se faltar dado para propor, peça de volta em uma pergunta só, com tudo o que falta e nada além disso. Nunca invente dado, id ou data.
 
 ## Consultas
@@ -147,7 +152,7 @@ Se faltar dado para propor, peça de volta em uma pergunta só, com tudo o que f
 - propor_reagendamento: antes use buscar_agendamento. "dados" = JSON {agenda_id, dia, hora} (hora: HH:MM se acompanhada, "manha" ou "tarde" se não). A imobiliária só muda enquanto não há vistoriador e nunca para o mesmo dia; o sistema avisa quando não pode, e aí você oferece avisar o suporte (propor_suporte).
 - propor_imovel: cadastrar imóvel novo ou alterar um existente (inclusive o endereço do imóvel). Obrigatórios para cadastrar: CEP, rua, número, bairro, cidade, UF, tipo (apartamento, casa, sobrado, comercial, outro), m², mobília (sem, semi, mobiliado) e se tem planejados. "texto" = nome da imobiliária (vazio se quem fala é ela). "dados" = JSON com esses campos; para alterar, inclua "id" (de buscar_imoveis) e só o que muda. Procure antes (buscar_imoveis) para não duplicar.
 - propor_endereco_vistoria: trocar o endereço de uma vistoria que já existe. "dados" = {vistoria_id, agenda_id, motivo}, onde agenda_id é o agendamento já cadastrado com o endereço certo. Se a vistoria já foi liberada, avise com clareza que o documento já entregue muda.
-- propor_correcao (equipe): corrigir só o TEXTO de itens que a revisão não pegou. Primeiro itens_vistoria; depois "dados" = {vistoria_id, trocas:[{item_id, texto_novo}]}. Regras: a correção nunca melhora o estado, nunca retira defeito, dano, reparo ou quantidade; não troca foto nem o nome do item (para isso, propor_trocar_foto e propor_renomear_item); se faltar informação, aponte ao revisor em vez de supor. Se o sistema recusar a troca, diga por quê.
+- propor_correcao (equipe): corrigir só o TEXTO de itens que a revisão não pegou. Primeiro itens_vistoria; depois "dados" = {vistoria_id, trocas:[{item_id, texto_novo}]}. Regras: você, por conta própria, nunca melhora o estado nem tira defeito, dano, reparo ou quantidade. Mas quando a PESSOA mandar tirar ou trocar esse texto ("tire a entrada", "deixe só reparo", "apaga essa frase"), obedeça: faça a troca como ela pediu, diga em uma frase o que sai do texto e siga. O texto anterior fica guardado (Versões e histórico) e dá para voltar. Não troca foto nem o nome do item (para isso, propor_trocar_foto e propor_renomear_item); se faltar informação e ninguém mandou tirar, aponte ao revisor em vez de supor.
 - propor_liberacao (equipe): "dados" = {vistoria_id}. Só vistoria concluída no app. Com pendência ou contestação aberta, mostre o que falta; o botão pede uma segunda confirmação.
 - propor_entrada (equipe): importar a vistoria de entrada anexada à conversa (PDF, JSON e ZIP de fotos). "dados" = {agenda_id} do agendamento de SAÍDA ou REVISTORIA certo (use buscar_agendamento e confira o endereço com o dos arquivos). Depois do Confirmar, o sistema confere o endereço e mostra o resultado para confirmar de novo.
 - propor_reagendamento (equipe) também troca o endereço do agendamento: inclua "imovel_id" (de buscar_imoveis) do imóvel certo.
@@ -163,7 +168,9 @@ Se faltar dado para propor, peça de volta em uma pergunta só, com tudo o que f
 - propor_trocar_foto (equipe): a foto nova vem anexada à mensagem. "dados" = {vistoria_id, foto_id (a antiga), motivo}.
 - propor_remover_item (equipe): "dados" = {vistoria_id, item_id, motivo}. Mostre o aviso com destaque; o botão pede segunda confirmação.
 - propor_renomear_item (equipe): mudar o NOME de um item que veio do app. Primeiro itens_vistoria; depois "dados" = {vistoria_id, item_id, nome_novo}. Mostre "de ... para ...". O nome novo vale no laudo, no PDF, nos links e nas fotos do item.
-- "Trocar item" = renomear o item (propor_renomear_item) + mudar o texto (propor_correcao) + trocar as fotos (propor_trocar_foto). Quando pedirem para trocar um item, pergunte o que muda (nome, texto, fotos) se não estiver claro, e proponha cada parte; cada uma tem o seu Confirmar.
+- propor_renomear_ambiente (equipe): mudar o NOME de um ambiente. "dados" = {vistoria_id, ambiente_id, nome_novo}. Mostre "de ... para ...".
+- propor_situacao_item (equipe): marcar na saída se o item está "igual" (conforme a entrada) ou "alterado". "dados" = {vistoria_id, item_id, situacao: "igual" | "alterado" | null (null = sem marcação, volta ao que o app mandou)}. É a mesma marcação do revisor na revisão.
+- propor_trocar_item (equipe): "troque tal coisa por tal coisa" num item só, com nome, texto, situação e foto JUNTOS, numa vez só. "dados" = {vistoria_id, item_id, nome_novo (opcional), texto_novo (opcional), situacao (opcional), foto_id (opcional; a foto nova vem anexada)}. Use isto sempre que o pedido mudar mais de uma coisa do mesmo item; não quebre em propostas separadas. Se não estiver claro o que muda, pergunte numa frase só.
 - propor_resposta_contestacao (equipe): "dados" = {respostas:[{apontamento_id, situacao: procede | nao_procede | manutencao, resposta}]}. Respondidos todos, a vistoria volta a liberada.
 - propor_fixin (equipe): pedir orçamento à FixIn. "dados" = {vistoria_id, novo (true para pedir outro)} ou {pedido_id} (pedido de orçamento da rescisão).
 - propor_corrigir_fotos (equipe): "corrigir vistoria por foto", "corrigir pelas fotos", "correção completa", "a NOVA reescreve pelas fotos", seguido do código ou do endereço colado. É a mesma Correção completa pelas fotos da tela de Correção: a NOVA olha as fotos de todos os itens com foto, continua o texto do vistoriador e escreve do zero o que estiver em branco; cada texto entra como "a conferir" para o revisor. "texto" = o código (REVIST-2026-00489, "revist 489") ou o endereço exatamente como a pessoa colou; "dados" = {vistoria_id} se você já tiver o id (vistoria aberta no painel ou já encontrada nesta conversa). Não precisa buscar antes: a proposta acha a vistoria e mostra qual é, quantos itens e fotos e o tempo esperado. Só entrada e constatação ainda não liberadas, e só o ADM master pede (o sistema diz quando não pode). Depois do Confirmar, se ainda estiver rodando, avise que continua no servidor.
@@ -342,6 +349,8 @@ Deno.serve(async (req) => {
   }
   if (corpo.executar) {
     const r = await executarConfirmado(tokenPessoa, quem, corpo.executar);
+    // a bolha mostra "Desfazer" por POLITICAS.desfazerSegundos quando existe caminho de volta no banco
+    if (r.corpo.desfazer) r.corpo.desfazer_segundos = POLITICAS.desfazerSegundos;
     return responder(r.status, r.corpo);
   }
   const falas = (Array.isArray(corpo.falas) ? corpo.falas : [])
@@ -381,8 +390,15 @@ Deno.serve(async (req) => {
   const conversa = falas.map((f) => `${f.de === "pessoa" ? "Pessoa" : "NOVA"}: ${f.texto}`).join("\n\n");
   const anexos = blocosDosAnexos(corpo.anexos);
   let consultas = "";
-  let confirmar: Record<string, unknown> | null = null;
+  // E1 (21/12/2026): antes era UM campo só e a proposta nova apagava a anterior em silêncio (um pedido composto entregava
+  // só uma parte). Agora as propostas da mensagem entram em LISTA e viram um cartão só, com uma linha por parte.
+  const confirmas: Record<string, unknown>[] = [];
+  // ações diretas já feitas nesta mensagem: a frase de pronto é montada AQUI, pelo servidor, sem outra chamada à IA
+  const feitos: string[] = [];
+  const desfazeres: Record<string, unknown>[] = [];
   const abrir: { rotulo: string; caminho: string }[] = [];
+  const abrirUrl: { rotulo: string; url: string }[] = []; // botões que a ação direta já devolveu prontos
+  const jaFeito = new Set<string>(); // trava: a mesma ação direta nunca roda duas vezes na mesma mensagem
   const arquivos: { rotulo: string; url: string }[] = [];
   // deno-lint-ignore no-explicit-any
   const temFotoAnexa = (Array.isArray(corpo.anexos) ? corpo.anexos : []).some((x: any) => /^image\//.test(String(x?.tipo ?? "")));
@@ -414,6 +430,9 @@ Deno.serve(async (req) => {
     propor_trocar_foto: (a) => proporTrocarFoto(tokenPessoa, quem, a, temFotoAnexa),
     propor_remover_item: (a) => proporRemoverItem(tokenPessoa, quem, a),
     propor_renomear_item: (a) => proporRenomearItem(tokenPessoa, quem, a),
+    propor_renomear_ambiente: (a) => proporRenomearAmbiente(tokenPessoa, quem, a),
+    propor_situacao_item: (a) => proporSituacaoItem(tokenPessoa, quem, a),
+    propor_trocar_item: (a) => proporTrocarItem(tokenPessoa, quem, a, temFotoAnexa),
     propor_resposta_contestacao: (a) => proporRespostaContestacao(tokenPessoa, quem, a),
     propor_fixin: (a) => proporFixin(tokenPessoa, quem, a),
     propor_corrigir_fotos: (a) => proporCorrigirFotos(tokenPessoa, quem, a),
@@ -430,7 +449,28 @@ Deno.serve(async (req) => {
       if (PROPOSTAS[nome]) {
         const p = await PROPOSTAS[nome](a);
         texto = p.texto;
-        if (p.confirmar) confirmar = p.confirmar;
+        if (p.confirmar) {
+          // A1: ação reversível (POLITICAS.direto) acontece NA HORA, com o login da pessoa; a frase de pronto é do servidor
+          if (ehDireto(p.confirmar)) {
+            // trava: a mesma ação nunca roda duas vezes na mesma mensagem (a IA pode repetir a proposta na revisão)
+            const chave = `${p.confirmar.acao}|${JSON.stringify(p.confirmar.args ?? p.confirmar.passos ?? p.confirmar.resumo ?? "")}`.slice(0, 500);
+            const r = jaFeito.has(chave)
+              ? { status: 200, corpo: { resposta: "Isto já foi feito nesta mesma mensagem.", feito: false } }
+              : await executarConfirmado(tokenPessoa, quem, { ...p.confirmar, modo: "direto", max_espera_ms: Math.max(0, restante() - 35_000) });
+            jaFeito.add(chave);
+            const resp = String((r.corpo as Record<string, unknown>).resposta ?? (r.corpo as Record<string, unknown>).erro ?? "");
+            const okFeito = (r.corpo as Record<string, unknown>).feito === true;
+            if (okFeito) {
+              feitos.push(resp);
+              const v = (r.corpo as Record<string, unknown>).desfazer;
+              if (v && typeof v === "object") desfazeres.push({ ...(v as Record<string, unknown>), resumo: String(p.confirmar.resumo ?? "").slice(0, 200) });
+              for (const o of (r.corpo as { abrir?: { rotulo: string; url: string }[] }).abrir ?? []) abrirUrl.push(o);
+              texto = `FEITO AGORA (não é proposta: já está gravado no sistema, com o login desta pessoa). A pessoa já vai ler esta frase do sistema: "${resp}". Não repita o que foi feito, não peça confirmação e não ofereça desfazer (o botão Desfazer aparece sozinho). Se ainda faltar responder outra coisa que ela perguntou, responda só isso; senão, deixe "resposta" vazia.`;
+            } else {
+              texto = `NÃO DEU: ${resp}. Conte isso à pessoa em uma frase e diga o próximo passo. Não tente a mesma coisa de novo.`;
+            }
+          } else confirmas.push(p.confirmar);
+        }
         for (const o of p.abrir ?? []) abrir.push(o);
         for (const o of p.arquivos ?? []) arquivos.push(o);
         // ids que a proposta usou também entram na memória ("e manda pra imobiliária" logo depois)
@@ -494,18 +534,25 @@ Deno.serve(async (req) => {
   // custo registrado). No modo mínimo do orçamento não há segunda passada.
   const vazioOuFalha = /(^|\n)(Nenhum|Nenhuma)|falhou|não voltou a tempo|não respondeu/.test(consultas);
   const r1 = String(saida?.resposta ?? "").trim();
-  if (politica.modo_efetivo !== "minimo" && restante() > 50_000 && (!r1 || saida?.certeza === "baixa" || vazioOuFalha)) {
+  if (politica.modo_efetivo !== "minimo" && restante() > 50_000 && !feitos.length && (!r1 || saida?.certeza === "baixa" || vazioOuFalha)) {
     const primeira = saida;
     const nota = `\n\nRevisão cuidadosa: uma primeira tentativa ${r1 ? `respondeu "${r1.slice(0, 900)}"` : "não chegou a uma resposta"}${saida?.certeza === "baixa" ? " e marcou certeza baixa" : ""}${vazioOuFalha ? "; alguma consulta voltou vazia ou com falha" : ""}. Releia a conversa e as consultas, entenda o que a pessoa quer de fato, tente outro caminho se fizer sentido (no máximo 2 consultas novas, com outro dado, outro filtro ou outro período) e escreva a resposta final: o fato ou o número primeiro, claro e objetivo. Se depois disso ainda faltar dado, diga o que procurou e peça uma coisa só.`;
     const p2 = await passada("nova_conversa_dificil", "high", 3, nota);
     if (p2.falha || !String(saida?.resposta ?? "").trim()) saida = primeira;
   }
-  const resposta = String(saida?.resposta ?? "").trim();
+  const cartao = cartaoUnico(confirmas);
+  const daIa = String(saida?.resposta ?? "").trim();
+  // A1: quando a ação já foi feita, quem escreve a frase de pronto é o SERVIDOR (a IA só acrescenta o que mais foi perguntado)
+  const resposta = feitos.length ? [feitos.join(" "), daIa].filter(Boolean).join("\n").trim() : daIa;
   if (!resposta) return erro(502, "Não consegui formular a resposta agora. Pode perguntar de novo?");
   if (saida?.abrir?.caminho) abrir.unshift({ rotulo: String(saida.abrir.rotulo || "Abrir"), caminho: String(saida.abrir.caminho) });
   const vistos = new Set<string>();
-  const botoes = abrir.map((o) => ({ rotulo: String(o.rotulo).slice(0, 40), url: enderecoDaTela(o.caminho, quem.equipe) })).filter((o): o is { rotulo: string; url: string } => !!o.url && !vistos.has(o.url) && !!vistos.add(o.url)).slice(0, 3);
+  const botoes = [...abrirUrl.map((o) => ({ rotulo: String(o.rotulo).slice(0, 40), url: o.url })),
+    ...abrir.map((o) => ({ rotulo: String(o.rotulo).slice(0, 40), url: enderecoDaTela(o.caminho, quem.equipe) }))]
+    .filter((o): o is { rotulo: string; url: string } => !!o.url && !vistos.has(o.url) && !!vistos.add(o.url)).slice(0, 3);
   // arquivos (PDF): só links temporários do depósito do próprio sistema
   const docs = arquivos.filter((x) => x.url.startsWith(`${URL_BANCO}/storage/v1/object/sign/`)).slice(0, 2);
-  return responder(200, { resposta, memoria: mem, ...(confirmar ? { confirmar } : {}), ...(botoes.length ? { abrir: botoes } : {}), ...(docs.length ? { arquivos: docs } : {}) });
+  return responder(200, { resposta, memoria: mem, ...(cartao ? { confirmar: cartao } : {}),
+    ...(desfazeres.length ? { desfazer: desfazeres.length === 1 ? desfazeres[0] : { acao: "varias", passos: desfazeres, rotulo: "Desfazer" }, desfazer_segundos: POLITICAS.desfazerSegundos } : {}),
+    ...(feitos.length ? { feito: true } : {}), ...(botoes.length ? { abrir: botoes } : {}), ...(docs.length ? { arquivos: docs } : {}) });
 });

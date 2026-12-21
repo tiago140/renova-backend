@@ -147,7 +147,7 @@ export async function proporEtapaRescisao(token: string, acao: Obj): Promise<Pro
   if (r.status !== "ativa") return { texto: "Esta rescisão está encerrada.", abrir };
   const desf = d.desfazer === true;
   const resumo = `${desf ? "Reabrir" : "Marcar como concluída"} a etapa "${ETAPAS[d.etapa]}" da rescisão nº ${r.numero} (${r.imovel}). Fica registrado na linha do tempo da rescisão.`;
-  return { texto: `Proposta pronta: ${resumo} Nada foi gravado.`, confirmar: { acao: "etapa_rescisao", args: { p_rid: d.rescisao_id, p_k: d.etapa, p_desfazer: desf }, resumo, rotulo: desf ? "Confirmar reabertura" : "Confirmar etapa concluída" }, abrir };
+  return { texto: `Proposta pronta: ${resumo} Nada foi gravado.`, confirmar: { acao: "etapa_rescisao", args: { p_rid: d.rescisao_id, p_k: d.etapa, p_desfazer: desf }, resumo, antes: { etapa: r.etapa ?? null, desfeita: desf }, desfazer: { acao: "etapa_rescisao", args: { p_rid: d.rescisao_id, p_k: d.etapa, p_desfazer: !desf }, rotulo: "Desfazer" }, rotulo: desf ? "Confirmar reabertura" : "Confirmar etapa concluída" }, abrir };
 }
 
 // ================================================================ 2. VISTORIADOR (distribuir ou trocar)
@@ -231,7 +231,7 @@ export async function proporNomes(token: string, q: Quem, acao: Obj): Promise<Pr
   }
   if (!linhas.length) return { texto: "Nada muda: os nomes já são esses.", abrir };
   const resumo = `Colocar os nomes das partes em ${descAg(a)}. Documento, e-mail e WhatsApp já cadastrados ficam como estão.`;
-  return { texto: `Proposta pronta: ${resumo}\n${linhas.join("\n")}\nNada foi gravado.`, confirmar: { acao: "nomes_partes", args: { p_agenda_id: d.agenda_id, p_partes: novas }, resumo, linhas, rotulo: "Confirmar nomes" }, abrir };
+  return { texto: `Proposta pronta: ${resumo}\n${linhas.join("\n")}\nNada foi gravado.`, confirmar: { acao: "nomes_partes", args: { p_agenda_id: d.agenda_id, p_partes: novas }, resumo, linhas, antes: { partes: atuais.map((x: Obj) => ({ papel: x.papel, nome: x.nome })) }, desfazer: { acao: "nomes_partes", args: { p_agenda_id: d.agenda_id, p_partes: atuais }, rotulo: "Desfazer" }, rotulo: "Confirmar nomes" }, abrir };
 }
 
 // ================================================================ 3 e 5. MENSAGENS E ENVIO DA VISTORIA
@@ -369,7 +369,9 @@ export async function proporRemoverFoto(token: string, q: Quem, acao: Obj): Prom
   }
   const motivo = limpo(d.motivo, 500);
   const resumo = `Tirar ${fotos.length} foto(s) da vistoria. O arquivo original continua guardado e a foto pode ser restaurada na revisão.`;
-  return { texto: `Proposta pronta: ${resumo}\n${linhas.join("\n")}\nNada foi gravado.`, confirmar: { acao: "remover_foto", args: { p_vistoria: d.vistoria_id, fotos, p_motivo: motivo || null }, resumo, linhas, rotulo: "Confirmar: tirar as fotos" }, abrir: revisao(d.vistoria_id) };
+  return { texto: `Proposta pronta: ${resumo}\n${linhas.join("\n")}\nNada foi gravado.`, confirmar: { acao: "remover_foto", args: { p_vistoria: d.vistoria_id, fotos, p_motivo: motivo || null }, resumo, linhas, antes: { fotos: fotos.map((f: Obj) => f.foto) },
+      desfazer: fotos.every((f: Obj) => f.acao === "ocultar") ? { acao: "remover_foto", args: { p_vistoria: d.vistoria_id, fotos: fotos.map((f: Obj) => ({ foto: f.foto, acao: "restaurar" })), p_motivo: "Desfazer pedido na conversa com a NOVA" }, rotulo: "Desfazer" } : undefined,
+      rotulo: "Confirmar: tirar as fotos" }, abrir: revisao(d.vistoria_id) };
 }
 
 export async function proporTrocarFoto(token: string, q: Quem, acao: Obj, temFotoAnexa: boolean): Promise<Proposta> {
@@ -399,7 +401,7 @@ export async function proporRemoverItem(token: string, q: Quem, acao: Obj): Prom
   const amb = s.ambientes.find((a) => String(a.id) === String(i.ambiente_id));
   const aviso = `ATENÇÃO: o item "${amb?.nome ?? ""} › ${i.nome}" sai da vistoria, do PDF e dos links${nf ? `, com ${nf} foto(s)` : ""}${filhos ? ` e ${filhos} subitem(ns)` : ""}. Nada é apagado: fica em "Excluídos do laudo" e pode ser restaurado.`;
   const resumo = `Remover o item ${amb?.nome ?? ""} › ${i.nome} da vistoria.`;
-  return { texto: `Proposta pronta: ${resumo} ${aviso} Mostre o aviso com destaque. Nada foi gravado.`, confirmar: { acao: "remover_item", args: { p_vistoria: d.vistoria_id, p_alvo: "item", p_id: i.id, p_motivo: limpo(d.motivo, 500) || null }, resumo, aviso, segunda_confirmacao: true, rotulo: "Remover o item" }, abrir: revisao(d.vistoria_id) };
+  return { texto: `Proposta pronta: ${resumo} ${aviso} Mostre o aviso com destaque. Nada foi gravado.`, confirmar: { acao: "remover_item", args: { p_vistoria: d.vistoria_id, p_alvo: "item", p_id: i.id, p_motivo: limpo(d.motivo, 500) || null }, resumo, aviso, antes: { item_id: i.id, nome: i.nome ?? null, fotos: nf, subitens: filhos }, rotulo: "Remover o item" }, abrir: revisao(d.vistoria_id) };
 }
 
 // "Trocar item" (Tiago, 19/12/2026) = renomear o item + mudar o texto (propor_correcao) + trocar as fotos (propor_trocar_foto).
@@ -419,7 +421,48 @@ export async function proporRenomearItem(token: string, q: Quem, acao: Obj): Pro
   const amb = s.ambientes.find((a) => String(a.id) === String(i.ambiente_id));
   const resumo = `Renomear o item de "${amb?.nome ? amb.nome + " › " : ""}${antes}" para "${amb?.nome ? amb.nome + " › " : ""}${novo}". O nome novo vale para o laudo, o PDF, a versão web, os links e as fotos do item; o texto e as fotos continuam como estão.`;
   return { texto: `Proposta pronta: ${resumo} Nada foi gravado. Para trocar também o texto, use propor_correcao; para trocar fotos, propor_trocar_foto.`,
-    confirmar: { acao: "renomear_item", args: { p_vistoria: d.vistoria_id, p_item: i.id, p_nome: novo }, resumo, linhas: [`De: ${antes}`, `Para: ${novo}`], rotulo: "Confirmar novo nome do item" }, abrir: revisao(d.vistoria_id) };
+    confirmar: { acao: "renomear_item", args: { p_vistoria: d.vistoria_id, p_item: i.id, p_nome: novo }, resumo, linhas: [`De: ${antes}`, `Para: ${novo}`], antes: { nome: antes },
+      desfazer: { acao: "renomear_item", args: { p_vistoria: d.vistoria_id, p_item: i.id, p_nome: antes }, rotulo: "Desfazer" }, rotulo: "Confirmar novo nome do item" }, abrir: revisao(d.vistoria_id) };
+}
+
+// ================================================================ 13b. SITUAÇÃO DO ITEM E NOME DO AMBIENTE (21/12/2026)
+// Pedido do Tiago: poder mandar pela conversa o que hoje só a tela faz. A situação do item na saída ("igual" = conforme a
+// entrada, "alterado" = mudou) é a mesma marcação do revisor na revisão (rv_definir_situacao_item). A função pode ainda
+// não existir no banco: nesse caso a NOVA avisa em UMA frase, em vez de falhar calada (ver executarUm em acoes.ts).
+const SITUACAO_ITEM: Record<string, string> = { igual: "igual à entrada", alterado: "alterado em relação à entrada" };
+export async function proporSituacaoItem(token: string, q: Quem, acao: Obj): Promise<Proposta> {
+  if (!q.equipe) return { texto: "Marcar a situação do item é da equipe Renova." };
+  const d = json(acao.dados);
+  if (!d || !ehUuid(d.vistoria_id) || typeof d.item_id !== "string" || !d.item_id) return { texto: "Faltam a vistoria e o item (item_id). Use itens_vistoria antes.", abrir: ehUuid(d?.vistoria_id) ? revisao(d.vistoria_id) : undefined };
+  const sit = semAcento(String(d.situacao ?? "")).replace(/^conforme.*/, "igual").replace(/^mudou$|^mudado$|^diferente$/, "alterado");
+  const alvo = sit === "igual" || sit === "alterado" ? sit : d.situacao === null || sit === "" || sit === "nenhuma" ? null : "";
+  if (alvo === "") return { texto: 'Diga a situação: "igual" (conforme a entrada) ou "alterado". Para voltar ao que o app mandou, diga "sem marcação".', abrir: revisao(d.vistoria_id) };
+  const s = await snapshot(token, d.vistoria_id);
+  const i = s?.itens.find((x) => x.id === d.item_id);
+  if (!s || !i) return { texto: "Esse item não está nesta vistoria.", abrir: revisao(d.vistoria_id) };
+  const amb = s.ambientes.find((a) => String(a.id) === String(i.ambiente_id));
+  const atual = i.situacao === "igual" || i.situacao === "alterado" ? String(i.situacao) : null;
+  if (atual === alvo) return { texto: `O item já está marcado como ${alvo ? SITUACAO_ITEM[alvo] : "sem marcação"}. Nada a mudar.`, abrir: revisao(d.vistoria_id) };
+  const onde = `${amb?.nome ? amb.nome + " › " : ""}${i.nome ?? "item"}`;
+  const resumo = `Marcar ${onde} como ${alvo ? SITUACAO_ITEM[alvo] : "sem marcação (volta ao que o app mandou)"}.`;
+  return { texto: `Proposta pronta: ${resumo} O texto e as fotos continuam como estão.`,
+    confirmar: { acao: "definir_situacao_item", args: { p_vistoria: d.vistoria_id, p_item: i.id, p_situacao: alvo }, resumo, linhas: [`De: ${atual ? SITUACAO_ITEM[atual] : "sem marcação"}`, `Para: ${alvo ? SITUACAO_ITEM[alvo] : "sem marcação"}`], antes: { situacao: atual }, rotulo: "Confirmar a situação do item" }, abrir: revisao(d.vistoria_id) };
+}
+
+export async function proporRenomearAmbiente(token: string, q: Quem, acao: Obj): Promise<Proposta> {
+  if (!q.equipe) return { texto: "Renomear ambiente é da equipe Renova." };
+  const d = json(acao.dados);
+  if (!d || !ehUuid(d.vistoria_id) || typeof d.ambiente_id !== "string" || !d.ambiente_id) return { texto: "Faltam a vistoria e o ambiente (ambiente_id). Use itens_vistoria antes.", abrir: ehUuid(d?.vistoria_id) ? revisao(d.vistoria_id) : undefined };
+  const novo = limpo(d.nome_novo, 80);
+  if (novo.length < 2) return { texto: "Falta o nome novo do ambiente (pelo menos 2 letras).", abrir: revisao(d.vistoria_id) };
+  const s = await snapshot(token, d.vistoria_id);
+  const a = s?.ambientes.find((x) => String(x.id) === String(d.ambiente_id));
+  if (!s || !a) return { texto: "Esse ambiente não está nesta vistoria.", abrir: revisao(d.vistoria_id) };
+  const antes = String(a.nome ?? "");
+  if (antes === novo) return { texto: `O ambiente já se chama "${novo}". Nada a mudar.`, abrir: revisao(d.vistoria_id) };
+  const resumo = `Renomear o ambiente de "${antes}" para "${novo}". Vale para o laudo, o PDF, os links e as fotos; os itens continuam como estão.`;
+  return { texto: `Proposta pronta: ${resumo}`,
+    confirmar: { acao: "renomear_ambiente", args: { p_vistoria: d.vistoria_id, p_ambiente: String(a.id), p_nome: novo }, resumo, linhas: [`De: ${antes}`, `Para: ${novo}`], antes: { nome: antes }, rotulo: "Confirmar novo nome do ambiente" }, abrir: revisao(d.vistoria_id) };
 }
 
 // ================================================================ 14. CONTESTAÇÕES (responder = liberar)
@@ -567,8 +610,10 @@ export const ESPECIAIS: Record<string, Especial> = {
       const a = c.args ?? {}; const fotos: Obj[] = Array.isArray(a.fotos) ? a.fotos.slice(0, 20) : [];
       if (!ehUuid(a.p_vistoria) || !fotos.length) return { ok: false, msg: "dados incompletos" };
       let n = 0; const erros: string[] = [];
-      for (const f of fotos) { const r = await chamarRpc(token, "rv_midia_painel", { p_vistoria: a.p_vistoria, p_acao: f.acao === "excluir" ? "excluir" : "ocultar", p_foto: f.foto, p_motivo: a.p_motivo ?? null }); if (r.ok) n++; else erros.push(r.msg); }
-      return { ok: n > 0, msg: erros[0] ?? "", alvo: a.p_vistoria, detalhe: { rpc: "rv_midia_painel", feitos: n, falhas: erros.length }, resposta: `Pronto: ${n} foto(s) fora da vistoria; os arquivos continuam guardados.${erros.length ? " Não saíram " + erros.length + ": " + erros[0] : ""}` };
+      const volta = fotos.every((f: Obj) => f.acao === "restaurar");
+      for (const f of fotos) { const r = await chamarRpc(token, "rv_midia_painel", { p_vistoria: a.p_vistoria, p_acao: f.acao === "excluir" ? "excluir" : f.acao === "restaurar" ? "restaurar" : "ocultar", p_foto: f.foto, p_motivo: a.p_motivo ?? null }); if (r.ok) n++; else erros.push(r.msg); }
+      return { ok: n > 0, msg: erros[0] ?? "", alvo: a.p_vistoria, detalhe: { rpc: "rv_midia_painel", feitos: n, falhas: erros.length, volta },
+        resposta: volta ? `Pronto: ${n} foto(s) de volta à vistoria.${erros.length ? " Não voltaram " + erros.length + ": " + erros[0] : ""}` : `Pronto: ${n} foto(s) fora da vistoria; os arquivos continuam guardados.${erros.length ? " Não saíram " + erros.length + ": " + erros[0] : ""}` };
     },
   },
   remover_item: umRpc("rv_excluir_do_laudo", (a) => a.p_vistoria, (d) => `Pronto: item fora da vistoria${(d as Obj)?.fotos ? " com " + (d as Obj).fotos + " foto(s)" : ""}. Fica em "Excluídos do laudo", na revisão, e pode ser restaurado.`, true),

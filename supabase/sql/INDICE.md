@@ -35,7 +35,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 ## geral (1)
 - `pacote_2026_11_28_tarde.sql`
 
-## ia (27)
+## ia (28)
 - `api_nova_reserva_uso.sql`
 - `correcao_nova_lote.sql`
 - `ia_agora_chave_valida.sql`
@@ -60,6 +60,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `ia_validar_estado.sql`
 - `ia_vazamento.sql`
 - `inteligencia_dados.sql`
+- `nova_acoes_auditoria.sql` (colunas antes, modo e desfeito_em em rv_nova_acoes; escrito, aguarda aplicar)
 - `nova_autonomia.sql`
 - `nova_biblioteca.sql`
 - `nova_menos_apontamentos.sql`

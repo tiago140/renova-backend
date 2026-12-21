@@ -32,16 +32,21 @@ export async function consultar(token: string, caminho: string): Promise<unknown
   return [];
 }
 
-/** Chama uma função do banco com o token da pessoa. Devolve o resultado ou a mensagem de recusa do próprio banco. */
-export async function chamarRpc(token: string, nome: string, args: Record<string, unknown>, ms = 15000): Promise<{ ok: boolean; dado: unknown; msg: string }> {
+/** Chama uma função do banco com o token da pessoa. Devolve o resultado ou a mensagem de recusa do próprio banco.
+ *  `codigo` é o código do erro do banco (PGRST202 / 42883 = a função ainda não existe no banco). */
+export async function chamarRpc(token: string, nome: string, args: Record<string, unknown>, ms = 15000): Promise<{ ok: boolean; dado: unknown; msg: string; codigo?: string }> {
   try {
     const r = await fetch(`${URL_BANCO}/rest/v1/rpc/${nome}`, { method: "POST", signal: AbortSignal.timeout(ms), headers: { apikey: pub(), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(args) });
     const j = await r.json().catch(() => null);
-    return { ok: r.ok, dado: j, msg: r.ok ? "" : String((j as { message?: string } | null)?.message ?? "O sistema não aceitou.") };
+    return { ok: r.ok, dado: j, msg: r.ok ? "" : String((j as { message?: string } | null)?.message ?? "O sistema não aceitou."), codigo: r.ok ? undefined : String((j as { code?: string } | null)?.code ?? "") };
   } catch {
     return { ok: false, dado: null, msg: "O sistema demorou para responder. Confira na tela se a alteração entrou antes de tentar de novo." };
   }
 }
+
+/** A função ainda não existe no banco (o SQL dela não foi aplicado): a NOVA avisa em uma frase, em vez de falhar calada. */
+export const rpcSemFuncao = (r: { ok: boolean; msg: string; codigo?: string }) =>
+  !r.ok && (r.codigo === "PGRST202" || r.codigo === "42883" || /could not find the function|does not exist|não existe a função/i.test(r.msg));
 
 /** Insere uma linha com o token da PRÓPRIA pessoa (o mesmo insert que a tela faz; as regras do banco decidem). */
 export async function inserir(token: string, tabela: string, linha: Record<string, unknown>, campos = ""): Promise<{ ok: boolean; dado: unknown; msg: string }> {
@@ -87,14 +92,67 @@ export function cpfValido(v: string): boolean {
   return dv(9) === Number(c[9]) && dv(10) === Number(c[10]);
 }
 
-/** Grava uma linha nas tabelas rv_nova_* (chave de serviço). */
+/** Grava uma linha nas tabelas rv_nova_* (chave de serviço). Duas tentativas: um registro não pode sumir em silêncio. */
 export async function gravar(tabela: string, linha: Record<string, unknown>): Promise<boolean> {
-  try {
-    const r = await fetch(`${URL_BANCO}/rest/v1/${tabela}`, { method: "POST", signal: AbortSignal.timeout(4000), headers: { ...cab(), Prefer: "return=minimal" }, body: JSON.stringify(linha) });
-    return r.ok;
-  } catch {
-    return false;
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    try {
+      const r = await fetch(`${URL_BANCO}/rest/v1/${tabela}`, { method: "POST", signal: AbortSignal.timeout(tentativa ? 8000 : 5000), headers: { ...cab(), Prefer: "return=minimal" }, body: JSON.stringify(linha) });
+      if (r.ok) { await r.body?.cancel().catch(() => {}); return true; }
+      await r.body?.cancel().catch(() => {});
+      if (r.status < 500 && r.status !== 408) return false; // recusa do banco não melhora repetindo
+    } catch { /* tempo ou rede: tenta de novo */ }
   }
+  return false;
+}
+
+/** E7 (21/12/2026): antes a ação era registrada SÓ depois da RPC, com 4 s e sem aviso de falha — ação feita no banco e
+ *  nenhum registro. Agora o registro nasce ANTES da chamada, como "iniciada", e é fechado depois com o resultado.
+ *  Devolve o id da linha (ou "" se nem o registro inicial entrou; nesse caso quem chama grava a linha completa no fim). */
+export async function abrirRegistro(linha: Record<string, unknown>): Promise<string> {
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    try {
+      const r = await fetch(`${URL_BANCO}/rest/v1/rv_nova_acoes?select=id`, { method: "POST", signal: AbortSignal.timeout(tentativa ? 8000 : 5000), headers: { ...cab(), Prefer: "return=representation" }, body: JSON.stringify({ ...linha, resultado: "iniciada" }) });
+      if (r.ok) { const j = await r.json().catch(() => null); const id = Array.isArray(j) ? j[0]?.id : (j as { id?: string } | null)?.id; if (id) return String(id); return ""; }
+      await r.body?.cancel().catch(() => {});
+      // colunas de auditoria ainda não aplicadas no banco: grava sem elas, para nenhuma ação ficar sem registro
+      if (r.status === 400 && ("antes" in linha || "modo" in linha)) return await abrirRegistro(semColunasNovas(linha));
+      if (r.status < 500 && r.status !== 408) return "";
+    } catch { /* tempo ou rede: tenta de novo */ }
+  }
+  return "";
+}
+
+/** Tira as colunas que só existem depois do SQL de auditoria (supabase/sql/nova_acoes_auditoria.sql). */
+export const semColunasNovas = (linha: Record<string, unknown>): Record<string, unknown> => {
+  const { antes: _a, modo: _m, desfeito_em: _d, ...resto } = linha;
+  return resto;
+};
+
+/** Grava em rv_nova_acoes tolerando as colunas novas ainda não aplicadas (tenta com elas, depois sem). */
+export async function gravarAcao(linha: Record<string, unknown>): Promise<boolean> {
+  if (await gravar("rv_nova_acoes", linha)) return true;
+  const sem = semColunasNovas(linha);
+  return Object.keys(sem).length < Object.keys(linha).length ? await gravar("rv_nova_acoes", sem) : false;
+}
+
+/** Fecha o registro aberto por abrirRegistro (resultado, detalhe, estado anterior, modo, desfeito_em). */
+export async function fecharRegistro(id: string, campos: Record<string, unknown>): Promise<boolean> {
+  if (!id) return false;
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    try {
+      const r = await fetch(`${URL_BANCO}/rest/v1/rv_nova_acoes?id=eq.${encodeURIComponent(id)}`, { method: "PATCH", signal: AbortSignal.timeout(tentativa ? 8000 : 5000), headers: { ...cab(), Prefer: "return=minimal" }, body: JSON.stringify(campos) });
+      if (r.ok) { await r.body?.cancel().catch(() => {}); return true; }
+      await r.body?.cancel().catch(() => {});
+      // coluna que ainda não existe no banco (o SQL de auditoria não foi aplicado): tenta de novo sem as colunas novas
+      if (r.status === 400 && ("antes" in campos || "modo" in campos)) {
+        const { antes: _a, modo: _m, desfeito_em: _d, ...resto } = campos as Record<string, unknown>;
+        if (Object.keys(resto).length) return await fecharRegistro(id, resto);
+        return false;
+      }
+      if (r.status < 500 && r.status !== 408) return false;
+    } catch { /* tempo ou rede: tenta de novo */ }
+  }
+  return false;
 }
 
 /** Tira o que não pode ficar guardado: sequências longas de dígitos (CPF, telefone, CNPJ) e e-mails. */
