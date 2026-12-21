@@ -201,7 +201,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `rescisao_whatsapp_fixin.sql`
 - `visao_geral.sql`
 
-## seguranca (7)
+## seguranca (8)
 - `auditoria_alteracoes.sql`
 - `erros_internos.sql`
 - `funcoes_sem_anon.sql`
@@ -209,3 +209,4 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `publico_limites.sql`
 - `seguranca_1.sql`
 - `seguranca_2.sql`
+- `seguranca_20261220.sql`
