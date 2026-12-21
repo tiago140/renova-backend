@@ -2,7 +2,8 @@
 
 Os arquivos não foram movidos (outros documentos citam os caminhos). A área foi definida pelo nome do arquivo e revisada à mão para os scripts que não eram óbvios. Se um script estiver na área errada, corrija aqui.
 
-## app (18)
+## app (19)
+- `alerta_checkin_sem_vistoria_PROPOSTA.sql`
 - `app_desempenho.sql`
 - `app_limpeza_dia_calendario.sql`
 - `aviso_cadastros.sql`
