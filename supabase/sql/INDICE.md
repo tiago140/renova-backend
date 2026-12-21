@@ -161,6 +161,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `restaurar_vistoria.sql`
 - `rv_escrita_so_por_rpc.sql`
 - `saida_classificacao_conferida.sql`
+- `situacao_item_painel.sql`
 - `substituir_textos.sql`
 - `treino_vistoriador.sql`
 - `vistoria_controle.sql`
