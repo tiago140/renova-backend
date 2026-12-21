@@ -1,5 +1,6 @@
 -- Rede de segurança do teste de intrusão de 20/12/2026 (banco). Só tira permissão que não é usada; não apaga dado.
--- NÃO APLICADO: depende do "pode aplicar" do Tiago. Roda inteiro numa transação (se uma linha falhar, nada muda).
+-- Aplicado inteiro em 20/12/2026 (migração seguranca_20261220), com o "pode aplicar" do Tiago; o item (c) do storage entrou
+-- junto e só os default privileges de supabase_admin ficaram como estavam (sem permissão). Roda inteiro numa transação (se uma linha falhar, nada muda).
 --
 -- a) TRUNCATE, REFERENCES e TRIGGER saem de anon e authenticated em todas as tabelas do public (e nas futuras).
 --    TRUNCATE ignora o RLS: hoje quem tem só a chave pública consegue esvaziar 106 tabelas. Nenhum código

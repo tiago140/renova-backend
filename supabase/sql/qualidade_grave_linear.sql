@@ -1,4 +1,4 @@
--- rv_qualidade_grave em uma passada só (20/12/2026). NÃO APLICADO: aguarda o "pode aplicar" do Tiago.
+-- rv_qualidade_grave em uma passada só (20/12/2026). Aplicado em 20/12/2026 (migração qualidade_grave_linear), com o "pode aplicar" do Tiago.
 --
 -- Por quê: a versão no ar relê a lista de fotos do laudo DUAS vezes para CADA item (itens x fotos x 2). Num laudo
 -- grande (171 itens, 1.521 fotos, snapshot de ~960 KB) isso custa 0,4 a 0,7 s de processador por chamada, e a função

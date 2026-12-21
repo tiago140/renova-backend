@@ -109,7 +109,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `correcao_concluida_libera.sql`
 - `correcao_liberacao_equipe.sql`
 - `correcoes_empate.sql`
-- `desfazer_restaura_anterior.sql` (20/12/2026, aguardando "pode aplicar")
+- `desfazer_restaura_anterior.sql` (aplicado em 20/12/2026, migração `desfazer_restaura_anterior`)
 - `data_laudo_gestor.sql`
 - `edicao_apos_liberar.sql`
 - `equipe_historico_app.sql`
@@ -150,7 +150,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `painel_rv.sql`
 - `partes_cpf_completo.sql`
 - `pre_orcamento_classificado.sql`
-- `qualidade_grave_linear.sql` (rv_qualidade_grave em uma passada; escrito, aguarda aplicar)
+- `qualidade_grave_linear.sql` (rv_qualidade_grave em uma passada; aplicado em 20/12/2026, migração `qualidade_grave_linear`)
 - `refazer_correcoes.sql`
 - `refazer_feito_reabrir.sql`
 - `regioes_vistoriadores.sql`
