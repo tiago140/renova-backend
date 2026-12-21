@@ -108,6 +108,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `correcao_concluida_libera.sql`
 - `correcao_liberacao_equipe.sql`
 - `correcoes_empate.sql`
+- `desfazer_restaura_anterior.sql` (20/12/2026, aguardando "pode aplicar")
 - `data_laudo_gestor.sql`
 - `edicao_apos_liberar.sql`
 - `equipe_historico_app.sql`
