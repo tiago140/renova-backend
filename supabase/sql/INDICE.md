@@ -67,7 +67,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `nova_tudo.sql` (feedback, sugestões e suporte, anexos por 30 dias; escrito, aguarda aplicar)
 - `padrao_escrita_miguel.sql`
 
-## painel-rv (100)
+## painel-rv (101)
 - `aceite_vistoria.sql`
 - `agenda_app.sql`
 - `agenda_cores_pintura.sql`
@@ -144,6 +144,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `medidores_posicao.sql`
 - `medidores_servidor.sql`
 - `midias_painel.sql`
+- `nao_subiram_mais_motivos.sql`
 - `operacao.sql`
 - `operacao_2.sql`
 - `orcamento_devolucao.sql`
