@@ -537,6 +537,8 @@ export function ehDireto(c: Obj): boolean {
   if (POLITICAS.direto[String(c.acao)] !== true) return false;
   if (ehLocal(c)) return false;
   if (Array.isArray(c.campos) && c.campos.length) return false;
+  // ação direta nunca faz segunda pergunta: se a proposta pede segunda confirmação, ela vai pelo caminho do toque
+  if (c.segunda_confirmacao === true) return false;
   return true;
 }
 

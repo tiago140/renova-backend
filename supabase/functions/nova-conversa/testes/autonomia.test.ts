@@ -12,13 +12,26 @@ const { rpcSemFuncao } = await import("../nucleo.ts");
 
 test("vai direto o que dá para voltar atrás; pede um toque o que não dá", () => {
   // reversíveis: acontecem na hora, sem o botão Confirmar
-  for (const a of ["corrigir_texto", "renomear_item", "renomear_ambiente", "definir_situacao_item", "remover_foto", "remover_item", "etapa_rescisao", "agendar", "cancelar", "atribuir", "corrigir_fotos"]) {
+  for (const a of ["corrigir_texto", "renomear_item", "renomear_ambiente", "definir_situacao_item", "remover_foto", "etapa_rescisao", "agendar", "cancelar", "atribuir", "corrigir_fotos"]) {
     assert.equal(acoes.ehDireto({ acao: a, args: {} }), true, `${a} devia ir direto`);
   }
   // irreversíveis ou que saem da Renova: continuam com um toque
   for (const a of ["liberar", "msg_imobiliaria", "msg_vistoriadores", "msg_partes", "abrir_rescisao", "responder_contestacao"]) {
     assert.equal(acoes.ehDireto({ acao: a, args: {} }), false, `${a} devia pedir um toque`);
   }
+});
+
+test("tirar item da vistoria pede um toque: quem restaura é só o Tiago e a contato@", () => {
+  // rv_restaurar_exclusao não aceita o revisor, então não há caminho de volta para quem usa
+  assert.equal(POLITICAS.direto.remover_item, undefined, "remover_item não está entre as ações diretas");
+  assert.equal(acoes.ehDireto({ acao: "remover_item", args: {} }), false);
+  // e a proposta continua pedindo a segunda confirmação, com o aviso em destaque
+  assert.equal(acoes.ehDireto({ acao: "remover_item", args: {}, segunda_confirmacao: true }), false);
+});
+
+test("ação que pede segunda confirmação nunca vai direto", () => {
+  assert.equal(acoes.ehDireto({ acao: "renomear_item", args: {} }), true);
+  assert.equal(acoes.ehDireto({ acao: "renomear_item", args: {}, segunda_confirmacao: true }), false);
 });
 
 test("o que roda no painel ou pede campo digitado nunca vai direto", () => {
@@ -40,13 +53,13 @@ test("pedido composto só vai direto se TODAS as partes forem diretas", () => {
 });
 
 test("desligar uma linha de POLITICAS.direto devolve aquela ação ao Confirmar", () => {
-  const antes = POLITICAS.direto.remover_item;
+  const antes = POLITICAS.direto.remover_foto;
   try {
-    POLITICAS.direto.remover_item = false;
-    assert.equal(acoes.ehDireto({ acao: "remover_item", args: {} }), false);
+    POLITICAS.direto.remover_foto = false;
+    assert.equal(acoes.ehDireto({ acao: "remover_foto", args: {} }), false);
     assert.equal(acoes.ehDireto({ acao: "renomear_item", args: {} }), true, "as outras continuam como estavam");
   } finally {
-    POLITICAS.direto.remover_item = antes;
+    POLITICAS.direto.remover_foto = antes;
   }
 });
 

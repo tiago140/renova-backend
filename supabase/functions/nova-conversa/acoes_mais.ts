@@ -401,7 +401,7 @@ export async function proporRemoverItem(token: string, q: Quem, acao: Obj): Prom
   const amb = s.ambientes.find((a) => String(a.id) === String(i.ambiente_id));
   const aviso = `ATENÇÃO: o item "${amb?.nome ?? ""} › ${i.nome}" sai da vistoria, do PDF e dos links${nf ? `, com ${nf} foto(s)` : ""}${filhos ? ` e ${filhos} subitem(ns)` : ""}. Nada é apagado: fica em "Excluídos do laudo" e pode ser restaurado.`;
   const resumo = `Remover o item ${amb?.nome ?? ""} › ${i.nome} da vistoria.`;
-  return { texto: `Proposta pronta: ${resumo} ${aviso} Mostre o aviso com destaque. Nada foi gravado.`, confirmar: { acao: "remover_item", args: { p_vistoria: d.vistoria_id, p_alvo: "item", p_id: i.id, p_motivo: limpo(d.motivo, 500) || null }, resumo, aviso, antes: { item_id: i.id, nome: i.nome ?? null, fotos: nf, subitens: filhos }, rotulo: "Remover o item" }, abrir: revisao(d.vistoria_id) };
+  return { texto: `Proposta pronta: ${resumo} ${aviso} Mostre o aviso com destaque. Nada foi gravado.`, confirmar: { acao: "remover_item", args: { p_vistoria: d.vistoria_id, p_alvo: "item", p_id: i.id, p_motivo: limpo(d.motivo, 500) || null }, resumo, aviso, antes: { item_id: i.id, nome: i.nome ?? null, fotos: nf, subitens: filhos }, segunda_confirmacao: true, rotulo: "Remover o item" }, abrir: revisao(d.vistoria_id) };
 }
 
 // "Trocar item" (Tiago, 19/12/2026) = renomear o item + mudar o texto (propor_correcao) + trocar as fotos (propor_trocar_foto).

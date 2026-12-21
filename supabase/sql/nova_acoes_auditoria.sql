@@ -3,9 +3,10 @@
 -- PREPARADO, AINDA NÃO APLICADO. Aguarda o "pode aplicar" do Tiago.
 --
 -- Por que: a partir de 21/12/2026 a NOVA faz na hora o que dá para voltar atrás (corrigir texto, renomear item ou
--- ambiente, situação do item, nomes das partes, imóvel, vistoriador, reagendar, endereço da vistoria, tirar foto, tirar
--- item, etapa da rescisão, correção pelas fotos, agendar, cancelar, FixIn, suporte). Sem estas colunas não dá para saber
--- o que havia antes, nem se a pessoa desfez.
+-- ambiente, situação do item, nomes das partes, imóvel, vistoriador, reagendar, endereço da vistoria, tirar foto,
+-- etapa da rescisão, correção pelas fotos, agendar, cancelar, FixIn, suporte). Sem estas colunas não dá para saber
+-- o que havia antes, nem se a pessoa desfez. Tirar item da vistoria NÃO entrou nas ações diretas: quem restaura é
+-- rv_restaurar_exclusao, que só aceita o Tiago e a contato@, então ela continua pedindo um toque.
 --
 -- Só ADITIVO: três colunas novas em rv_nova_acoes e dois índices. Nada é apagado, nada muda de tipo, nenhuma política
 -- (RLS) é tocada. A tabela e a política rv_nova_acoes_gestor continuam como estão
