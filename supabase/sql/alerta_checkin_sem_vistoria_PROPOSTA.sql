@@ -17,6 +17,13 @@
 --
 -- Conferido no banco antes de propor: portal_checkins.tipo usa 'chegada', 'saida' e 'posicao' ('saida' = conclusão)
 -- e portal_notificacoes tem (para, titulo, texto, tab, ref, lida_em, criado_em).
+--
+-- Dois casos reais serviram de teste para não dar alarme falso nem deixar passar:
+--   * rv-17f1678d474dde706fc00869 (REVIST-2026-00461): a vistoria não chegou -> TEM de alertar.
+--   * rv-f1b357cc3978b5c4ea6caf67: o agendamento foi refeito com outro id e sumiu de portal_agenda, mas a
+--     vistoria (253916f6…, 75 fotos) está no servidor -> NÃO pode alertar. Por isso o join com portal_agenda é
+--     LEFT (agendamento apagado não esconde a perda) e há a guarda pelo rastreio (rv_posicoes).
+-- Rodado contra produção em 21/12/2026, janela de 60 dias: nenhum alarme falso.
 
 -- 1) Alerta: concluiu no celular e a vistoria não chegou (nem foto, nem dados).
 create or replace function public.rv_alerta_checkin_sem_vistoria()
@@ -29,14 +36,19 @@ begin
            max(c.membro_email) as email,
            max(a.codigo_rv) as codigo_rv,
            (select count(*) from public.app_fotos f
-             where f.vistoria_id in (select v.id from public.app_vistorias v where v.agenda_id = c.agenda_id)) as fotos
+             where f.vistoria_id in (select x.vistoria_id from public.rv_posicoes x where x.agenda_id = c.agenda_id)) as fotos
       from public.portal_checkins c
-      join public.portal_agenda a on a.id = c.agenda_id
+      -- LEFT: agendamento apagado/refeito não pode esconder a vistoria que não chegou.
+      left join public.portal_agenda a on a.id = c.agenda_id
      where c.tipo = 'saida'
        and coalesce(c.teste, false) = false
        and c.em < now() - interval '2 hours'
        and c.em > now() - interval '30 days'
        and not exists (select 1 from public.app_vistorias v where v.agenda_id = c.agenda_id)
+       -- O id do agendamento muda quando ele é refeito: se a vistoria vista no rastreio daquele
+       -- agendamento chegou ao servidor, não há nada perdido (conferido em 21/12/2026).
+       and not exists (select 1 from public.rv_posicoes x join public.app_vistorias v on v.id = x.vistoria_id
+                        where x.agenda_id = c.agenda_id)
      group by c.agenda_id
   loop
     -- Um aviso por agendamento a cada 24 h (igual ao alerta das fotos sem vistoria).
@@ -102,12 +114,14 @@ returns table (
          min(c.em) as desde,
          round(extract(epoch from (now() - min(c.em))) / 3600.0, 1) as horas_parada
     from public.portal_checkins c
-    join public.portal_agenda a on a.id = c.agenda_id, dias
+    left join public.portal_agenda a on a.id = c.agenda_id, dias
    where c.tipo = 'saida'
      and coalesce(c.teste, false) = false
      and c.em > now() - (dias.d || ' days')::interval
      and c.em < now() - interval '2 hours'
      and not exists (select 1 from public.app_vistorias v where v.agenda_id = c.agenda_id)
+     and not exists (select 1 from public.rv_posicoes x join public.app_vistorias v on v.id = x.vistoria_id
+                      where x.agenda_id = c.agenda_id)
    group by c.agenda_id
    order by desde
 $f$;
