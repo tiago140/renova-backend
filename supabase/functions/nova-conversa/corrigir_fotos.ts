@@ -10,7 +10,7 @@
 // pessoa pergunta de novo ("como está a correção da REVIST-…") para receber o resultado (situacao_correcao_fotos).
 // Molde: propor (nada gravado) → Confirmar → a chamada da tela com o token da pessoa → registro em rv_nova_acoes.
 import { POLITICAS } from "./politicas.ts";
-import { chamarFuncao, chamarRpc, consultar, ehUuid, gravar, semAcento, vistoriasPorCodigo, vistoriasPorEndereco, type Proposta, type Quem } from "./nucleo.ts";
+import { abrirRegistro, chamarFuncao, chamarRpc, consultar, ehUuid, fecharRegistro, gravarAcao, semAcento, vistoriasPorCodigo, vistoriasPorEndereco, type Proposta, type Quem } from "./nucleo.ts";
 import { enderecoDaTela } from "./telas.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -141,19 +141,28 @@ export async function executarCorrigirFotos(token: string, q: Quem, c: Obj): Pro
   if (!q.equipe) return { status: 403, corpo: { erro: "Esta ação é só da equipe Renova." } };
   const codigo = String(c.codigo ?? id.slice(0, 8)).slice(0, 40);
   const botoes = abrirRevisaoFotos(id).map((o) => ({ rotulo: o.rotulo, url: enderecoDaTela(o.caminho, true) })).filter((o) => !!o.url);
+  // E7: o registro nasce ANTES da chamada ("iniciada") e é fechado depois, para nenhuma correção ficar sem registro
+  const base = { email: q.email, acao: ACAO_CORRIGIR_FOTOS, alvo: id, modo: c?.modo === "direto" ? "direto" : "confirmado" };
+  const reg = await abrirRegistro(base);
   const r = await chamarRpc(token, "rv_completar_pedir", { p_vistorias: [id], p_refazer: a.p_refazer === true }, 20000);
   const fora = Array.isArray((r.dado as Obj)?.fora) ? (r.dado as Obj).fora as Obj[] : [];
   const naFila = Number((r.dado as Obj)?.na_fila) || 0;
-  const registrar = (resultado: string, extra: Record<string, unknown> = {}) =>
-    gravar("rv_nova_acoes", { email: q.email, acao: ACAO_CORRIGIR_FOTOS, alvo: id, detalhe: { rpc: "rv_completar_pedir", refazer: a.p_refazer === true, na_fila: naFila, ...extra }, resultado: resultado.slice(0, 300) });
+  const registrar = async (resultado: string, extra: Record<string, unknown> = {}) => {
+    const campos = { detalhe: { rpc: "rv_completar_pedir", refazer: a.p_refazer === true, na_fila: naFila, ...extra }, resultado: resultado.slice(0, 300) };
+    if (reg && await fecharRegistro(reg, campos)) return;
+    await gravarAcao({ ...base, ...campos });
+  };
   if (!r.ok) { await registrar(r.msg); return { status: 200, corpo: { resposta: `Não consegui pedir a correção: ${r.msg}`, feito: false } }; }
   if (fora.length) {
     const m = fora.map((f) => `${f.codigo ?? codigo} (${f.motivo ?? "fora"})`).join("; ");
     await registrar(`fora: ${m}`);
     return { status: 200, corpo: { resposta: `A correção não foi pedida: ${m}.`, feito: false, abrir: botoes } };
   }
-  // acompanha como a tela (de 4 em 4 segundos) até o limite; o trabalho continua no servidor de qualquer jeito
-  const ate = Date.now() + Math.max(0, POLITICAS.corrigirFotos.esperarSegundos) * 1000;
+  // acompanha como a tela (de 4 em 4 segundos) até o limite; o trabalho continua no servidor de qualquer jeito.
+  // Quando a correção é pedida DENTRO da conversa (ação direta), quem chama diz quanto tempo ainda há na mensagem.
+  const teto = Math.max(0, POLITICAS.corrigirFotos.esperarSegundos) * 1000;
+  const cabe = Number(c?.max_espera_ms);
+  const ate = Date.now() + (Number.isFinite(cabe) && cabe >= 0 ? Math.min(teto, cabe) : teto);
   let s = await situacaoFila(token, id);
   while (s && s.fila + s.fazendo > 0 && Date.now() + 4000 < ate) { await dormir(4000); s = (await situacaoFila(token, id)) ?? s; }
   const terminou = !!s && s.total > 0 && s.fila + s.fazendo === 0;

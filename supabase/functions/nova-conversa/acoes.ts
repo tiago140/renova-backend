@@ -2,9 +2,9 @@
 // Molde único: a IA PROPÕE (nada é gravado) -> a pessoa clica Confirmar -> executarConfirmado chama a função do banco
 // com o token DELA -> o resultado é registrado em rv_nova_acoes. A NOVA nunca escreve em tabela do sistema.
 import { POLITICAS } from "./politicas.ts";
-import { chamarRpc, consultar, vistoriasPorEndereco, ehUuid, garantiaCodigo, gravar, horarioAgendamento, horaDe, semAcento, semDadoPessoal, termo, vistoriasPorCodigo, consultarPorIds, completarEndereco, type Proposta, type Quem } from "./nucleo.ts";
+import { abrirRegistro, chamarRpc, consultar, fecharRegistro, vistoriasPorEndereco, ehUuid, garantiaCodigo, gravar, gravarAcao, horarioAgendamento, horaDe, rpcSemFuncao, semAcento, semDadoPessoal, termo, vistoriasPorCodigo, consultarPorIds, completarEndereco, type Proposta, type Quem } from "./nucleo.ts";
 import { chavesCodigo, codigosDoTexto, dataFalada, metragem, mobiliaCodigo, nomesParecidos, simNao, tipoImovel, tipoVistoria } from "./normalizar.ts";
-import { ESPECIAIS } from "./acoes_mais.ts";
+import { ESPECIAIS, proporRenomearItem, proporSituacaoItem, proporTrocarFoto } from "./acoes_mais.ts";
 import { ACAO_CORRIGIR_FOTOS, executarCorrigirFotos } from "./corrigir_fotos.ts";
 
 const TIPOS = ["ENTRADA", "SAIDA", "REVISTORIA", "CONSTATACAO"];
@@ -78,11 +78,25 @@ export async function proporAgendamento(token: string, acao: Obj): Promise<Propo
     semAcento(String(i.cidade ?? "")) === semAcento(String(imovel.cidade ?? ""))) : [];
   const porCompl = candidatos.filter((i) => norm(i.complemento) === compl);
   const mesmo = porCompl.length === 1 ? porCompl[0] : undefined;
+  const faltasDoImovel = async (id: string, incompleto: unknown): Promise<string[] | null> => {
+    const f = await chamarRpc(token, "rv_imovel_faltas", { p_imovel: id });
+    if (f.ok && Array.isArray(f.dado)) return f.dado as string[];
+    return incompleto ? null : [];
+  };
   if (mesmo?.id) {
     imovelId = String(mesmo.id);
-    const f = await chamarRpc(token, "rv_imovel_faltas", { p_imovel: imovelId });
-    if (f.ok && Array.isArray(f.dado)) faltasCadastro = f.dado as string[];
-    else if (!mesmo.incompleto) faltasCadastro = [];
+    faltasCadastro = await faltasDoImovel(imovelId, mesmo.incompleto);
+  } else if (candidatos.length) {
+    // E4 (21/12/2026): mais de um candidato, ou nenhum casamento certo pelo complemento. Antes a NOVA seguia como se
+    // fosse imóvel novo e pedia TUDO de novo (ou o banco recusava na hora de agendar). Agora ela confere o que falta em
+    // cada candidato e diz, antes do Confirmar, qual imóvel vai ser usado.
+    const lista: string[] = [];
+    for (const c of candidatos.slice(0, 4)) {
+      const fs = await faltasDoImovel(String(c.id), c.incompleto);
+      const end = [c.logradouro, c.numero].filter(Boolean).join(", ") + (c.complemento ? ` ${c.complemento}` : "") + (c.bairro ? ` - ${c.bairro}` : "");
+      lista.push(`${end}${fs === null ? " (não consegui conferir o cadastro)" : fs.length ? ` — falta no cadastro: ${fs.join(", ")}` : " — cadastro completo"}`);
+    }
+    return { texto: `Há ${candidatos.length} imóvel(is) cadastrado(s) nesse endereço em ${a.imob.nome} e nenhum bate com certeza${compl ? ` com o complemento "${imovel.complemento}"` : " (o pedido veio sem complemento)"}:\n${lista.join("\n")}\nPergunte em uma frase só qual deles é (ou se é um endereço novo, a cadastrar). Não proponha o agendamento antes: o banco agenda pelo imóvel do cadastro, e escolher errado agenda no imóvel errado.` };
   }
   const tem = (campo: string) => ({
     "CEP": String(imovel.cep ?? "").length === 8, "rua": !!imovel.logradouro, "número": !!imovel.numero, "bairro": !!imovel.bairro, "cidade": !!imovel.cidade, "UF": String(imovel.uf ?? "").length === 2,
@@ -103,7 +117,11 @@ export async function proporAgendamento(token: string, acao: Obj): Promise<Propo
   if (gar) dados.garantia = gar;
   if (tipo === "ENTRADA" && !gar) return { texto: "Vistoria de entrada exige a garantia locatícia (ou sem garantia). Pergunte qual é." };
   const cepAchado = imovel.cep && !String(im.cep ?? d.cep ?? "").replace(/\D/g, "") ? ` (CEP ${imovel.cep} achado pelo endereço, confira)` : "";
-  const resumo = `Agendar ${tipo}${hr.acompanhada ? " acompanhada" : ""} em ${dataBr(String(d.dia))} ${hr.rotulo} · ${imovel.logradouro}${imovel.numero ? ", " + imovel.numero : ""}${imovel.bairro ? " - " + imovel.bairro : ""}, ${imovel.cidade}${cepAchado} · ${a.imob.nome}`;
+  // E4: a proposta diz QUAL imóvel vai ser usado (o do cadastro que já existe ou um novo), para ninguém agendar no errado
+  const qualImovel = imovelId
+    ? ` · imóvel já cadastrado${mesmo?.complemento ? ` (${mesmo.complemento})` : ""}`
+    : " · imóvel novo, que vai ser cadastrado agora com estes dados";
+  const resumo = `Agendar ${tipo}${hr.acompanhada ? " acompanhada" : ""} em ${dataBr(String(d.dia))} ${hr.rotulo} · ${imovel.logradouro}${imovel.numero ? ", " + imovel.numero : ""}${imovel.bairro ? " - " + imovel.bairro : ""}, ${imovel.cidade}${cepAchado} · ${a.imob.nome}${qualImovel}`;
   return { texto: `Proposta pronta: ${resumo}. Nada foi gravado ainda. Peça a confirmação em uma frase; o botão Confirmar aparece para a pessoa.`,
     confirmar: { acao: "agendar", args: { p_imob_id: a.imob.id, p_dados: dados }, resumo, rotulo: "Confirmar agendamento" }, abrir: [{ rotulo: "Abrir a agenda", caminho: "/agenda" }] };
 }
@@ -311,25 +329,62 @@ export async function proporCorrecao(token: string, q: Quem, acao: Obj): Promise
   const r = await itensDaVistoria(token, d.vistoria_id);
   if (!r) return { texto: "Vistoria não encontrada para este login.", abrir };
   const amb = new Map(r.ambientes.map((a) => [String(a.id), String(a.nome ?? "")]));
-  const trocas: Obj[] = [], linhas: string[] = [];
+  const trocas: Obj[] = [], linhas: string[] = [], retiradas: string[] = [];
   for (const t of d.trocas) {
     const it = r.itens.find((i) => i.id === t?.item_id);
     if (!it) return { texto: `O item ${String(t?.item_id).slice(0, 40)} não existe nesta vistoria.`, abrir };
     const antes = String(r.vigente.get(it.id) ?? it.descricao ?? "").trim(), novo = String(t.texto_novo ?? "").trim();
     if (!novo) return { texto: "O texto novo não pode ficar vazio.", abrir };
     if (novo === antes) continue;
-    // regra interna: a correção nunca melhora o estado nem retira defeito, dano, reparo ou quantidade
+    // A2 (Tiago, 21/12/2026): quando a PESSOA manda tirar um texto de defeito ou de reparo, a NOVA obedece e guarda o
+    // estado anterior (em rv_nova_acoes.antes e no histórico da vistoria). A regra de "nunca melhorar o estado" continua
+    // valendo quando a IA age sozinha (correção pelas fotos e revisão automática), não quando a equipe manda.
     const perdeu = (antes.match(DEFEITO) ?? []).filter((w) => !new RegExp(w.slice(0, 5), "i").test(novo));
     const nums = (antes.match(/\d+/g) ?? []).filter((n) => !new RegExp(`(^|\\D)${n}(\\D|$)`).test(novo));
-    if (perdeu.length || nums.length) return { texto: `A troca em "${it.nome}" retira informação que o vistoriador escreveu (${[...new Set([...perdeu, ...nums])].slice(0, 5).join(", ")}). A correção só ajusta o texto, nunca melhora o estado nem tira defeito, dano, reparo ou quantidade: refaça mantendo isso, ou direcione ao revisor (botão Abrir para a revisão).`, abrir };
+    const tirou = [...new Set([...perdeu, ...nums])].slice(0, 5);
+    if (tirou.length && POLITICAS.corrigirTiraDefeito === "recusa") return { texto: `A troca em "${it.nome}" retira informação que o vistoriador escreveu (${tirou.join(", ")}). A correção só ajusta o texto, nunca melhora o estado nem tira defeito, dano, reparo ou quantidade: refaça mantendo isso, ou direcione ao revisor (botão Abrir para a revisão).`, abrir };
     const nome = amb.get(String(it.ambiente_id)) ?? "";
     trocas.push({ item_id: it.id, ambiente: nome, item: it.nome ?? "", texto_antes: antes, texto_novo: novo });
-    linhas.push(`${nome} › ${it.nome}: de "${antes.slice(0, 160)}" para "${novo.slice(0, 160)}"`);
+    linhas.push(`${nome} › ${it.nome}: de "${antes.slice(0, 160)}" para "${novo.slice(0, 160)}"` + (tirou.length ? ` (sai do texto: ${tirou.join(", ")})` : ""));
+    if (tirou.length) retiradas.push(`${nome} › ${it.nome} (${tirou.join(", ")})`);
   }
   if (!trocas.length) return { texto: "Nada muda: o texto novo é igual ao atual.", abrir };
   const resumo = `Corrigir o texto de ${trocas.length} item(ns). Fotos e itens não são tocados; a versão anterior fica no histórico (Versões e histórico).`;
-  return { texto: `Proposta pronta: ${resumo}\n${linhas.join("\n")}\nNada foi gravado. Peça a confirmação; o botão mostra as mudanças.`,
-    confirmar: { acao: "corrigir_texto", args: { p_vistoria: d.vistoria_id, p_trocas: trocas }, resumo, linhas, rotulo: "Confirmar correção" }, abrir };
+  const aviso = retiradas.length ? `Atenção: esta correção TIRA do texto informação que o vistoriador tinha escrito em ${retiradas.join("; ")}. Faço porque você mandou; o texto anterior fica guardado e dá para voltar.` : undefined;
+  return { texto: `Proposta pronta: ${resumo}\n${linhas.join("\n")}\n${aviso ? aviso + "\n" : ""}Diga em uma frase o que muda; a pessoa pediu, então não peça permissão de novo nem repita o aviso mais de uma vez.`,
+    confirmar: { acao: "corrigir_texto", args: { p_vistoria: d.vistoria_id, p_trocas: trocas }, resumo, linhas, aviso, antes: { itens: trocas.map((t: Obj) => ({ item_id: t.item_id, texto: String(t.texto_antes).slice(0, 2000) })) }, rotulo: "Confirmar correção" }, abrir };
+}
+
+// ------------------------------------------------- "troque tal coisa por tal coisa": nome + texto + fotos numa só vez
+// E1 (21/12/2026): antes, cada parte virava uma proposta e a última APAGAVA as anteriores — a pessoa confirmava uma coisa
+// e achava que tinha feito três. Agora as partes vêm em LISTA e rodam em sequência, numa só confirmação (ou direto,
+// quando todas as partes são reversíveis).
+export async function proporTrocarItem(token: string, q: Quem, acao: Obj, temFotoAnexa: boolean): Promise<Proposta> {
+  if (!q.equipe) return { texto: "Trocar item é da equipe Renova." };
+  const d = json(acao.dados);
+  if (!d || !ehUuid(d.vistoria_id) || typeof d.item_id !== "string" || !d.item_id) return { texto: "Faltam a vistoria e o item (item_id). Use itens_vistoria antes." };
+  const nome = String(d.nome_novo ?? "").trim(), texto = String(d.texto_novo ?? "").trim();
+  const trocaFoto = ehUuid(d.foto_id) ? String(d.foto_id) : "";
+  const situacao = d.situacao === null || typeof d.situacao === "string" ? d.situacao : undefined;
+  if (!nome && !texto && !trocaFoto && situacao === undefined) return { texto: "Diga o que muda no item: o nome, o texto, as fotos ou a situação (igual ou alterado). Pergunte à pessoa em uma frase só." };
+  const passos: Obj[] = [], linhas: string[] = [], partes: string[] = [], abrir = abrirRevisao(d.vistoria_id);
+  const juntar = (p: Proposta, oque: string): string | null => {
+    if (!p.confirmar) return p.texto; // a parte não deu: a mensagem dela vale para a pessoa
+    passos.push(p.confirmar);
+    partes.push(oque);
+    const ls = (p.confirmar.linhas as string[] | undefined) ?? [];
+    linhas.push(`${oque}: ${ls.length ? ls.join(" → ") : String(p.confirmar.resumo ?? "").slice(0, 160)}`);
+    return null;
+  };
+  if (nome) { const e = juntar(await proporRenomearItem(token, q, { dados: { vistoria_id: d.vistoria_id, item_id: d.item_id, nome_novo: nome } }), "nome"); if (e) return { texto: e, abrir }; }
+  if (texto) { const e = juntar(await proporCorrecao(token, q, { dados: { vistoria_id: d.vistoria_id, trocas: [{ item_id: d.item_id, texto_novo: texto }] } }), "texto"); if (e) return { texto: e, abrir }; }
+  if (situacao !== undefined) { const e = juntar(await proporSituacaoItem(token, q, { dados: { vistoria_id: d.vistoria_id, item_id: d.item_id, situacao } }), "situação"); if (e) return { texto: e, abrir }; }
+  if (trocaFoto) { const e = juntar(await proporTrocarFoto(token, q, { dados: { vistoria_id: d.vistoria_id, foto_id: trocaFoto, motivo: d.motivo } }, temFotoAnexa), "fotos"); if (e) return { texto: e, abrir }; }
+  if (!passos.length) return { texto: "Nada muda neste item: nome, texto, situação e fotos já estão assim.", abrir };
+  if (passos.length === 1) return { texto: `Proposta pronta: ${String(passos[0].resumo ?? "")}`, confirmar: passos[0], abrir };
+  const resumo = `Trocar o item em ${passos.length} partes de uma vez (${partes.join(", ")}). Tudo numa confirmação só, na ordem em que está listado.`;
+  return { texto: `Proposta pronta: ${resumo}\n${linhas.join("\n")}\nAs ${passos.length} partes vão juntas: diga isso em uma frase, sem repetir a lista.`,
+    confirmar: { acao: "varias", passos, resumo, linhas, rotulo: `Trocar o item (${passos.length} partes)` }, abrir };
 }
 
 // ---------------------------------------------------------------- liberar (só equipe; com pendência, segunda confirmação)
@@ -446,25 +501,132 @@ export function proporSuporte(q: Quem, acao: Obj): Proposta {
     confirmar: { acao: "suporte", local_servidor: true, pedido: t, resumo: `Encaminhar ao suporte da Renova: ${t}`, rotulo: "Encaminhar ao suporte" } };
 }
 
-// ---------------------------------------------------------------- executar o que a pessoa confirmou
-interface Exec { rpc: string; equipe: boolean; valida: (a: Obj) => string | null; alvo: (r: unknown, a: Obj) => string; rotulo: string }
+// ---------------------------------------------------------------- executar o que a pessoa confirmou (ou o que vai direto)
+//
+// A1 (Tiago, 21/12/2026): ação listada em POLITICAS.direto acontece NA HORA, sem o botão Confirmar, porque dá para voltar
+// atrás. O estado anterior vai para rv_nova_acoes.antes e, onde existe caminho de volta no banco, a resposta leva
+// `desfazer` (a bolha mostra "Desfazer" por POLITICAS.desfazerSegundos). Quem não está em `direto` continua com um toque.
+interface Exec { rpc: string; equipe: boolean; valida: (a: Obj) => string | null; alvo: (r: unknown, a: Obj) => string; rotulo: string; desfazer?: (r: unknown, a: Obj, c: Obj) => Obj | null }
 const EXEC: Record<string, Exec> = {
+  renomear_ambiente: { rpc: "rv_renomear_ambiente", equipe: true, valida: (a) => ehUuid(a.p_vistoria) && typeof a.p_ambiente === "string" && String(a.p_nome ?? "").trim().length > 1 ? null : "dados incompletos", alvo: (_r, a) => a.p_vistoria, rotulo: "Ambiente renomeado",
+    desfazer: (_r, a, c) => c?.antes?.nome ? { acao: "renomear_ambiente", args: { p_vistoria: a.p_vistoria, p_ambiente: a.p_ambiente, p_nome: c.antes.nome }, rotulo: "Desfazer" } : null },
+  definir_situacao_item: { rpc: "rv_definir_situacao_item", equipe: true, valida: (a) => ehUuid(a.p_vistoria) && typeof a.p_item === "string" && (a.p_situacao === null || a.p_situacao === "igual" || a.p_situacao === "alterado") ? null : "dados incompletos", alvo: (_r, a) => a.p_vistoria, rotulo: "Situação do item definida",
+    desfazer: (_r, a, c) => ({ acao: "definir_situacao_item", args: { p_vistoria: a.p_vistoria, p_item: a.p_item, p_situacao: c?.antes?.situacao ?? null }, rotulo: "Desfazer" }) },
   agendar: { rpc: "rv_imob_agendar", equipe: false, valida: (a) => typeof a.p_imob_id === "string" && a.p_dados && typeof a.p_dados === "object" ? null : "dados incompletos", alvo: (r) => typeof r === "string" ? r : "", rotulo: "Agendado" },
   reagendar_imob: { rpc: "rv_imob_editar_agendamento", equipe: false, valida: (a) => typeof a.p_imob_id === "string" && typeof a.p_agenda === "string" && a.p_dados ? null : "dados incompletos", alvo: (_r, a) => a.p_agenda, rotulo: "Reagendado" },
   reagendar_equipe: { rpc: "rv_salvar_agendamento", equipe: true, valida: (a) => a.dados && typeof a.dados.id === "string" && a.dados.imovel_id ? null : "dados incompletos", alvo: (_r, a) => a.dados.id, rotulo: "Reagendado" },
   imovel_imob: { rpc: "rv_imob_imovel_editar", equipe: false, valida: (a) => typeof a.p_imob === "string" && a.p_dados ? null : "dados incompletos", alvo: (r) => typeof r === "string" ? r : "", rotulo: "Imóvel salvo" },
   imovel_equipe: { rpc: "rv_upsert_imovel", equipe: true, valida: (a) => a.dados && typeof a.dados === "object" ? null : "dados incompletos", alvo: (r) => typeof r === "string" ? r : "", rotulo: "Imóvel salvo" },
   endereco_vistoria: { rpc: "rv_painel_vistoria_endereco", equipe: false, valida: (a) => ehUuid(a.p_vistoria) && typeof a.p_agenda === "string" ? null : "dados incompletos", alvo: (_r, a) => a.p_vistoria, rotulo: "Endereço da vistoria trocado" },
-  corrigir_texto: { rpc: "rv_substituir_textos", equipe: true, valida: (a) => ehUuid(a.p_vistoria) && Array.isArray(a.p_trocas) && a.p_trocas.length > 0 && a.p_trocas.length <= POLITICAS.corrigirMaxItens ? null : "dados incompletos", alvo: (_r, a) => a.p_vistoria, rotulo: "Texto corrigido" },
+  corrigir_texto: { rpc: "rv_substituir_textos", equipe: true, valida: (a) => ehUuid(a.p_vistoria) && Array.isArray(a.p_trocas) && a.p_trocas.length > 0 && a.p_trocas.length <= POLITICAS.corrigirMaxItens ? null : "dados incompletos", alvo: (_r, a) => a.p_vistoria, rotulo: "Texto corrigido",
+    // o banco devolve os ids da troca: o caminho de volta é o mesmo "Desfazer" da tela (rv_desfazer_substituicao)
+    desfazer: (r, a) => { const d = r as Obj; return Array.isArray(d?.ids) && d.ids.length ? { acao: "desfazer_texto", args: { p_vistoria: a.p_vistoria, p_ids: d.ids, p_restaurar: Array.isArray(d.substituidas) ? d.substituidas : [] }, rotulo: "Desfazer" } : null; } },
+  desfazer_texto: { rpc: "rv_desfazer_substituicao", equipe: true, valida: (a) => ehUuid(a.p_vistoria) && Array.isArray(a.p_ids) && a.p_ids.length > 0 ? null : "dados incompletos", alvo: (_r, a) => a.p_vistoria, rotulo: "Correção desfeita" },
   liberar: { rpc: "rv_liberar", equipe: true, valida: (a) => ehUuid(a.vistoria_id) ? null : "dados incompletos", alvo: (_r, a) => a.vistoria_id, rotulo: "Vistoria liberada" },
 };
 
+/** Roda no painel, não no servidor (o navegador é quem faz): importar a entrada e trocar foto. */
+export const ehLocal = (c: Obj) => c?.local === true || c?.acao === "importar_entrada" || c?.acao === "trocar_foto";
+
+/** Esta ação acontece NA HORA, sem o botão Confirmar? Só o que POLITICAS.direto liberou, o que roda no servidor e o que
+ *  não precisa de campo digitado (CPF, contatos) nem de aprovação de outra pessoa. */
+export function ehDireto(c: Obj): boolean {
+  if (!c || typeof c !== "object") return false;
+  // pedido composto: só vai direto se TODAS as etapas forem diretas (uma etapa que roda no painel já pede o toque)
+  if (c.acao === "varias") return Array.isArray(c.passos) && c.passos.length > 0 && c.passos.every((p: Obj) => ehDireto(p));
+  if (POLITICAS.direto[String(c.acao)] !== true) return false;
+  if (ehLocal(c)) return false;
+  if (Array.isArray(c.campos) && c.campos.length) return false;
+  // ação direta nunca faz segunda pergunta: se a proposta pede segunda confirmação, ela vai pelo caminho do toque
+  if (c.segunda_confirmacao === true) return false;
+  return true;
+}
+
+/** Nome da ação em português, para a frase de pronto e para a lista do cartão. */
+export const rotuloDaAcao = (acao: string): string => EXEC[acao]?.rotulo ?? ROTULO_ESPECIAL[acao] ?? acao.replace(/_/g, " ");
+const ROTULO_ESPECIAL: Record<string, string> = {
+  abrir_rescisao: "Rescisão aberta", agendar_rescisao: "Saída agendada", etapa_rescisao: "Etapa da rescisão", atribuir: "Vistoriador definido",
+  cancelar: "Vistoria cancelada", nomes_partes: "Nomes das partes", msg_imobiliaria: "Mensagem à imobiliária", msg_vistoriadores: "Aviso aos vistoriadores",
+  msg_partes: "Mensagem às partes", remover_foto: "Fotos fora da vistoria", remover_item: "Item fora da vistoria", renomear_item: "Item renomeado",
+  responder_contestacao: "Respostas da contestação", fixin_vistoria: "Pedido à FixIn", fixin_pedido: "Pedido à FixIn", suporte: "Pedido ao suporte",
+  [ACAO_CORRIGIR_FOTOS]: "Correção pelas fotos",
+};
+
+/** O cartão de confirmação de uma mensagem (E1, 21/12/2026). Uma proposta só vai como está; VÁRIAS viram uma ação
+ *  composta com uma linha por parte, que roda em sequência depois de um clique. Pura: não toca o banco. */
+export function cartaoUnico(confirmas: Obj[]): Obj | null {
+  const lista = (Array.isArray(confirmas) ? confirmas : []).filter((c) => c && typeof c === "object");
+  if (!lista.length) return null;
+  if (lista.length === 1) return lista[0];
+  const linhas: string[] = [], campos: Obj[] = [];
+  let segunda = false;
+  for (const c of lista) {
+    linhas.push(`${rotuloDaAcao(String(c.acao))}: ${String(c.resumo ?? "").slice(0, 180)}`);
+    for (const l of (Array.isArray(c.linhas) ? c.linhas : []) as string[]) linhas.push(`— ${String(l).slice(0, 180)}`);
+    for (const k of (Array.isArray(c.campos) ? c.campos : []) as Obj[]) if (!campos.some((x) => x.chave === k.chave)) campos.push(k);
+    if (c.segunda_confirmacao === true) segunda = true;
+  }
+  const avisos = lista.map((c) => String(c.aviso ?? "")).filter(Boolean);
+  return { acao: "varias", passos: lista, resumo: `${lista.length} coisas de uma vez, na ordem abaixo. Um clique só faz todas.`,
+    linhas: linhas.slice(0, 20), ...(avisos.length ? { aviso: avisos.join(" ") } : {}), ...(campos.length ? { campos } : {}),
+    ...(segunda ? { segunda_confirmacao: true } : {}), rotulo: `Confirmar as ${lista.length} coisas` };
+}
+
+/** Registro da ação: nasce ANTES da gravação, como "iniciada", e é fechado depois com o resultado (E7). */
+async function registro(q: Quem, c: Obj, modo: string, antes: Obj): Promise<{ id: string; fechar: (resultado: string, alvo: string | null, detalhe: Obj) => Promise<void> }> {
+  const base = { email: q.email, acao: String(c?.acao ?? "?"), modo, antes: antes ?? null };
+  const id = await abrirRegistro(base);
+  const fechar = async (resultado: string, alvo: string | null, detalhe: Obj) => {
+    const campos = { alvo: alvo ? String(alvo).slice(0, 200) : null, detalhe: detalhe ?? {}, resultado: resultado.slice(0, 300) };
+    if (id) { if (await fecharRegistro(id, campos)) return; }
+    await gravarAcao({ ...base, ...campos });
+  };
+  return { id, fechar };
+}
+
+/** Marca no registro da ação original que ela foi desfeita (a coluna desfeito_em nasce com o SQL de auditoria). */
+async function marcarDesfeito(id: unknown): Promise<void> {
+  if (ehUuid(id)) await fecharRegistro(String(id), { desfeito_em: new Date().toISOString() });
+}
+
 export async function executarConfirmado(token: string, q: Quem, c: Obj): Promise<{ status: number; corpo: Record<string, unknown> }> {
+  if (c?.acao === "varias") return await executarVarias(token, q, c);
+  return await executarUm(token, q, c);
+}
+
+/** Pedido composto ("troque tal coisa por tal coisa" = renomear + texto + fotos): E1 (21/12/2026). Antes, cada proposta
+ *  nova APAGAVA a anterior e só a última chegava à pessoa; agora as etapas vêm em lista e rodam EM SEQUÊNCIA numa só
+ *  confirmação. Se uma falhar, as seguintes NÃO rodam e a resposta diz o que entrou e o que ficou de fora. */
+async function executarVarias(token: string, q: Quem, c: Obj): Promise<{ status: number; corpo: Record<string, unknown> }> {
+  const passos: Obj[] = (Array.isArray(c?.passos) ? c.passos : []).filter((p: Obj) => p && typeof p === "object").slice(0, 8);
+  if (!passos.length) return { status: 400, corpo: { erro: "Não entendi o que confirmar." } };
+  const feitos: string[] = [], falhas: string[] = [], locais: Obj[] = [], desfazeres: Obj[] = [];
+  let parou = "";
+  for (const p of passos) {
+    if (ehLocal(p)) { locais.push(p); continue; } // o navegador roda estes depois (trocar foto, importar entrada)
+    if (parou) { falhas.push(`${rotuloDaAcao(String(p.acao))}: não cheguei a fazer`); continue; }
+    const r = await executarUm(token, q, { ...p, segunda_confirmacao_feita: c.segunda_confirmacao_feita, valores: p.valores ?? c.valores, modo: c.modo });
+    const txt = String(r.corpo.resposta ?? r.corpo.erro ?? "");
+    if (r.corpo.feito === true) { feitos.push(txt.replace(/^Pronto[:,]?\s*/i, "").trim()); if (r.corpo.desfazer) desfazeres.push(r.corpo.desfazer); }
+    else { falhas.push(`${rotuloDaAcao(String(p.acao))}: ${txt.replace(/^Não consegui concluir:\s*/i, "")}`); parou = String(p.acao); }
+  }
+  const resposta = [
+    feitos.length ? `Pronto: ${feitos.join(" ")}` : "",
+    falhas.length ? `Não entrou: ${falhas.join("; ")}.` : "",
+    locais.length && !parou ? "Falta a parte das fotos, que roda aqui na tela." : "",
+  ].filter(Boolean).join(" ").trim();
+  return { status: 200, corpo: { resposta: resposta || "Nada a fazer.", feito: feitos.length > 0 && !falhas.length, passos_feitos: feitos.length, passos_falhos: falhas.length,
+    ...(locais.length && !parou ? { locais } : {}), ...(desfazeres.length ? { desfazer: desfazeres.length === 1 ? desfazeres[0] : { acao: "varias", passos: desfazeres, rotulo: "Desfazer" } } : {}) } };
+}
+
+async function executarUm(token: string, q: Quem, c: Obj): Promise<{ status: number; corpo: Record<string, unknown> }> {
+  const modo: string = c?.desfazendo === true ? "desfazer" : c?.modo === "direto" ? "direto" : "confirmado";
   if (c?.acao === "suporte") {
     const t = semDadoPessoal(String(c.pedido ?? "")).slice(0, 600);
     if (t.length < 8) return { status: 400, corpo: { erro: "Pedido vazio." } };
+    const { fechar } = await registro(q, c, modo, null);
     const ok = await gravar("rv_nova_sugestoes", { tipo: "suporte", texto: t, email: q.email, perfil: q.equipe ? "equipe" : "imobiliaria_ou_vistoriador", tela: q.tela || null });
-    await gravar("rv_nova_acoes", { email: q.email, acao: "suporte", detalhe: {}, resultado: ok ? "ok" : "falhou" });
+    await fechar(ok ? "ok" : "falhou", null, {});
     return { status: 200, corpo: { resposta: ok ? `Pronto, encaminhei o pedido ao suporte da Renova.${POLITICAS.respostaSuporte === "na_proxima_conversa" ? " Quando responderem, eu conto aqui na próxima conversa." : " A equipe Renova avalia o pedido."}` : "Não consegui encaminhar agora. Tente de novo em instantes.", feito: ok } };
   }
   // corrigir vistoria por foto: a chamada da tela de Correção, acompanhada como a tela (corrigir_fotos.ts)
@@ -473,12 +635,15 @@ export async function executarConfirmado(token: string, q: Quem, c: Obj): Promis
   if (es) {
     if (!c.args || typeof c.args !== "object") return { status: 400, corpo: { erro: "Não entendi o que confirmar." } };
     if (es.equipe && !q.equipe) return { status: 403, corpo: { erro: "Esta ação é só da equipe Renova." } };
-    if (c.segunda_confirmacao === true && c.segunda_confirmacao_feita !== true) return { status: 400, corpo: { erro: "Esta ação exige a segunda confirmação." } };
-    const f = await es.fazer(token, q, c);
+    if (modo !== "direto" && c.segunda_confirmacao === true && c.segunda_confirmacao_feita !== true) return { status: 400, corpo: { erro: "Esta ação exige a segunda confirmação." } };
     // registro sem dado pessoal: nem o texto das mensagens nem os campos digitados (CPF, contatos) vão para o registro
-    await gravar("rv_nova_acoes", { email: q.email, acao: String(c.acao), alvo: f.alvo ? String(f.alvo).slice(0, 200) : null, detalhe: f.detalhe ?? {}, resultado: f.ok ? "ok" : f.msg.slice(0, 300) });
+    const { id: reg, fechar } = await registro(q, c, modo, c.antes ?? null);
+    const f = await es.fazer(token, q, c);
+    await fechar(f.ok ? "ok" : f.msg, f.alvo ?? null, f.detalhe ?? {});
+    if (modo === "desfazer" && f.ok) await marcarDesfeito(c.registro);
     if (!f.ok) return { status: 200, corpo: { resposta: `Não consegui concluir: ${f.msg}`, feito: false } };
-    return { status: 200, corpo: { resposta: f.resposta ?? "Pronto.", feito: true } };
+    const volta = c.desfazer && typeof c.desfazer === "object" ? { ...c.desfazer, registro: reg } : null;
+    return { status: 200, corpo: { resposta: f.resposta ?? "Pronto.", feito: true, registro_id: reg || undefined, ...(volta ? { desfazer: volta } : {}) } };
   }
   const ex = EXEC[String(c?.acao)];
   if (!ex || !c.args || typeof c.args !== "object") return { status: 400, corpo: { erro: "Não entendi o que confirmar." } };
@@ -486,14 +651,22 @@ export async function executarConfirmado(token: string, q: Quem, c: Obj): Promis
   const inv = ex.valida(c.args);
   if (inv) return { status: 400, corpo: { erro: `Não consegui confirmar: ${inv}.` } };
   if (c.acao === "liberar" && (c.pendencias?.length ?? 0) > 0 && c.segunda_confirmacao_feita !== true) return { status: 400, corpo: { erro: "Liberar com pendência exige a segunda confirmação." } };
+  const { id: reg, fechar } = await registro(q, c, modo, c.antes ?? null);
   const r = await chamarRpc(token, ex.rpc, c.args);
-  await gravar("rv_nova_acoes", { email: q.email, acao: String(c.acao), alvo: r.ok ? ex.alvo(r.dado, c.args) || null : null, detalhe: { rpc: ex.rpc, itens: Array.isArray(c.args.p_trocas) ? c.args.p_trocas.length : undefined, pendencias: Array.isArray(c.pendencias) ? c.pendencias.length : undefined }, resultado: r.ok ? "ok" : r.msg.slice(0, 300) });
-  if (!r.ok) return { status: 200, corpo: { resposta: `Não consegui concluir: ${r.msg}`, feito: false } };
+  await fechar(r.ok ? "ok" : r.msg, r.ok ? ex.alvo(r.dado, c.args) || null : null, { rpc: ex.rpc, itens: Array.isArray(c.args.p_trocas) ? c.args.p_trocas.length : undefined, pendencias: Array.isArray(c.pendencias) ? c.pendencias.length : undefined });
+  if (!r.ok) {
+    // função que ainda não foi aplicada no banco: diz isso em uma frase, em vez de falhar em silêncio
+    if (rpcSemFuncao(r)) return { status: 200, corpo: { resposta: `Esta parte ainda não existe no banco (a função ${ex.rpc} não foi aplicada). Avise a Renova para aplicar; o resto do que você pediu eu já fiz.`, feito: false, sem_funcao: ex.rpc } };
+    return { status: 200, corpo: { resposta: `Não consegui concluir: ${r.msg}`, feito: false } };
+  }
+  if (modo === "desfazer") await marcarDesfeito(c.registro);
   const extra = /agendar|reagendar/.test(String(c.acao)) ? " Já aparece na Agenda." : "";
-  return { status: 200, corpo: { resposta: `Pronto: ${ex.rotulo.toLowerCase()}. ${String(c.resumo ?? "").slice(0, 300)}${extra}`.trim(), feito: true } };
+  const v = ex.desfazer ? ex.desfazer(r.dado, c.args, c) : null;
+  const volta = v ? { ...v, registro: reg } : null;
+  return { status: 200, corpo: { resposta: `Pronto: ${ex.rotulo.toLowerCase()}. ${String(c.resumo ?? "").slice(0, 300)}${extra}`.trim(), feito: true, registro_id: reg || undefined, ...(volta ? { desfazer: volta } : {}) } };
 }
 
 /** Registro (feito pelo navegador, que roda a ação no painel) do resultado: importar a entrada e trocar foto. */
 export async function registrarLocal(q: Quem, acao: "importar_entrada" | "trocar_foto", alvo: string, resultado: string): Promise<void> {
-  await gravar("rv_nova_acoes", { email: q.email, acao, alvo, detalhe: { local: true }, resultado: resultado.slice(0, 300) });
+  await gravarAcao({ email: q.email, acao, alvo, modo: "confirmado", detalhe: { local: true }, resultado: resultado.slice(0, 300) });
 }

@@ -72,4 +72,31 @@ export const POLITICAS = {
   //     "ao_terminar" = quando a correção termina dentro da espera, a NOVA pede a revisão geral (painel-ia, revisar_geral)
   //     com o login da pessoa, para os apontamentos "sem descrição" e o inventário compararem com os textos novos.
   corrigirFotos: { esperarSegundos: 90, segundosPorItem: 3.1, refazerRevisaoGeral: null as null | "ao_terminar" },
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // A1 (Tiago, 21/12/2026): "ela precisa ser autônoma, ela precisa ser eu dentro do sistema, ela pode TUDO, menos
+  // alterar a programação dentro do sistema". Quem manda continua sendo a pessoa: a NOVA age com o token DELA e só faz
+  // o que as regras do banco permitem para aquele login. Nada aqui muda código, chave, variável, política do banco (RLS),
+  // a versão mínima do app, nem apaga dado (DROP/DELETE/TRUNCATE).
+  //
+  // `direto`: ação que acontece NA HORA, sem o botão Confirmar, porque dá para voltar atrás (o estado anterior fica
+  // guardado em rv_nova_acoes.antes e, onde há caminho de volta, a bolha mostra "Desfazer" por desfazerSegundos).
+  // `false` em qualquer linha devolve aquela ação ao Confirmar, sem mexer em mais nada.
+  direto: {
+    corrigir_texto: true, definir_situacao_item: true, renomear_item: true, renomear_ambiente: true, nomes_partes: true,
+    imovel_imob: true, imovel_equipe: true, atribuir: true, reagendar_imob: true, reagendar_equipe: true,
+    endereco_vistoria: true, remover_foto: true, etapa_rescisao: true, corrigir_fotos: true,
+    agendar: true, cancelar: true, suporte: true, fixin_vistoria: true, fixin_pedido: true,
+    // guardar_licao, registrar_duvida e sugerir_melhoria já eram diretas (anotações da própria NOVA, sem Confirmar).
+  } as Record<string, boolean>,
+  // Ações que CONTINUAM pedindo um toque (botão com o verbo), por serem irreversíveis ou por sairem da Renova:
+  // liberar, msg_imobiliaria, msg_vistoriadores, msg_partes, envio da vistoria, abrir rescisão, escrita financeira,
+  // troca de imobiliária/contrato/acesso e apagar de verdade. Basta NÃO estar em `direto`.
+  // remover_item saiu de `direto` (Tiago, 21/12/2026): o item fica em "Excluídos do laudo", mas quem restaura é
+  // rv_restaurar_exclusao, que só aceita o Tiago e a contato@ — para o revisor não há caminho de volta, então é um toque.
+  // Liberar com pendência mantém a segunda confirmação da L5 (decisão de 19/12/2026).
+  desfazerSegundos: 10,
+  // A2: quando a equipe MANDA tirar um texto de defeito ou de reparo, a NOVA obedece e guarda o estado anterior.
+  // A regra de "nunca melhorar o estado" continua valendo quando a IA age sozinha (correção pelas fotos, revisão).
+  corrigirTiraDefeito: "obedece_e_registra" as "obedece_e_registra" | "recusa",
 };
