@@ -65,7 +65,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `nova_tudo.sql` (feedback, sugestões e suporte, anexos por 30 dias; escrito, aguarda aplicar)
 - `padrao_escrita_miguel.sql`
 
-## painel-rv (99)
+## painel-rv (100)
 - `aceite_vistoria.sql`
 - `agenda_app.sql`
 - `agenda_cores_pintura.sql`
@@ -148,6 +148,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `painel_rv.sql`
 - `partes_cpf_completo.sql`
 - `pre_orcamento_classificado.sql`
+- `qualidade_grave_linear.sql` (rv_qualidade_grave em uma passada; escrito, aguarda aplicar)
 - `refazer_correcoes.sql`
 - `refazer_feito_reabrir.sql`
 - `regioes_vistoriadores.sql`
