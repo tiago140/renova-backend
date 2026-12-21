@@ -68,6 +68,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 
 ## painel-rv (100)
 - `aceite_vistoria.sql`
+- `agenda_ao_vivo.sql` (leitura do início e do andamento da vistoria para o cartão da agenda; escrito, aguarda aplicar)
 - `agenda_app.sql`
 - `agenda_cores_pintura.sql`
 - `agenda_drive_obs.sql`
