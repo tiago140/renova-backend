@@ -67,7 +67,9 @@ test("quando: hora local do Brasil vira UTC; data inválida vira null", () => {
 
 test("nomes: chave, nome legível, arquivo e complemento", () => {
   assert.equal(chave("Dormitório 1 - Lado Esquerdo"), "dormitorio1ladoesquerdo");
-  assert.equal(nomeLegivel("FRENTE_DO_IMOVEL"), "Frente do imovel");
+  assert.equal(nomeLegivel("FRENTE_DO_IMOVEL"), "Frente do imóvel");
+  assert.equal(nomeLegivel("AREA_DE_SERVICO"), "Área de serviço");
+  assert.equal(nomeLegivel("SALA_CONSTRUCTOR"), "Sala constructor"); // palavra fora da lista fica como veio
   assert.deepEqual(lerArquivoZip("03_DORMITORIO/03-01-PORTA_DE_ENTRADA_12.JPEG"), { pasta: "DORMITORIO", posicao: 1, nome: "PORTA_DE_ENTRADA" });
   assert.deepEqual(lerArquivoZip("00_MEDIDORES/01-MEDIDORES-ENERGIA.JPEG"), { pasta: "MEDIDORES", posicao: null, nome: null });
   assert.equal(nomeSemComplemento("GARAGEM_E_HALL_DE_ENTRADA", "e hall de entrada"), "GARAGEM");
@@ -98,8 +100,12 @@ test("arquivo: só JPEG, nem vazio nem acima do teto", () => {
   assert.equal(recusaDoArquivo("image/jpeg", jpeg), null);
   assert.equal(recusaDoArquivo("image/jpeg; charset=binary", jpeg), null);
   assert.notEqual(recusaDoArquivo("text/html", jpeg), null);
-  assert.notEqual(recusaDoArquivo("image/png", jpeg), null);
-  assert.notEqual(recusaDoArquivo(null, jpeg), null);
+  // o conteúdo decide, não o tipo declarado (22/12/2026)
+  assert.equal(recusaDoArquivo("application/octet-stream", jpeg), null);
+  assert.equal(recusaDoArquivo(null, jpeg), null);
+  const png = new Uint8Array(2000);
+  png.set([0x89, 0x50, 0x4e, 0x47]);
+  assert.notEqual(recusaDoArquivo("image/jpeg", png), null);
   assert.notEqual(recusaDoArquivo("image/jpeg", new Uint8Array(2000)), null); // não começa como JPEG
   assert.notEqual(recusaDoArquivo("image/jpeg", jpeg.slice(0, 100)), null); // pequeno demais
   const enorme = new Uint8Array(LIMITES.bytesPorFoto + 1);
@@ -111,10 +117,10 @@ test("converter: contagens, nomes, vínculos e resumo", async () => {
   const c = await converter(exemplo(), VISTORIA);
   assert.equal(c.id_origem, "origem-1");
   assert.equal(c.fim, "2026-12-21T15:14:40.000Z");
-  assert.deepEqual(c.ambientes.map((a) => [a.nome, a.complemento, a.ordem]), [["Sala", "de jantar", 1], ["Chaves", "", 2], ["Dormitorio", "", 3]]);
+  assert.deepEqual(c.ambientes.map((a) => [a.nome, a.complemento, a.ordem]), [["Sala", "de jantar", 1], ["Chaves", "", 2], ["Dormitório", "", 3]]);
   assert.deepEqual(c.itens.map((i) => i.nome), ["Teto", "Piso", "Quantidades", "Porta de entrada", "Piso"]);
   // o item sem foto ("Piso" do dormitório) recebeu o nome de outro item com o mesmo código na vistoria
-  assert.deepEqual(c.resumo.itens_sem_foto, ["Dormitorio / Piso"]);
+  assert.deepEqual(c.resumo.itens_sem_foto, ["Dormitório / Piso"]);
   assert.equal(c.resumo.itens_sem_descricao, 1);
   // medidores: energia ligada, água desligada com leitura; gás não existe, então a foto do gás fica de fora
   assert.deepEqual(c.medidores.map((m) => [m.tipo, m.ligado, m.leitura]), [["energia", 1, ""], ["agua", 0, "0042"]]);

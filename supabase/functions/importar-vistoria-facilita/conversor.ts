@@ -121,9 +121,22 @@ export async function uuid5(nome: string, espaco: string = ESPACO_DE_NOMES): Pro
   return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
 }
 
-/** "FRENTE_DO_IMOVEL" → "Frente do imovel". Não repõe acento: o que a origem não traz não é inventado. */
+/** Palavras que a origem traz sem acento e como a Renova escreve (nomes de ambientes e itens das vistorias do app,
+ *  22/12/2026). Só palavra inteira; a que não está aqui fica como veio e o revisor corrige. */
+const ACENTOS: Record<string, string> = Object.fromEntries(
+  ("dormitório dormitórios sanitário sanitária armário armários portão portões calçada área áreas aéreo aéreos descrição " +
+    "eletrodoméstico eletrodomésticos imóvel cerâmica depósito rodapé rodapés escritório salão observação serviço serviços " +
+    "fogão higiênica maçaneta maçanetas balcão sifão porão sofá conexão plástico máquina mobílias vitrô utensílios " +
+    "flexível circulação varão numeração imobiliária hidrômetro recepção domésticos distribuição água terraço suíte suítes " +
+    "edícula móveis lâmpada lâmpadas luminária luminárias elétrica elétrico hidráulica hidráulico gás pátio sótão vão " +
+    "acessório acessórios louça louças iluminação instalação instalações colchão botijão corrimão basculante")
+    .split(" ").map((p) => [p.normalize("NFD").replace(/[\u0300-\u036f]/g, ""), p]),
+);
+
+/** "FRENTE_DO_IMOVEL" → "Frente do imóvel": repõe o acento das palavras conhecidas (Tiago, 22/12/2026). */
 export function nomeLegivel(bruto: string): string {
-  const s = bruto.replace(/_+/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+  const s = bruto.replace(/_+/g, " ").replace(/\s+/g, " ").trim().toLowerCase()
+    .replace(/[a-z]+/g, (p) => (Object.hasOwn(ACENTOS, p) ? ACENTOS[p] : p));
   return s ? s[0].toUpperCase() + s.slice(1) : "";
 }
 
@@ -141,10 +154,11 @@ export function recusaDaUrl(valor: unknown): string | null {
   return null;
 }
 
-/** Só JPEG: o tipo declarado pela origem e os primeiros bytes do arquivo. */
+/** Só JPEG, conferido pelo conteúdo do arquivo. O tipo declarado pela origem não decide: servidor de fotos costuma
+ *  responder "application/octet-stream". Página de texto ou HTML é recusada pelos dois lados. */
 export function recusaDoArquivo(tipo: string | null, bytes: Uint8Array): string | null {
   const t = (tipo ?? "").split(";")[0].trim().toLowerCase();
-  if (t !== "image/jpeg" && t !== "image/jpg") return `a origem mandou "${t || "sem tipo"}", não uma foto JPEG`;
+  if (t.startsWith("text/") || t === "application/json") return `a origem mandou "${t}", não uma foto JPEG`;
   if (bytes.length < 500) return `arquivo pequeno demais (${bytes.length} bytes)`;
   if (bytes.length > LIMITES.bytesPorFoto) return "foto maior que o limite";
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return "o arquivo não é um JPEG";
@@ -386,7 +400,7 @@ export async function converter(bruto: Json, vistoriaId: string): Promise<Conver
   if (Object.keys(codigos).length) {
     avisos.push("Material, pintura, cor e estado vêm da Facilita como códigos sem tradução: esses campos ficaram vazios.");
   }
-  avisos.push("Os nomes de ambientes e itens vêm do nome dos arquivos da Facilita, sem acento: confira na revisão.");
+  avisos.push("Os nomes de ambientes e itens vêm do nome dos arquivos da Facilita; os acentos são repostos pela lista da Renova: confira na revisão.");
   if (fora.length) avisos.push(`${fora.length} ${fora.length === 1 ? "foto da origem fica" : "fotos da origem ficam"} de fora (veja a lista).`);
   if (semDescricao.length) avisos.push(`${semDescricao.length} ${semDescricao.length === 1 ? "item veio" : "itens vieram"} sem descrição da origem.`);
 
