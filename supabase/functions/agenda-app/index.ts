@@ -16,9 +16,10 @@
 // (public.app_vistorias, com snapshot), para o celular baixar e montar:
 //   - portal_agenda.origem_id preenchido pelo painel → essa vistoria;
 //   - PDF da vistoria inicial anexado no agendamento (entrada_pdf_path) e nada indicado → nenhuma (o app usa o PDF);
-//   - senão, a mais recente com o mesmo endereço (sem acento/caixa/pontuação;
-//     igual primeiro, depois começo igual de ~20 caracteres): entrada ou
-//     constatação para a SAÍDA, saída para a REVISTORIA.
+//   - senão, a mais recente do MESMO imóvel: rua, número, complemento e cidade iguais
+//     (_compartilhado/mesmo_endereco.ts): entrada ou constatação para a SAÍDA, saída para a REVISTORIA.
+//   Em qualquer caso, inclusive a indicada pelo painel (Tiago, 22/12/2026): endereço diferente não
+//   vai para o app, e a observação avisa.
 // Uma consulta só para todas as candidatas; a comparação é feita aqui.
 //
 // Resposta 200: [{id, dia, inicio, tipo, imobiliaria, endereco, bairro, cidade,
@@ -48,6 +49,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
 import { coresDoAgendamento, textoCores } from "../_compartilhado/cores.ts";
+import { mesmoEndereco } from "../_compartilhado/mesmo_endereco.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -60,7 +62,6 @@ const DIAS_ANTES = 1;
 const DIAS_DEPOIS = 14;
 const LIMITE = 1000;
 const LIMITE_ORIGENS = 3000;
-const PREFIXO_ENDERECO = 20;
 
 const COLUNAS =
   "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path, extras, chaves_local, chaves_contato, cores_pintura, imovel_id";
@@ -136,6 +137,8 @@ interface Candidata {
   agenda_id?: string | null;
   empresa?: string; // imobiliária do agendamento da candidata (para casar pelo código do imóvel)
   solicitante?: string | null; // imobiliária gravada no laudo (vistorias de parceiros não têm agendamento)
+  imovel?: string; // endereço e cidade do agendamento da candidata (sem bairro no meio)
+  cidade?: string;
   origem_externa?: string | null; // 'guess' etc. quando a vistoria veio de um parceiro (integracao-parceiros)
 }
 
@@ -187,53 +190,17 @@ function codigoImovel(s: string | null): string {
   return m ? m[1].replace(/^0+/, "") : "";
 }
 
-/** Endereço sem os códigos do começo: "01832 - 38726 - RUA LUIZ DELFINI, 50" → "rualuizdelfini50". */
-function enderecoSemCodigo(s: string | null): string {
-  return chaveEndereco((s ?? "").replace(/^(\s*\d{3,7}\s*-\s*)+/, ""));
+/** Por que esta vistoria NÃO serve de origem para o agendamento (nulo = serve). */
+function motivoRecusa(l: Linha, c: Candidata): string | null {
+  const imovel = { imovel: l.imovel, bairro: l.bairro, cidade: l.cidade };
+  const mesmo = (!!c.imovel && mesmoEndereco(imovel, { imovel: c.imovel, cidade: c.cidade })) ||
+    mesmoEndereco(imovel, { imovel: c.endereco });
+  return mesmo ? null : "o endereço não é igual ao desta vistoria";
 }
 
-/** Os dois endereços (sem códigos) começam igual — rua e número, ~12 caracteres. */
-function mesmoComeco(a: string, b: string): boolean {
-  const n = Math.min(12, a.length, b.length);
-  return n >= 8 && a.slice(0, n) === b.slice(0, n);
-}
-
+/** A mais recente que serve ([candidatas] já vêm da mais nova para a mais antiga). Na dúvida, nenhuma. */
 function acharOrigem(l: Linha, tipos: string[], candidatas: Candidata[]): Candidata | null {
-  const imovel = chaveEndereco(l.imovel);
-  if (imovel.length < 6) return null;
-  // 1) Mesmo código do imóvel na mesma imobiliária (o código é sempre o mesmo para o imóvel; Tiago 05/11/2026).
-  const cod = codigoImovel(l.imovel), emp = chaveEndereco(l.empresa);
-  if (cod) {
-    for (const c of candidatas) {
-      if (!tipos.includes(c.tipo) || codigoImovel(c.endereco) !== cod) continue;
-      // Entrada importada da Guess (Tiago, 23/11/2026): o código se repete; só vale se a rua e o número também baterem.
-      if (c.origem_externa === "guess" && !mesmoComeco(enderecoSemCodigo(l.imovel), enderecoSemCodigo(c.endereco))) continue;
-      const ce = chaveEndereco(c.empresa ?? "");
-      if (!emp || !ce || ce === emp) return c;
-    }
-  }
-  // O app guarda "imóvel, bairro, cidade"; o painel tem o imóvel separado.
-  const completo = chaveEndereco([l.imovel, l.bairro, l.cidade].map(texto).filter(Boolean).join(", "));
-  const prefixo = imovel.slice(0, PREFIXO_ENDERECO);
-  let parecida: Candidata | null = null;
-  for (const c of candidatas) {
-    if (!tipos.includes(c.tipo)) continue;
-    const e = chaveEndereco(c.endereco);
-    if (!e) continue;
-    if (e === imovel || e === completo) return c;
-    if (!parecida && prefixo.length >= 8 && e.startsWith(prefixo)) parecida = c;
-  }
-  if (parecida) return parecida;
-  // 3) Mesma rua e número, ignorando os códigos do começo (a imobiliária às vezes troca o código).
-  const sem = enderecoSemCodigo(l.imovel);
-  if (sem.length >= 10) {
-    for (const c of candidatas) {
-      if (!tipos.includes(c.tipo)) continue;
-      const e = enderecoSemCodigo(c.endereco);
-      if (e && (e.startsWith(sem) || sem.startsWith(e)) && Math.min(e.length, sem.length) >= 10) return c;
-    }
-  }
-  return null;
+  return candidatas.find((c) => tipos.includes(c.tipo) && motivoRecusa(l, c) === null) ?? null;
 }
 
 function json(corpo: unknown, status = 200, extra: Record<string, string> = {}): Response {
@@ -436,7 +403,7 @@ Deno.serve(async (req) => {
       pode = (g1.data ?? []).length > 0 || (g2.data ?? []).length > 0;
     }
     if (!pode) return erro("Esta vistoria não é sua.", 403);
-    const idx = ag.entrada_fotos as { ambientes?: { nome?: string; numero?: number; itens?: { nome?: string; numero?: string; fotos?: { caminho?: string; data?: string | null }[] }[] }[] } | null;
+    const idx = ag.entrada_fotos as { ambientes?: { nome?: string; numero?: number; itens?: { nome?: string; numero?: string; texto?: string; fotos?: { caminho?: string; data?: string | null }[] }[] }[] } | null;
     if (!idx?.ambientes?.length) return json({ tem: false });
     const caminhos = idx.ambientes.flatMap((x) => (x.itens ?? []).flatMap((i) => (i.fotos ?? []).map((f) => texto(f.caminho ?? null)))).filter(Boolean);
     const urls = new Map<string, string>();
@@ -450,6 +417,8 @@ Deno.serve(async (req) => {
         nome: texto(x.nome ?? null), numero: x.numero ?? 0,
         itens: (x.itens ?? []).map((i) => ({
           nome: texto(i.nome ?? null), numero: texto(i.numero ?? null),
+          // descrição do item na entrada (Importar entrada: vem do JSON), para o app mostrar igual ao original no comparativo
+          texto: texto(i.texto ?? null),
           fotos: (i.fotos ?? []).map((f) => ({ caminho: texto(f.caminho ?? null), data: f.data ?? null, url: urls.get(texto(f.caminho ?? null)) ?? null })),
         })),
       })),
@@ -584,6 +553,7 @@ Deno.serve(async (req) => {
   const ehReplicacao = (l: Linha) => chaveEndereco(texto(l.tipo)).startsWith("entr") && UUID.test(texto(l.origem_id).toLowerCase());
   const comOrigem = linhas.filter((l) => tiposOrigem(texto(l.tipo)) !== null || ehReplicacao(l));
   const origens = new Map<string, Origem>();
+  const recusadas = new Map<string, string>();
   if (comOrigem.length > 0) {
     const cand = await admin
       .from("app_vistorias")
@@ -598,28 +568,48 @@ Deno.serve(async (req) => {
     const candidatas = ((cand.data ?? []) as unknown as Candidata[]).sort((a, b) => quando(b) - quando(a));
     // Imobiliária de cada candidata (pelo agendamento dela), para casar pelo código do imóvel.
     const ags = [...new Set(candidatas.map((c) => texto(c.agenda_id ?? null)).filter(Boolean))];
-    const empresaDe = new Map<string, string>();
-    for (let i = 0; i < ags.length; i += 300) {
-      const r = await admin.from("portal_agenda").select("id, empresa").in("id", ags.slice(i, i + 300));
+    const empresaDe = new Map<string, { empresa: string; imovel: string; cidade: string }>();
+    const lerAgendas = async (lista: string[]) => { for (let i = 0; i < lista.length; i += 300) {
+      const r = await admin.from("portal_agenda").select("id, empresa, imovel, cidade").in("id", lista.slice(i, i + 300));
       if (r.error) { console.error("agenda-app: erro lendo empresas das origens", r.error); break; }
-      for (const a of (r.data ?? []) as { id: string; empresa: string | null }[]) empresaDe.set(a.id, texto(a.empresa));
-    }
+      for (const a of (r.data ?? []) as { id: string; empresa: string | null; imovel: string | null; cidade: string | null }[]) {
+        empresaDe.set(a.id, { empresa: texto(a.empresa), imovel: texto(a.imovel), cidade: texto(a.cidade) });
+      }
+    } };
+    const completar = (c: Candidata) => {
+      const a = empresaDe.get(texto(c.agenda_id ?? null));
+      c.empresa = a?.empresa || texto(c.solicitante ?? null);
+      c.imovel = a?.imovel ?? "";
+      c.cidade = a?.cidade ?? "";
+    };
+    await lerAgendas(ags);
     // Sem agendamento (vistoria de parceiro, ex.: Guess): a imobiliária vem do próprio laudo.
-    for (const c of candidatas) c.empresa = empresaDe.get(texto(c.agenda_id ?? null)) || texto(c.solicitante ?? null);
+    candidatas.forEach(completar);
     const porId = new Map(candidatas.map((c) => [c.id, c]));
     const faltam = [...new Set(comOrigem.map((l) => texto(l.origem_id).toLowerCase()))]
       .filter((id) => UUID.test(id) && !porId.has(id));
     if (faltam.length > 0) {
       const ind = await admin.from("app_vistorias").select(COLUNAS_ORIGEM).in("id", faltam);
       if (ind.error) console.error("agenda-app: erro lendo origem indicada", ind.error);
-      for (const c of (ind.data ?? []) as unknown as Candidata[]) porId.set(c.id, c);
+      const indicadas = (ind.data ?? []) as unknown as Candidata[];
+      await lerAgendas([...new Set(indicadas.map((c) => texto(c.agenda_id ?? null)).filter((x) => x && !empresaDe.has(x)))]);
+      for (const c of indicadas) { completar(c); porId.set(c.id, c); }
     }
     for (const l of comOrigem) {
-      const indicada = porId.get(texto(l.origem_id).toLowerCase());
+      const treino = texto(l.id).startsWith("treino-"); // treino: só a entrada de treino da própria pessoa
+      const apontada = porId.get(texto(l.origem_id).toLowerCase());
+      // Entrada → entrada (replicar os ambientes de outra unidade) é escolha da equipe: não passa por esta conferência.
+      const motivo = apontada && !treino && !ehReplicacao(l) ? motivoRecusa(l, apontada) : null;
+      if (motivo) {
+        recusadas.set(l.id, `ATENÇÃO: a vistoria inicial indicada não foi ligada porque ${motivo}. Avise o escritório`);
+        console.warn("agenda-app: origem recusada", l.id, motivo);
+      }
+      const indicada = motivo ? undefined : apontada;
       // PDF da vistoria inicial anexado no agendamento (sem origem indicada): vale o PDF, sem procurar pelo endereço.
       const comPdf = !indicada && texto(l.entrada_pdf_path ?? null) !== "";
       const tiposL = tiposOrigem(texto(l.tipo));
-      const achada = indicada ?? (!tiposL || comPdf || texto(l.id).startsWith("treino-") ? null : acharOrigem(l, tiposL, candidatas)); // treino: só a entrada de treino da própria pessoa
+      const achada = indicada ?? (!tiposL || comPdf || treino ? null : acharOrigem(l, tiposL, candidatas));
+      if (achada) recusadas.delete(l.id); // havia outra certa
       if (achada) origens.set(l.id, paraOrigem(achada));
     }
   }
@@ -666,7 +656,7 @@ Deno.serve(async (req) => {
     endereco: texto(l.imovel),
     bairro: texto(l.bairro),
     cidade: texto(l.cidade),
-    obs: [dicas.get(l.id) ?? "", obsComCores(obsComExtras(l.obs, l.extras, l.chaves_local, l.chaves_contato), l.tipo, l.cores_pintura, l.obs)]
+    obs: [recusadas.get(l.id) ?? "", dicas.get(l.id) ?? "", obsComCores(obsComExtras(l.obs, l.extras, l.chaves_local, l.chaves_contato), l.tipo, l.cores_pintura, l.obs)]
       .filter(Boolean).join(" · "),
     m2: numero(l.m2),
     mobiliado: l.mobiliado === true,
