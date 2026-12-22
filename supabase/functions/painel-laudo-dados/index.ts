@@ -36,6 +36,7 @@
 // Erros {erro}: 400 pedido inválido, 401 sem segredo/sessão, 403 segredo errado/sem acesso/não liberada,
 // 404 vistoria/link/PDF inexistente, 410 link expirado, 500.
 
+import { type Amostra, semIdentificacao } from "./amostra.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 
 const LIBERADAS = ["liberada", "em_contestacao", "encerrada"];
@@ -104,7 +105,7 @@ async function conferirSegredo(recebido: string): Promise<void> {
 
 // ---------------------------------------------------------------- acesso
 
-type Acesso = { vistoria_id: string; email: string; papel: "gestor" | "imobiliaria" | "link"; master?: boolean };
+type Acesso = { vistoria_id: string; email: string; papel: "gestor" | "imobiliaria" | "link"; master?: boolean; amostra?: Amostra };
 
 async function autorizarJwt(jwt: string, vistoriaId: string): Promise<Acesso> {
   if (!jwt) throw new ErroHttp(401, "Entre no painel para baixar o laudo.");
@@ -141,6 +142,10 @@ async function autorizarLink(token: string): Promise<Acesso> {
   if (!token || token.length < 16 || token.length > 200) throw new ErroHttp(404, "Link não encontrado.");
   const { data: link } = await admin.from("rv_links").select("id,tipo,vistoria_id,expira_em,cancelado_em")
     .eq("token", token).maybeSingle();
+  if (!link) {
+    const am = await acharAmostra(token);
+    if (am) return am;
+  }
   if (!link || !TIPOS_LINK_LAUDO.includes(link.tipo)) {
     throw new ErroHttp(404, "Link não encontrado. Confira se copiou o endereço inteiro.");
   }
@@ -148,6 +153,37 @@ async function autorizarLink(token: string): Promise<Acesso> {
     throw new ErroHttp(410, "Este link expirou ou foi cancelado. Peça um novo link para a imobiliária ou para a Renova.");
   }
   return { vistoria_id: link.vistoria_id, email: "link", papel: "link" };
+}
+
+// Vistoria de amostra (rv_amostras, 22/12/2026): token próprio, fora de rv_links; os dados saem sem identificação.
+async function acharAmostra(token: string): Promise<Acesso | null> {
+  const { data: a } = await admin.from("rv_amostras").select("id,token,vistoria_id,codigo,descricao,fotos_fora,expira_em,cancelado_em")
+    .eq("token", token).maybeSingle();
+  if (!a) return null;
+  if (a.cancelado_em || new Date(a.expira_em).getTime() < Date.now()) throw new ErroHttp(410, "Este link de amostra expirou ou foi cancelado.");
+  return { vistoria_id: a.vistoria_id, email: "link", papel: "link",
+           amostra: { id: a.id, token: a.token, codigo: a.codigo, descricao: a.descricao, fotos_fora: a.fotos_fora ?? [] } };
+}
+
+const caminhoAmostra = (am: Amostra, versao: number) => `amostras/${am.id}/v${versao}.pdf`;
+
+// PDF da amostra: um arquivo por variante, numa pasta só dela; nunca entra em rv_laudos_pdf nem usa versão da vistoria.
+async function acaoAmostra(acao: string, acesso: Acesso, corpo: Json): Promise<Json> {
+  const am = acesso.amostra!;
+  if (acao === "dados") {
+    const d = await dados(acesso, corpo.finalidade === "web" ? "web" : "pdf");
+    return semIdentificacao(d, am, d.painel_url);
+  }
+  const versao = versaoValida(corpo.versao);
+  if (versao > 40) throw new ErroHttp(400, "Versão inválida.");
+  const caminho = caminhoAmostra(am, versao);
+  if (acao === "upload_url") {
+    const { data, error } = await admin.storage.from(BUCKET_LAUDOS).createSignedUploadUrl(caminho, { upsert: true });
+    if (error || !data) throw new ErroHttp(500, `upload: ${error?.message ?? "sem URL"}`);
+    return { caminho, versao, url_assinada: data.signedUrl, token: data.token, reservada: false };
+  }
+  if (acao === "baixar") return { url: await assinar(BUCKET_LAUDOS, caminho, VALIDADE_WEB_S) };
+  throw new ErroHttp(403, "Ação não disponível na amostra.");
 }
 
 async function exigirLiberada(vistoriaId: string, master = false): Promise<Json> {
@@ -771,6 +807,7 @@ Deno.serve(async (req: Request) => {
     const acesso = corpo.token
       ? await autorizarLink(String(corpo.token))
       : await autorizarJwt((req.headers.get("x-usuario-jwt") ?? "").trim(), String(corpo.vistoria_id ?? ""));
+    if (acesso.amostra) return json(await acaoAmostra(acao, acesso, corpo));
     if (acao === "dados") return json(await dados(acesso, corpo.finalidade === "web" ? "web" : "pdf"));
     if (acao === "upload_url") return json(await uploadUrl(acesso, corpo));
     if (acao === "registrar") return json(await registrar(acesso, corpo));
