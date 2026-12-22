@@ -18,8 +18,8 @@
 //   - PDF da vistoria inicial anexado no agendamento (entrada_pdf_path) e nada indicado → nenhuma (o app usa o PDF);
 //   - senão, a mais recente do MESMO imóvel: rua, número, complemento e cidade iguais
 //     (_compartilhado/mesmo_endereco.ts): entrada ou constatação para a SAÍDA, saída para a REVISTORIA.
-//   Em qualquer caso, inclusive a indicada pelo painel (Tiago, 22/12/2026): endereço diferente ou entrada com menos
-//   de 3 meses não vai para o app, e a observação avisa.
+//   Em qualquer caso, inclusive a indicada pelo painel (Tiago, 22/12/2026): endereço diferente não
+//   vai para o app, e a observação avisa.
 // Uma consulta só para todas as candidatas; a comparação é feita aqui.
 //
 // Resposta 200: [{id, dia, inicio, tipo, imobiliaria, endereco, bairro, cidade,
@@ -49,7 +49,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
 import { coresDoAgendamento, textoCores } from "../_compartilhado/cores.ts";
-import { entradaAntigaOBastante, importada, mesmoEndereco } from "../_compartilhado/mesmo_endereco.ts";
+import { mesmoEndereco } from "../_compartilhado/mesmo_endereco.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -139,7 +139,6 @@ interface Candidata {
   solicitante?: string | null; // imobiliária gravada no laudo (vistorias de parceiros não têm agendamento)
   imovel?: string; // endereço e cidade do agendamento da candidata (sem bairro no meio)
   cidade?: string;
-  status?: string | null;
   origem_externa?: string | null; // 'guess' etc. quando a vistoria veio de um parceiro (integracao-parceiros)
 }
 
@@ -152,7 +151,7 @@ interface Origem {
 }
 
 const COLUNAS_ORIGEM =
-  "id, tipo, status, endereco, vistoriador_email, criado_em, inicio:snapshot->vistoria->>inicio, " +
+  "id, tipo, endereco, vistoriador_email, criado_em, inicio:snapshot->vistoria->>inicio, " +
   "agendada_para:snapshot->vistoria->>agendada_para, vistoriador:snapshot->vistoria->>vistoriador, agenda_id, " +
   "solicitante:snapshot->vistoria->>solicitante, origem_externa:snapshot->vistoria->>origem_externa";
 
@@ -196,12 +195,7 @@ function motivoRecusa(l: Linha, c: Candidata): string | null {
   const imovel = { imovel: l.imovel, bairro: l.bairro, cidade: l.cidade };
   const mesmo = (!!c.imovel && mesmoEndereco(imovel, { imovel: c.imovel, cidade: c.cidade })) ||
     mesmoEndereco(imovel, { imovel: c.endereco });
-  if (!mesmo) return "o endereço não é igual ao desta vistoria";
-  const saida = chaveEndereco(texto(l.tipo)).startsWith("said");
-  if (saida && !importada(c.status, c.origem_externa) && !entradaAntigaOBastante(paraOrigem(c).data, texto(l.dia))) {
-    return "a entrada tem menos de 3 meses";
-  }
-  return null;
+  return mesmo ? null : "o endereço não é igual ao desta vistoria";
 }
 
 /** A mais recente que serve ([candidatas] já vêm da mais nova para a mais antiga). Na dúvida, nenhuma. */

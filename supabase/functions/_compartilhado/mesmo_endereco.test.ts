@@ -1,4 +1,4 @@
-import { entradaAntigaOBastante, enderecoCanonico, importada, mesmoEndereco } from "./mesmo_endereco.ts";
+import { enderecoCanonico, mesmoEndereco } from "./mesmo_endereco.ts";
 
 const ok = (v: boolean, m: string) => { if (!v) throw new Error(m); };
 const P = { imovel: "Avenida Doutor Exemplo da Silva, 1200 - AP 12 - BL 1", bairro: "Bairro Um", cidade: "Cidade Um" };
@@ -24,11 +24,4 @@ Deno.test("cidade diferente, sem número ou vazio: não liga", () => {
   ok(!mesmoEndereco({ imovel: "Rua A, 10", cidade: "Cidade A" }, { imovel: "Rua A, 10", cidade: "Cidade B" }), "cidade");
   ok(!mesmoEndereco({ imovel: "Rua Sem Numero" }, { imovel: "Rua Sem Numero" }), "sem número");
   ok(!mesmoEndereco({ imovel: "" }, { imovel: "" }), "vazio");
-});
-Deno.test("entrada com menos de 3 meses não serve para a saída", () => {
-  ok(!entradaAntigaOBastante("2026-12-11T11:11:19Z", "2026-12-22"), "11 dias");
-  ok(!entradaAntigaOBastante("2026-12-30T00:00:00Z", "2026-12-22"), "depois da saída");
-  ok(entradaAntigaOBastante("2026-09-20T12:00:00Z", "2026-12-22"), "93 dias");
-  ok(!entradaAntigaOBastante(null, "2026-12-22"), "sem data");
-  ok(importada("importada", null) && importada(null, "guess") && !importada("finalizadaAguardandoEnvio", ""), "importada");
 });
