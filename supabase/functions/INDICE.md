@@ -25,6 +25,7 @@ Gerado a partir de `supabase/functions/`. Pastas que começam com `_` são códi
 - `geocodificar` → geral
 - `identificar-item` → geral
 - `imob-usuarios` → portal
+- `importar-vistoria-facilita` → painel-rv (escrita em 21/12/2026, aguarda o SQL `importar_facilita.sql` e publicar)
 - `integracao-parceiros` → geral
 - `intel-dados` → geral
 - `ler-foto` → app

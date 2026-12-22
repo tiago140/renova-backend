@@ -67,7 +67,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `nova_tudo.sql` (feedback, sugestões e suporte, anexos por 30 dias; escrito, aguarda aplicar)
 - `padrao_escrita_miguel.sql`
 
-## painel-rv (100)
+## painel-rv (101)
 - `aceite_vistoria.sql`
 - `agenda_app.sql`
 - `agenda_cores_pintura.sql`
@@ -123,6 +123,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `garantia_credaluga.sql`
 - `garantia_do_laudo.sql`
 - `garantia_editar.sql`
+- `importar_facilita.sql` (importar vistoria da Facilita: tabelas rv_importacoes e rv_importacao_fotos e funções rv_importacao_*; só aditivo; escrito em 21/12/2026, aguarda aplicar)
 - `imovel_obrigatorio.sql`
 - `itens_novos.sql`
 - `juntar_vistoriador.sql`
