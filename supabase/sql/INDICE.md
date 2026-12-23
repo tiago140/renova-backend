@@ -2,9 +2,10 @@
 
 Os arquivos não foram movidos (outros documentos citam os caminhos). A área foi definida pelo nome do arquivo e revisada à mão para os scripts que não eram óbvios. Se um script estiver na área errada, corrija aqui.
 
-## app (18)
+## app (20)
 - `app_desempenho.sql`
 - `app_limpeza_dia_calendario.sql`
+- `app_sync_estado.sql`
 - `aviso_cadastros.sql`
 - `avisos_app.sql`
 - `avisos_leitura_rapida.sql`
