@@ -135,6 +135,9 @@ async function lerEGuardar(i: { path: string; nome: string | null; imovel: strin
     codigo_imovel: l.codigoImovel, data_laudo: l.data, dados: l, confianca: l.confianca,
   }).select("id").single();
   if (e3 || !lido) { console.error("entrada-agenda: não guardou a leitura", e3?.message); return json(500, { erro: "Leu, mas não conseguiu guardar a leitura." }); }
+  // Selo (feito pela Renova, só o layout ou outro laudo): falhou, a leitura vale do mesmo jeito, só fica sem selo.
+  const { data: selo, error: e4 } = await admin.rpc("rv_laudo_marcar", { p_id: lido.id, p_padrao: padrao.ok, p_cita_renova: padrao.ok && padrao.citaRenova });
+  if (e4) console.error("entrada-agenda: selo", e4.message);
   if (agendaId) await admin.from("portal_agenda").update({ entrada_laudo_lido: lido.id, entrada_pdf_path: i.path }).eq("id", agendaId);
   // A mesma leitura serve o checklist de devolução do inquilino (link da rescisão) — só a da entrada.
   if (!rev) {
@@ -146,7 +149,7 @@ async function lerEGuardar(i: { path: string; nome: string | null; imovel: strin
   const confere = enderecoConfere(l.endereco, i.imovel ?? "");
   return json(200, {
     ok: true, laudo_lido_id: lido.id, ambientes: l.ambientes.length, itens, confianca: l.confianca, tipo: l.tipo,
-    endereco_lido: l.endereco,
+    endereco_lido: l.endereco, ...(selo ? { selo: selo.selo, selo_motivo: selo.motivo } : {}),
     ...(confere ? {} : { aviso_endereco: `O endereço do PDF ("${l.endereco}") parece diferente do agendamento ("${i.imovel}"). Confira se é a entrada certa.` }),
     ...(rev
       ? (l.tipo !== "saida" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de saída.` } : {})
