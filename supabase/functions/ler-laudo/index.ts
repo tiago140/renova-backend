@@ -28,6 +28,7 @@
 
 import { chaveIa, ehFalha } from "../_compartilhado/anthropic.ts";
 import { executarLeitura, type Laudo, validarEntradaLaudo } from "../_compartilhado/laudo.ts";
+import { lerPdfPadrao } from "../_compartilhado/leitor_pdf.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -190,11 +191,18 @@ Deno.serve(async (req) => {
   const entrada = validarEntradaLaudo(corpo);
   if (ehFalha(entrada)) return erro(entrada.status, entrada.mensagem);
 
-  const chave = await chaveIa();
-  if (!chave) return erro(500, "Servidor sem a chave da IA. Cadastre ANTHROPIC_API_KEY nos Secrets ou no Vault do Supabase.");
-
-  const r = await executarLeitura(chave, entrada);
-  if (ehFalha(r)) return erro(r.status, r.mensagem);
+  // Laudo no layout padrão da Renova (qualquer imobiliária na capa): leitor fixo, sem IA e sem custo.
+  const padrao = entrada.pdf ? await lerPdfPadrao(Uint8Array.from(atob(entrada.pdf), (c) => c.charCodeAt(0))) : null;
+  let r: { laudo: Laudo; modelo: string };
+  if (padrao?.ok) r = { laudo: padrao.laudo, modelo: "leitor-padrao" };
+  else {
+    if (padrao) console.log("ler-laudo: leitura por IA:", padrao.motivo);
+    const chave = await chaveIa();
+    if (!chave) return erro(500, "Servidor sem a chave da IA. Cadastre ANTHROPIC_API_KEY nos Secrets ou no Vault do Supabase.");
+    const lida = await executarLeitura(chave, entrada);
+    if (ehFalha(lida)) return erro(lida.status, lida.mensagem);
+    r = lida;
+  }
 
   const token = tokenDeUsuario(req);
   const id = token ? await salvar(token, entrada.nomeArquivo, r.laudo) : null;

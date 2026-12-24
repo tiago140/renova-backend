@@ -14,7 +14,8 @@
 // app_laudos_lidos e o id para portal_agenda.entrada_laudo_lido. Custo da IA em rv_ia_custos (origem "painel").
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { chaveIa, ehFalha } from "../_compartilhado/anthropic.ts";
-import { executarLeitura, validarEntradaLaudo } from "../_compartilhado/laudo.ts";
+import { executarLeitura, type Laudo, validarEntradaLaudo } from "../_compartilhado/laudo.ts";
+import { lerPdfPadrao } from "../_compartilhado/leitor_pdf.ts";
 import { enderecoConfere } from "./endereco.ts";
 
 const CORS = {
@@ -55,7 +56,7 @@ Deno.serve(async (req) => {
   const email = (u?.user?.email ?? "").toLowerCase();
   if (!email) return json(401, { erro: "Entre de novo no painel." });
 
-  let corpo: { agenda_id?: string; rescisao_id?: string; forcar?: boolean; path?: string };
+  let corpo: { agenda_id?: string; rescisao_id?: string; forcar?: boolean; path?: string; so_conferir?: boolean };
   try {
     corpo = await req.json();
   } catch {
@@ -93,43 +94,41 @@ Deno.serve(async (req) => {
   if (!i?.path) return json(200, { ok: true, sem_pdf: true });
   if (i.ja_lido && !corpo.forcar) return json(200, { ok: true, ja_lido: true });
   // O link do PDF já vale para o app ("Abrir o PDF"), mesmo que a leitura abaixo falhe.
-  if (agendaId) await admin.from("portal_agenda").update({ entrada_pdf_path: i.path }).eq("id", agendaId);
+  // so_conferir (Importar entrada, Tiago 14/12/2026): lê o PDF só para bater o endereço, sem anexar nem guardar nada.
+  const soConferir = corpo.so_conferir === true;
+  if (agendaId && !soConferir) await admin.from("portal_agenda").update({ entrada_pdf_path: i.path }).eq("id", agendaId);
 
-  return await lerEGuardar({ path: i.path, nome: i.nome, imovel: i.imovel }, agendaId, rescisaoId, rev, nomeTipo, u!.user!.id);
+  return await lerEGuardar({ path: i.path, nome: i.nome, imovel: i.imovel }, agendaId, rescisaoId, rev, nomeTipo, u!.user!.id, soConferir);
 });
 
 /** Lê o PDF e guarda a leitura no agendamento (e na rescisão, se for entrada). Usado pelo painel e pela nova tentativa
  *  automática (cron, Tiago 05/12/2026: PDF anexado cuja leitura falhou ou passou do tempo é lido de novo, até 3 vezes). */
 async function lerEGuardar(i: { path: string; nome: string | null; imovel: string | null }, agendaId: string, rescisaoId: string,
-  rev: boolean, nomeTipo: string, criadoPor: string) {
+  rev: boolean, nomeTipo: string, criadoPor: string, soConferir = false) {
   const { data: arq, error: e2 } = await admin.storage.from("rescisoes").download(i.path);
   if (e2 || !arq) return json(404, { erro: `Não achei o PDF da ${nomeTipo} no armazenamento.` });
   const bytes = new Uint8Array(await arq.arrayBuffer());
   if (bytes.byteLength > 30 * 1024 * 1024) return json(413, { erro: "PDF maior que 30 MB." });
 
-  // PDF acima de ~11 MB (o limite da leitura é ~15 MB em base64): a Nova lê só o TEXTO do laudo, sem as fotos
-  // (Tiago, 05/12/2026: laudos de entrada com fotos embutidas passavam do limite e ficavam sem leitura).
-  let corpoLeitura: Record<string, unknown> = { pdfBase64: b64(bytes), nomeArquivo: i.nome ?? "entrada.pdf" };
-  if (bytes.byteLength > 11 * 1024 * 1024) {
-    try {
-      const { extractText, getDocumentProxy } = await import("npm:unpdf@0.12.1");
-      const doc = await getDocumentProxy(bytes);
-      const { text } = await extractText(doc, { mergePages: true });
-      const t = String(Array.isArray(text) ? text.join("\n") : text ?? "").replace(/[ \t]+/g, " ").trim();
-      if (t.length < 200) return json(422, { erro: `O PDF da ${nomeTipo} é grande demais e não tem texto para ler (parece ser só imagem).` });
-      corpoLeitura = { texto: t.slice(0, 180_000), nomeArquivo: i.nome ?? "entrada.pdf" };
-    } catch (e) {
-      console.error("entrada-agenda: texto do PDF grande", e instanceof Error ? e.message : e);
-      return json(413, { erro: `O PDF da ${nomeTipo} passa do limite de leitura e não deu para tirar o texto dele.` });
-    }
+  // Laudo no layout padrão da Renova (qualquer imobiliária na capa): leitor fixo, sem IA e sem custo.
+  const padrao = await lerPdfPadrao(bytes);
+  let l: Laudo;
+  if (padrao.ok) l = padrao.laudo;
+  else {
+    console.log("entrada-agenda: leitura por IA,", padrao.reconhecido ? "layout padrão incompleto:" : "outro layout:", padrao.motivo);
+    const r = await lerComIa(bytes, i.nome, nomeTipo);
+    if (r instanceof Response) return r;
+    l = r;
   }
-  const entrada = validarEntradaLaudo(corpoLeitura);
-  if (ehFalha(entrada)) return json(entrada.status, { erro: entrada.mensagem });
-  const ia = await chaveIa();
-  if (!ia) return json(500, { erro: "Servidor sem a chave da IA." });
-  const r = await executarLeitura(ia, entrada, { origem: "painel" });
-  if (ehFalha(r)) return json(r.status, { erro: r.mensagem });
-  const l = r.laudo;
+
+  // Só conferir (Importar entrada): devolve o endereço lido e se bate com o do agendamento, sem guardar a leitura.
+  if (soConferir) {
+    const bate = enderecoConfere(l.endereco, i.imovel ?? "");
+    return json(200, {
+      ok: true, conferencia: true, confere: bate, endereco_lido: l.endereco, endereco_agenda: i.imovel ?? "", tipo: l.tipo,
+      ...(bate ? {} : { aviso_endereco: `O endereço do PDF ("${l.endereco}") parece diferente do agendamento ("${i.imovel}"). Confira se é a entrada certa.` }),
+    });
+  }
 
   const { data: lido, error: e3 } = await admin.from("app_laudos_lidos").insert({
     criado_por: criadoPor, nome_arquivo: i.nome ?? "entrada.pdf", tipo: l.tipo, endereco: l.endereco,
@@ -153,4 +152,31 @@ async function lerEGuardar(i: { path: string; nome: string | null; imovel: strin
       ? (l.tipo !== "saida" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de saída.` } : {})
       : (l.tipo !== "entrada" && l.tipo !== "constatacao" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de entrada.` } : {})),
   });
+}
+
+/** Leitura por IA (laudo fora do layout padrão). */
+async function lerComIa(bytes: Uint8Array, nome: string | null, nomeTipo: string): Promise<Laudo | Response> {
+  // PDF acima de ~11 MB (o limite da leitura é ~15 MB em base64): a Nova lê só o TEXTO do laudo, sem as fotos
+  // (Tiago, 05/12/2026: laudos de entrada com fotos embutidas passavam do limite e ficavam sem leitura).
+  let corpoLeitura: Record<string, unknown> = { pdfBase64: b64(bytes), nomeArquivo: nome ?? "entrada.pdf" };
+  if (bytes.byteLength > 11 * 1024 * 1024) {
+    try {
+      const { extractText, getDocumentProxy } = await import("npm:unpdf@0.12.1");
+      const doc = await getDocumentProxy(bytes);
+      const { text } = await extractText(doc, { mergePages: true });
+      const t = String(Array.isArray(text) ? text.join("\n") : text ?? "").replace(/[ \t]+/g, " ").trim();
+      if (t.length < 200) return json(422, { erro: `O PDF da ${nomeTipo} é grande demais e não tem texto para ler (parece ser só imagem).` });
+      corpoLeitura = { texto: t.slice(0, 180_000), nomeArquivo: nome ?? "entrada.pdf" };
+    } catch (e) {
+      console.error("entrada-agenda: texto do PDF grande", e instanceof Error ? e.message : e);
+      return json(413, { erro: `O PDF da ${nomeTipo} passa do limite de leitura e não deu para tirar o texto dele.` });
+    }
+  }
+  const entrada = validarEntradaLaudo(corpoLeitura);
+  if (ehFalha(entrada)) return json(entrada.status, { erro: entrada.mensagem });
+  const ia = await chaveIa();
+  if (!ia) return json(500, { erro: "Servidor sem a chave da IA." });
+  const r = await executarLeitura(ia, entrada, { origem: "painel" });
+  if (ehFalha(r)) return json(r.status, { erro: r.mensagem });
+  return r.laudo;
 }

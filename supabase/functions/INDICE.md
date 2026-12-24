@@ -18,7 +18,7 @@ Gerado a partir de `supabase/functions/`. Pastas que começam com `_` são códi
 - `descrever-item` → geral
 - `devolucao` → geral
 - `email-envio` → geral
-- `entrada-agenda` → painel-rv
+- `entrada-agenda` → painel-rv (laudo no layout padrão: `_compartilhado/leitor_padrao.ts`, sem IA; outro layout: IA)
 - `equipe` → painel-rv
 - `financeiro` → financeiro
 - `fixin` → geral
