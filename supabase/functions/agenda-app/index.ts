@@ -24,7 +24,11 @@
 //
 // Resposta 200: [{id, dia, inicio, tipo, imobiliaria, endereco, bairro, cidade,
 //                 obs, m2, mobiliado, vistoriador, lat, lng, codigo,
-//                 origem?: {id, tipo, data, vistoriador, endereco}}]
+//                 origem?: {id, tipo, data, vistoriador, endereco},
+//                 entrada?: {selo, fonte, montar, pdf, fotos}}]
+//   entrada (só saída e revistoria com vistoria inicial): selo "renova" | "terceiros" | null (PDF ainda não lido ou lido
+//   antes do selo) · fonte "sistema" (origem) | "pdf" · montar: dá para montar a vistoria · pdf: tem PDF para abrir ·
+//   fotos: tem as fotos da entrada (ZIP).
 // Erro: {"erro": "<mensagem em pt-BR>"} com status 4xx/5xx.
 //
 // Novidades (?novidades=1 ou POST {"modo": "novidades"}): versão leve para o app
@@ -64,7 +68,7 @@ const LIMITE = 1000;
 const LIMITE_ORIGENS = 3000;
 
 const COLUNAS =
-  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path, extras, chaves_local, chaves_contato, cores_pintura, imovel_id";
+  "id, dia, inicio, tipo, empresa, imovel, bairro, cidade, obs, m2, mobiliado, vist_nome, vist_email, geo_lat, geo_lng, origem_id, codigo_rv, garantia, entrada_pdf_path, entrada_pdf_selo, entrada_laudo_lido, entrada_zip_path, extras, chaves_local, chaves_contato, cores_pintura, imovel_id";
 
 // Serviços extras do agendamento (portal_agenda.extras — Tiago, 25/11/2026): o vistoriador vê no começo da observação,
 // sem precisar de versão nova do app ("TEM VISTORIA DE TELHADO + DRONE · Chaves na portaria").
@@ -115,6 +119,9 @@ interface Linha {
   geo_lng: number | null;
   origem_id: string | null;
   entrada_pdf_path?: string | null;
+  entrada_pdf_selo?: string | null;
+  entrada_laudo_lido?: string | null;
+  entrada_zip_path?: string | null;
   extras?: string[] | null;
   chaves_local?: string | null;
   chaves_contato?: string | null;
@@ -122,6 +129,19 @@ interface Linha {
   codigo_rv: string | null;
   garantia: string | null;
   imovel_id?: string | null;
+}
+
+/** Vistoria inicial do cartão (selo e botões "Vistoria" e "PDF" do app). */
+function entradaDe(l: Linha, temOrigem: boolean) {
+  const t = (l.tipo ?? "").trim().toUpperCase();
+  const pdf = !!l.entrada_pdf_path;
+  if (!(t.startsWith("SA") || t.startsWith("REV")) || !(temOrigem || pdf || l.entrada_laudo_lido)) return {};
+  return {
+    entrada: {
+      selo: temOrigem ? "renova" : l.entrada_pdf_selo ?? null, fonte: temOrigem ? "sistema" : "pdf",
+      montar: temOrigem || !!l.entrada_laudo_lido, pdf, fotos: temOrigem || !!l.entrada_zip_path,
+    },
+  };
 }
 
 /** Vistoria guardada pelo app que pode servir de origem (sem o snapshot inteiro). */
@@ -364,9 +384,9 @@ Deno.serve(async (req) => {
   if (corpoPost?.modo === "entrada_pdf") {
     const agId = texto(String(corpoPost.agenda_id ?? ""));
     if (!agId) return json({ tem: false });
-    const a = await admin.from("portal_agenda").select("id, vist_email, entrada_laudo_lido, entrada_pdf_path").eq("id", agId).maybeSingle();
+    const a = await admin.from("portal_agenda").select("id, vist_email, entrada_laudo_lido, entrada_pdf_path, entrada_pdf_selo").eq("id", agId).maybeSingle();
     if (a.error || !a.data) return json({ tem: false }); // coluna ainda não criada ou agendamento sumiu
-    const ag = a.data as { vist_email: string | null; entrada_laudo_lido: string | null; entrada_pdf_path: string | null };
+    const ag = a.data as { vist_email: string | null; entrada_laudo_lido: string | null; entrada_pdf_path: string | null; entrada_pdf_selo: string | null };
     let pode = texto(ag.vist_email).toLowerCase() === email;
     if (!pode) {
       const g1 = await admin.from("gestores").select("email").ilike("email", escaparLike(email)).limit(1);
@@ -385,7 +405,7 @@ Deno.serve(async (req) => {
       const u = await admin.storage.from("rescisoes").createSignedUrl(ag.entrada_pdf_path, 60 * 60 * 24);
       url = u.data?.signedUrl ?? null;
     }
-    return json({ tem: !!(laudo || url), laudo_lido_id: ag.entrada_laudo_lido, laudo, url });
+    return json({ tem: !!(laudo || url), laudo_lido_id: ag.entrada_laudo_lido, laudo, url, selo: ag.entrada_pdf_selo });
   }
 
   // Fotos da entrada vindas do ZIP da Guess (Tiago 26/11/2026): o índice ambiente → item → fotos, com link (24 h) de
@@ -670,6 +690,7 @@ Deno.serve(async (req) => {
     aceite: aceiteDe(l),
     minha: minhasIds.has(l.id),
     ...(origens.has(l.id) ? { origem: origens.get(l.id) } : {}),
+    ...entradaDe(l, origens.has(l.id)),
     ...(equipes.has(l.id) ? { equipe: equipes.get(l.id) } : {}),
   }));
 

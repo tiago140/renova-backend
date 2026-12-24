@@ -23,7 +23,6 @@ test("lê o laudo inteiro e não depende do nome da empresa", () => {
     assert.ok(r.ok);
     const l = r.laudo;
     assert.equal(l.empresa, nome);
-    assert.equal(r.citaRenova, nome.startsWith("RENOVA"));
     assert.deepEqual([l.tipo, l.data, l.codigoImovel, l.tipoImovel], ["entrada", "01/02/2026 10:00", "00123", "Casa"]);
     assert.equal(l.endereco, "Rua Fictícia, Nº10 - Bairro - Cidade/SP");
     assert.equal(l.locatario, "Fulano de Teste., Beltrana de Teste.");

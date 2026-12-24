@@ -10,12 +10,15 @@
 //   200 {ok: true, laudo_lido_id, ambientes, itens, confianca, endereco_lido, aviso_endereco?}
 //   200 {ok: true, sem_pdf: true}          — a rescisão ainda não tem o PDF da entrada (o painel mostra o lembrete)
 //   200 {ok: true, ja_lido: true}          — o mesmo PDF já foi lido (forcar: true lê de novo)
+//   200 {ok: true, terceiros: true, selo: "terceiros", ambientes: 0, itens: 0, aviso_endereco?} — PDF que não é do layout
+//     padrão: fica guardado para abrir no app, sem montagem e sem IA (ajuste laudo_terceiros_ia liga a montagem por IA)
+// Selo em portal_agenda.entrada_pdf_selo: renova (layout padrão, qualquer imobiliária na capa) | terceiros.
 // Quem pode e qual PDF: rv_entrada_agenda_pdf (no banco). O PDF fica onde está (bucket rescisoes); a leitura vai para
 // app_laudos_lidos e o id para portal_agenda.entrada_laudo_lido. Custo da IA em rv_ia_custos (origem "painel").
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { chaveIa, ehFalha } from "../_compartilhado/anthropic.ts";
 import { executarLeitura, type Laudo, validarEntradaLaudo } from "../_compartilhado/laudo.ts";
-import { lerPdfPadrao } from "../_compartilhado/leitor_pdf.ts";
+import { lerPdfPadrao, montaTerceirosComIa } from "../_compartilhado/leitor_pdf.ts";
 import { enderecoConfere } from "./endereco.ts";
 
 const CORS = {
@@ -112,6 +115,20 @@ async function lerEGuardar(i: { path: string; nome: string | null; imovel: strin
 
   // Laudo no layout padrão da Renova (qualquer imobiliária na capa): leitor fixo, sem IA e sem custo.
   const padrao = await lerPdfPadrao(bytes);
+  const selo = padrao.ok || padrao.reconhecido ? "renova" : "terceiros";
+  if (selo === "terceiros" && !(await montaTerceirosComIa())) {
+    const bate = enderecoConfere(padrao.texto, i.imovel ?? "");
+    const aviso = bate ? {} : { aviso_endereco: `Não achei o endereço do agendamento ("${i.imovel}") no PDF. Confira se é o laudo certo.` };
+    if (soConferir) {
+      return json(200, { ok: true, conferencia: true, terceiros: true, confere: bate, endereco_lido: "", endereco_agenda: i.imovel ?? "", tipo: "outro", ...aviso });
+    }
+    // Sem a leitura de um PDF anterior: o app não pode montar pelo laudo que foi trocado.
+    if (agendaId) {
+      const { error } = await admin.from("portal_agenda").update({ entrada_laudo_lido: null, entrada_pdf_path: i.path, entrada_pdf_selo: selo }).eq("id", agendaId);
+      if (error) { console.error("entrada-agenda: selo terceiros", error.message); return json(500, { erro: "Não foi possível guardar o PDF no agendamento." }); }
+    }
+    return json(200, { ok: true, terceiros: true, selo, ambientes: 0, itens: 0, ...aviso });
+  }
   let l: Laudo;
   if (padrao.ok) l = padrao.laudo;
   else {
@@ -135,10 +152,7 @@ async function lerEGuardar(i: { path: string; nome: string | null; imovel: strin
     codigo_imovel: l.codigoImovel, data_laudo: l.data, dados: l, confianca: l.confianca,
   }).select("id").single();
   if (e3 || !lido) { console.error("entrada-agenda: não guardou a leitura", e3?.message); return json(500, { erro: "Leu, mas não conseguiu guardar a leitura." }); }
-  // Selo (feito pela Renova, só o layout ou outro laudo): falhou, a leitura vale do mesmo jeito, só fica sem selo.
-  const { data: selo, error: e4 } = await admin.rpc("rv_laudo_marcar", { p_id: lido.id, p_padrao: padrao.ok, p_cita_renova: padrao.ok && padrao.citaRenova });
-  if (e4) console.error("entrada-agenda: selo", e4.message);
-  if (agendaId) await admin.from("portal_agenda").update({ entrada_laudo_lido: lido.id, entrada_pdf_path: i.path }).eq("id", agendaId);
+  if (agendaId) await admin.from("portal_agenda").update({ entrada_laudo_lido: lido.id, entrada_pdf_path: i.path, entrada_pdf_selo: selo }).eq("id", agendaId);
   // A mesma leitura serve o checklist de devolução do inquilino (link da rescisão) — só a da entrada.
   if (!rev) {
     if (rescisaoId) await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("id", rescisaoId);
@@ -149,7 +163,7 @@ async function lerEGuardar(i: { path: string; nome: string | null; imovel: strin
   const confere = enderecoConfere(l.endereco, i.imovel ?? "");
   return json(200, {
     ok: true, laudo_lido_id: lido.id, ambientes: l.ambientes.length, itens, confianca: l.confianca, tipo: l.tipo,
-    endereco_lido: l.endereco, ...(selo ? { selo: selo.selo, selo_motivo: selo.motivo } : {}),
+    endereco_lido: l.endereco, selo,
     ...(confere ? {} : { aviso_endereco: `O endereço do PDF ("${l.endereco}") parece diferente do agendamento ("${i.imovel}"). Confira se é a entrada certa.` }),
     ...(rev
       ? (l.tipo !== "saida" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de saída.` } : {})

@@ -17,8 +17,8 @@ import type { Ambiente, Item, Laudo } from "./laudo.ts";
 /** Pedaço de texto do PDF (getTextContent do pdf.js): x/y da origem, largura. */
 export interface Pedaco { str: string; x: number; y: number; w: number }
 
-/** citaRenova: o nome da Renova aparece no laudo (capa, rodapé ou textos). Só ajuda o selo; não decide o layout. */
-export type LeituraPadrao = { ok: true; laudo: Laudo; citaRenova: boolean } | { ok: false; reconhecido: boolean; motivo: string };
+/** reconhecido: é o layout padrão, mas algo não fechou. reconhecido = false: PDF de terceiros. */
+export type LeituraPadrao = { ok: true; laudo: Laudo } | { ok: false; reconhecido: boolean; motivo: string };
 
 /** Junta os pedaços da página em linhas (de cima para baixo). Vão largo entre pedaços (colunas) vira dois espaços. */
 export function linhasDaPagina(ps: Pedaco[]): string[] {
@@ -154,7 +154,6 @@ export function lerLaudoPadrao(paginas: string[][]): LeituraPadrao {
 
   return {
     ok: true,
-    citaRenova: paginas.some((p) => p.some((l) => /\bRENOVA VISTORIAS?\b/.test(chapa(l)))),
     laudo: {
       tipo: TIPOS.find(([r]) => r.test(titulo))?.[1] ?? "outro",
       data, empresa, codigoImovel: imovel[0], tipoImovel: imovel[1], endereco: imovel.slice(2).join(" | "),

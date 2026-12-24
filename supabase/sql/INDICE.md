@@ -132,7 +132,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `laudo_fora_do_automatico.sql`
 - `laudo_pdf_versao_reservada.sql`
 - `laudo_pregerado.sql`
-- `laudo_selo.sql` (selo do laudo de entrada lido no PDF: Renova, layout padrão ou outro; **ainda não aplicado**)
+- `entrada_pdf_selo.sql` (PDF da vistoria inicial: RENOVA ou terceiros; **ainda não aplicado**)
 - `liberacao_baixos_medios.sql`
 - `liberacao_ia_partes_garantia.sql`
 - `liberar_nao_concluida_controle.sql`
