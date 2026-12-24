@@ -1,4 +1,4 @@
--- Fechamento: toda vistoria feita no sistema entra sozinha (24/12/2026). NÃO APLICADO: só com o "pode aplicar" do Tiago.
+-- Fechamento: toda vistoria feita no sistema entra sozinha (24/12/2026). APLICADO em 24/12/2026, com o "sim" do Tiago. Cópia de antes: rv_backup.portal_vistorias_antes_20261224.
 --
 -- O QUE ACONTECIA
 --  1) A vistoria finalizada no app só entrava no fechamento quando alguém clicava em "Puxar do sistema".
