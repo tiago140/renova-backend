@@ -1,5 +1,5 @@
 -- Fechamento: a vistoria já liberada ao cliente também entra, mesmo que o app ainda a marque como "em andamento" (24/12/2026).
--- NÃO APLICADO: só com o "pode aplicar" do Tiago. Só muda a condição da busca; o resto da função é igual ao que está no ar.
+-- APLICADO em 24/12/2026, com o "sim" do Tiago. Só muda a condição da busca; o resto da função é igual ao que está no ar.
 create or replace function public.portal_vistorias_do_app_lancar(p_desde date default null, p_simular boolean default true)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
