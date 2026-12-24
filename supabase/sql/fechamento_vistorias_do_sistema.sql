@@ -120,7 +120,7 @@ begin
     v_ini := public.portal_inicio_valido(r.inicio, r.dia); v_uid := 'sis-' || r.vid;
     if exists (select 1 from public.portal_vistorias_elo e join public.portal_vistorias p on p.uid = e.uid
                 where (e.vistoria_id = r.vid or e.agenda_id = r.agenda_id) and p.ativo is not false and not public.portal_ano_errado(p.inicio, p.mes))
-       or exists (select 1 from public.portal_vistorias p where p.imob_id = r.imob_id and p.ativo is not false and p.tipo <> 'TELHADO'
+       or exists (select 1 from public.portal_vistorias p where p.imob_id = r.imob_id and p.ativo is not false and p.tipo <> 'TELHADO' and not coalesce(p.frustrada, false)
                    and not public.portal_ano_errado(p.inicio, p.mes) and left(p.inicio, 10) in (to_char(r.dia, 'YYYY-MM-DD'), left(v_ini, 10))
                    and public.portal_chave_imovel(p.imovel) = r.chave) then
       n_ja := n_ja + 1; continue;
