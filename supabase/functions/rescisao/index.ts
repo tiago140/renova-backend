@@ -2,6 +2,7 @@
 // evidências e reclamações, pedido de orçamento de reparo na Fixin, e ações da equipe/imobiliária (orçamento Fixin, status).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { fetchIa } from "../_compartilhado/anthropic.ts"; // chave sem workspace: o servidor resolve sozinho (25/11/2026)
+import { registrarChamada } from "../_compartilhado/custos.ts";
 import JSZip from "npm:jszip@3.10.1";
 import { mfaOk } from "../_compartilhado/mfa.ts";
 
@@ -63,8 +64,10 @@ async function contexto(r: any) {
 }
 async function claudeDocs(system: string, blocos: any[], max = 4000) {
   const key = (Deno.env.get("CORRECA0_ANTHROPIC_API_KEY") || Deno.env.get("CORRECAO_ANTHROPIC_API_KEY") || Deno.env.get("ANTHROPIC_API_KEY")) || await segredo("anthropic_api_key"); if (!key) throw new Error("IA sem chave configurada.");
+  const inicio = Date.now();
   const r = await fetchIa("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: max, system, messages: [{ role: "user", content: blocos }] }) });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error("IA: " + (j?.error?.message || r.status));
+  await registrarChamada("rescisao_docs", j, inicio);
   const txt = (j.content || []).map((c: any) => c.text || "").join(""); const i = txt.indexOf("{"), f = txt.lastIndexOf("}");
   try { return JSON.parse(txt.slice(i, f + 1)); } catch { return { resumo: txt.slice(0, 3000) }; }
 }
@@ -291,8 +294,10 @@ async function segredo(k: string) { const { data } = await db.from("portal_segre
 async function licoes() { try { return JSON.parse(await segredo("resc_playbook") || "[]"); } catch { return []; } }
 async function claude(system: string, user: string, max = 2500) {
   const key = (Deno.env.get("CORRECA0_ANTHROPIC_API_KEY") || Deno.env.get("CORRECAO_ANTHROPIC_API_KEY") || Deno.env.get("ANTHROPIC_API_KEY")) || await segredo("anthropic_api_key"); if (!key) throw new Error("IA sem chave configurada.");
+  const inicio = Date.now();
   const r = await fetchIa("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: max, system, messages: [{ role: "user", content: user }] }) });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error("IA: " + (j?.error?.message || r.status));
+  await registrarChamada("rescisao_texto", j, inicio);
   return (j.content || []).map((c: any) => c.text || "").join("");
 }
 async function iaAnalisar(r: any, pergunta: string, quem: string) {
