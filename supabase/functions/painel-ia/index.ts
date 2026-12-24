@@ -52,6 +52,7 @@
 //   Mínimo — só regras + texto (Haiku); itens críticos com foto ganham "revisão humana" (média), sem IA nas fotos.
 // Erros: {"erro": "mensagem em pt-BR"} — 400 dados, 401/403 acesso, 404 não encontrado, 5xx IA/servidor.
 
+import { Buffer } from "node:buffer";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import {
   chamarAnthropic, chaveIa, corpoAnthropic, criarLote, ehFalha, lerLote, type PedidoLote, resultadosLote, textoBruto,
@@ -66,7 +67,8 @@ import { blocoPadraoImob, padraoEscritaImob, termosDoPadrao } from "../_comparti
 import { CATEGORIA_DA_FICHA, faltaMarca, fichaDoNome } from "../_compartilhado/marcas.ts";
 import { blocoCoresLocador, blocoNotaTintas, REGRA_REVESTIMENTO, type CoresPintura, coresDoAgendamento, itemPintavel, notaDeTintas, parteDoItem } from "../_compartilhado/cores.ts";
 import { executarItem, validar } from "../_compartilhado/vistoria.ts";
-import { amostraEspalhada, dhashRgba, escolherPorAngulo, type FotoAngulo } from "./amostra.ts";
+import { escolherLinhas, LOTE_PEGA_VALE_MS, vezesPegada } from "./lote.ts";
+import { amostraEspalhada, escolherPorAngulo, type FotoAngulo } from "./amostra.ts";
 import {
   BLOCO_LEITURA_SANITARIA, blocoEssenciais, blocoManterPecas, blocoPecaComItem, blocoSubitem, complexidade, ehAreaMolhada, type EssencialSemItem, essenciaisSemItem,
   type Faixa, faixaAcima, garantirPecas, pecaDescrita, PECAS_QUE_NAO_SOMEM, semSecaoPecas, tirarCabecalhoPecas, trechosDaPeca,
@@ -96,19 +98,16 @@ const MAX_FOTOS_ITEM = 12;
 const MAX_FOTOS_ENTRADA = 2; // nível 3 na saída: até 2 fotos da entrada por item
 const MAX_FOTOS_MEDIDOR = 2;
 const MAX_BYTES_FOTO = 3_500_000;
-// Foto pesada (as do iPhone até 07/12/2026 vinham com 12 MP, 2,5 a 5 MB, e sem a versão da IA): abrir uma dessas para
-// reduzir aqui estoura o limite de processamento da função (erro 546) e derruba a revisão inteira. Acima disso, a foto
-// não é aberta: vai a miniatura do app no lugar.
+// Foto pesada (as do iPhone até 07/12/2026 vinham com 12 MP, 2,5 a 5 MB, e sem a versão da IA): ela pesa
+// demais no pedido. Acima disso, vai a miniatura do app no lugar.
 const BYTES_FOTO_PESADA = 1_200_000;
 const MAX_TEXTO_GERAL = 60_000;
-const LADO_NIVEL2 = 512;
-const LADO_NIVEL3 = 1024;
 // Fotos que vão junto com o texto (a IA escreve o que vê; 30/10/2026). Custo (medido no 1º dia): com 4 fotos de 768 px
 // e o Sonnet em todo item saía ~R$ 0,12–0,21 por item; agora 3 fotos de 512 px, Haiku no item comum e o Sonnet (modelo
 // do nível crítico) só no item crítico — infiltração/trinca/estrutura e, na saída, item com alteração.
 // Fotos do TEXTO do item: as mesmas na correção por foto (completar_lote, "Descrever com IA") e no texto da revisão
 // (Tiago, 20/12/2026: "Mantém a miniatura, mas use mais fotos, e ângulos não fica melhor?"). Até FOTOS_MEDIAS_ITEM fotos
-// em tamanho médio (~LADO_FOTO_MEDIA px), escolhidas por ângulo (amostra.ts › escolherPorAngulo: sem quase-duplicatas,
+// em tamanho médio (a versão da IA, ~1024 px), escolhidas por ângulo (amostra.ts › escolherPorAngulo: sem quase-duplicatas,
 // marcadas e cantos primeiro, depois a mais diferente das já escolhidas), e TODAS as demais em miniatura (~240 px, a
 // gravada pelo app), até MAX_MINIATURAS_ITEM — com as médias, no máximo MAX_IMAGENS_PEDIDO (99), dentro do limite de 100 imagens
 // por pedido da API (em 12/2026 o item com mais fotos tinha 55). Antes: correção 8 fotos de 1024 px pedidas e só 4
@@ -140,11 +139,11 @@ const FOTOS_MEDIAS_ITEM = 12;
 const CORRECAO_FORTE = {
   ligado: true,
   faixas: {
-    simples: { rota: "descrever" as Rota, esforco: "low" as const, fotos: 6, lado: 768 },
+    simples: { rota: "descrever" as Rota, esforco: "low" as const, fotos: 6 },
     // médio no modelo econômico com mais fotos (corte E, Tiago, 20/12/2026: cabe nos limites de ia_orcamento); para usar o
     // intermediário, troque a rota para "descrever_medio" e o esforço para "medium"
-    medio: { rota: "descrever" as Rota, esforco: "low" as const, fotos: 12, lado: 768 },
-    complexo: { rota: "descrever_painel" as Rota, esforco: "high" as const, fotos: 20, lado: 1024 },
+    medio: { rota: "descrever" as Rota, esforco: "low" as const, fotos: 12 },
+    complexo: { rota: "descrever_painel" as Rota, esforco: "high" as const, fotos: 20 },
   },
   refazer: true,
   refazerIgual: false, // corte E: nova passada só quando esquece peça vista, não por "igual" sozinho
@@ -155,14 +154,9 @@ const CORRECAO_FORTE = {
   refazerAte: "medio" as Faixa,
   esforcoSubitem: "medium" as const,
 };
-const LADO_FOTO_MEDIA = 768;
 const MAX_MINIATURAS_ITEM = 80;
 // Teto de imagens por pedido à IA (o limite do serviço é 100): médias + miniaturas, no máximo 99 (20 médias + 79).
 const MAX_IMAGENS_PEDIDO = 99;
-// Processamento para o hash perceptual das miniaturas (abrir a miniatura: ~6 ms cada), por chamada da função (vale para
-// todos os itens dela). Só os itens com mais fotos que FOTOS_MEDIAS_ITEM precisam do hash; sem orçamento, a escolha usa
-// a hora e a posição das fotos.
-const ORCAMENTO_HASH_MS = 600;
 const PARALELO_MINIATURAS = 8;
 const PARALELO_FOTOS = 4;
 // Inventário do ambiente (inventario.ts): todas as fotos do ambiente em miniatura, em pedidos de até
@@ -209,7 +203,7 @@ const VERSAO_TEXTO = "t16"; // t16: conferência das fotos do item crítico pela
 // Lote: orçamento de tempo por chamada da função (a Edge Function tem limite de parede) e tamanho do lote.
 const LOTE_TEMPO_MS = 45_000;
 const LOTE_MAX_PEDIDOS = 200;
-const LOTE_MAX_LINHAS = 60;
+const LOTE_LER_FILA = 300; // linhas lidas para escolher as da vez (lote.ts › escolherLinhas)
 const LOTE_EXPIRA_H = 26; // a Anthropic expira um lote em 24 h
 
 const CORS = {
@@ -820,10 +814,8 @@ function fotoPassouNoApp(f: FotoItem, lim: Limiares): boolean {
 }
 
 function base64(buf: Uint8Array): string {
-  let s = "";
-  const passo = 0x8000;
-  for (let i = 0; i < buf.length; i += passo) s += String.fromCharCode(...buf.subarray(i, i + passo));
-  return btoa(s);
+  // nativo: a conta byte a byte levava ~5 ms por foto e, com centenas de fotos, estourava os 2 s da função (24/12/2026)
+  return Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString("base64");
 }
 
 function tipoImagem(b: Uint8Array): string | null {
@@ -835,50 +827,15 @@ function tipoImagem(b: Uint8Array): string | null {
 
 // Versão da IA (Tiago, 20/11/2026): o app grava, ao lado de cada foto, `{foto}.ia.jpg` com ~1024 px no lado maior.
 // A NOVA lê essa versão direto e NUNCA usa a transformação de imagem do Storage: o Supabase cobra cada foto
-// transformada no mês (100 no plano Pro; em novembro foram 4.892). Foto antiga, sem a versão da IA: a original é
-// reduzida aqui mesmo, dentro do teto de tempo; sem tempo, quem pede semOriginal fica com a miniatura do app.
-const LADO_VERSAO_IA = 1024;
+// transformada no mês (100 no plano Pro; em novembro foram 4.892). Foto sem a versão da IA (1,3% em
+// 24/12/2026): vai a original se for leve, ou a miniatura do app. Nada é reduzido aqui: o redutor não roda neste servidor
+// (dependia de um componente nativo) e gastaria o processamento que falta.
 const versaoIa = (caminho: string) => caminho.replace(/\.[^./]+$/, "") + ".ia.jpg";
 const miniaturaDe = (caminho: string) => caminho.replace(/\.[^./]+$/, "") + ".mini.jpg";
 
-// Sem a transformação do Storage, o nível 2 reduz a foto aqui mesmo (~0,1 s por foto de 1080 px), com teto de tempo
-// por chamada da função (o limite de CPU dela é de 2 s): estourou o teto ou deu erro, a foto vai original, como antes.
-interface OrcamentoCpu { ms: number; /** orçamento do hash perceptual (ORCAMENTO_HASH_MS), criado no primeiro uso */ hash?: number }
-const ORCAMENTO_REDUCAO_MS = 400;
-// deno-lint-ignore no-explicit-any
-let imagescript: Promise<any> | null = null;
-let reducaoIndisponivel = false;
-
-async function reduzirNoServidor(b: Uint8Array, lado: number, orc: OrcamentoCpu): Promise<Uint8Array | null> {
-  if (reducaoIndisponivel || orc.ms <= 0) return null;
-  // deno-lint-ignore no-explicit-any
-  let lib: any;
-  try {
-    imagescript ??= import("npm:imagescript@1.3.0");
-    lib = await imagescript;
-  } catch (e) {
-    reducaoIndisponivel = true;
-    console.error("painel-ia: redução de foto indisponível", e instanceof Error ? e.message : e);
-    return null;
-  }
-  const inicio = performance.now();
-  try {
-    const img = await lib.decode(b);
-    if (Math.max(img.width, img.height) <= lado * 1.3) return null;
-    if (img.width >= img.height) img.resize(lado, lib.Image.RESIZE_AUTO);
-    else img.resize(lib.Image.RESIZE_AUTO, lado);
-    return await img.encodeJPEG(80);
-  } catch {
-    return null;
-  } finally {
-    orc.ms -= performance.now() - inicio;
-  }
-}
-
-/** Baixa a foto em ~lado px no lado maior: a versão da IA gravada pelo app ou, nas fotos antigas, a original reduzida
- *  aqui. Nunca pede a transformação de imagem do Storage (cobrada por foto). */
-async function baixarFoto(admin: SupabaseClient, caminho: string, lado: number, orc?: OrcamentoCpu,
-                          semOriginal = false): Promise<{ data: string; tipo: string } | null> {
+/** Baixa a foto para a IA: a versão leve gravada pelo app (~1024 px). Sem ela, a original, se for leve; pesada ou com
+ *  `semOriginal`, a miniatura do app. Nunca pede a transformação de imagem do Storage (cobrada por foto). */
+async function baixarFoto(admin: SupabaseClient, caminho: string, semOriginal = false): Promise<{ data: string; tipo: string } | null> {
   const tentar = async (p: string) => {
     const { data, error } = await admin.storage.from(BUCKET).download(p);
     if (error || !data) return null;
@@ -887,62 +844,22 @@ async function baixarFoto(admin: SupabaseClient, caminho: string, lado: number, 
     return t ? { b, t } : null;
   };
   let r = await tentar(versaoIa(caminho));
-  if (r) {
-    // a versão da IA já vem com ~1024 px; pedido menor (nível 2, foto do texto: 512) reduz aqui, o que é leve
-    if (orc && lado < LADO_VERSAO_IA * 0.8) {
-      const menor = await reduzirNoServidor(r.b, lado, orc);
-      if (menor) r = { b: menor, t: "image/jpeg" };
-    }
-  } else {
+  if (!r && semOriginal) r = await tentar(miniaturaDe(caminho));
+  if (!r) {
     r = await tentar(caminho);
-    if (r && r.b.length > BYTES_FOTO_PESADA) r = await tentar(miniaturaDe(caminho)); // pesada: não abre (ver BYTES_FOTO_PESADA)
-    const menor = r && orc ? await reduzirNoServidor(r.b, lado, orc) : null;
-    if (menor) r = { b: menor, t: "image/jpeg" };
-    // sem tempo para reduzir: a original custa caro (até ~2,4 mil tokens) e pesa na memória —
-    // quem pede semOriginal fica com a miniatura do app (~240 px)
-    else if (r && semOriginal) r = await tentar(miniaturaDe(caminho));
+    if (r && r.b.length > BYTES_FOTO_PESADA) r = (await tentar(miniaturaDe(caminho))) ?? r;
   }
-  if (r && r.b.length > MAX_BYTES_FOTO) r = await tentar(miniaturaDe(caminho));
   if (!r || r.b.length > MAX_BYTES_FOTO) return null;
   return { data: base64(r.b), tipo: r.t };
 }
 
 /** Só a miniatura do app (~240 px no lado menor, ~18 KB): sem processamento aqui. Sem ela, null. */
 async function baixarMini(admin: SupabaseClient, caminho: string): Promise<{ data: string; tipo: string } | null> {
-  const r = await baixarMiniBytes(admin, caminho);
-  return r ? { data: r.data, tipo: r.tipo } : null;
-}
-
-async function baixarMiniBytes(admin: SupabaseClient, caminho: string): Promise<{ data: string; tipo: string; b: Uint8Array } | null> {
   const { data, error } = await admin.storage.from(BUCKET).download(miniaturaDe(caminho));
   if (error || !data) return null;
   const b = new Uint8Array(await data.arrayBuffer());
   const t = tipoImagem(b);
-  return t && b.length <= MAX_BYTES_FOTO ? { data: base64(b), tipo: t, b } : null;
-}
-
-/** dHash da miniatura (amostra.ts › dhashRgba), dentro do orçamento de processamento da chamada. null = sem hash. */
-async function hashDaMini(b: Uint8Array, orc: OrcamentoCpu): Promise<string | null> {
-  orc.hash ??= ORCAMENTO_HASH_MS;
-  if (reducaoIndisponivel || orc.hash <= 0) return null;
-  // deno-lint-ignore no-explicit-any
-  let lib: any;
-  try {
-    imagescript ??= import("npm:imagescript@1.3.0");
-    lib = await imagescript;
-  } catch {
-    reducaoIndisponivel = true;
-    return null;
-  }
-  const inicio = performance.now();
-  try {
-    const img = await lib.decode(b);
-    return dhashRgba(img.bitmap, img.width, img.height);
-  } catch {
-    return null;
-  } finally {
-    orc.hash -= performance.now() - inicio;
-  }
+  return t && b.length <= MAX_BYTES_FOTO ? { data: base64(b), tipo: t } : null;
 }
 
 /** Imagem que vai com o texto do item. `grande` = tamanho médio (a miniatura não substitui a conferência da foto). */
@@ -953,18 +870,14 @@ type ImgTexto = { id: string; data: string; tipo: string; rotulo: string; grande
  * escolhidas por ângulo e as demais em miniatura, na ordem do item, com a nota que explica o pedido à IA. Nunca perde
  * foto: média que não baixa vai em miniatura; miniatura que falta só não vai (a foto segue no item).
  */
-async function fotosDoTexto(admin: SupabaseClient, todasFotos: FotoItem[], orc: OrcamentoCpu,
-                            nMedias = FOTOS_MEDIAS_ITEM, lado = LADO_FOTO_MEDIA): Promise<{ imagens: ImgTexto[]; nota: string; medias: number; minis: number; repetidas: number; fora: number }> {
+async function fotosDoTexto(admin: SupabaseClient, todasFotos: FotoItem[], nMedias = FOTOS_MEDIAS_ITEM): Promise<{ imagens: ImgTexto[]; nota: string; medias: number; minis: number; repetidas: number; fora: number }> {
   const comCaminho = todasFotos.map((f, k) => ({ f, k })).filter((x) => x.f.caminho);
-  // miniaturas de todas (servem para o hash e para ir no pedido)
-  const minis = await emParalelo(comCaminho, PARALELO_MINIATURAS, (x) => baixarMiniBytes(admin, x.f.caminho!));
-  const precisaHash = comCaminho.length > nMedias;
-  const hashes: (string | null)[] = [];
-  for (const m of minis) hashes.push(precisaHash && m ? await hashDaMini(m.b, orc) : null);
-  const angulos: FotoAngulo[] = comCaminho.map(({ f }, j) => {
+  // miniaturas de todas (as que não vão em tamanho médio vão no pedido)
+  const minis = await emParalelo(comCaminho, PARALELO_MINIATURAS, (x) => baixarMini(admin, x.f.caminho!));
+  const angulos: FotoAngulo[] = comCaminho.map(({ f }) => {
     const hora = Date.parse(f.capturada_em);
     return {
-      sha: f.sha256, hash: hashes[j], hora: Number.isFinite(hora) ? hora : null, marcada: fotoMarcada(f),
+      sha: f.sha256, hash: null, hora: Number.isFinite(hora) ? hora : null, marcada: fotoMarcada(f),
       canto: /^canto\s*[1-4]$/i.test(f.marcacao.trim()) ? f.marcacao.trim() : "", nitidez: f.nitidez, brilho: f.brilho,
     };
   });
@@ -974,7 +887,7 @@ async function fotosDoTexto(admin: SupabaseClient, todasFotos: FotoItem[], orc: 
   const maxMinis = Math.max(0, Math.min(MAX_MINIATURAS_ITEM, MAX_IMAGENS_PEDIDO - escolha.escolhidas.length));
   const restoVai = resto.length > maxMinis ? amostraEspalhada(resto, maxMinis).map((i) => resto[i]) : resto;
   const vaiMini = new Set(restoVai);
-  const imgsMedias = await emParalelo(escolha.escolhidas, PARALELO_FOTOS, (j) => baixarFoto(admin, comCaminho[j].f.caminho!, lado, orc, true));
+  const imgsMedias = await emParalelo(escolha.escolhidas, PARALELO_FOTOS, (j) => baixarFoto(admin, comCaminho[j].f.caminho!, true));
   const mediaDe = new Map(escolha.escolhidas.map((j, i) => [j, imgsMedias[i]]));
   const imagens: ImgTexto[] = [];
   for (let j = 0; j < comCaminho.length; j++) {
@@ -1198,7 +1111,6 @@ interface Ambiente {
   /** Modo lote: as chamadas à IA são juntadas aqui em vez de feitas. */
   lote?: ColetorLote;
   /** Tempo que ainda dá para gastar reduzindo fotos nesta chamada da função (vale para todos os itens dela). */
-  orc: OrcamentoCpu;
   /** Quando começou a chamada da função (para o orçamento de tempo do inventário). */
   inicio: number;
   /** Revisão "agora": o item sem texto sai na hora com o apontamento de texto adiado (tempo.ts › adiaTextoVazio). */
@@ -1261,7 +1173,7 @@ async function nivel2(a: Ambiente, f: FotoItem, itemNome: string, contexto: stri
     a.funil.cache++;
     return c;
   }
-  const img = await baixarFoto(a.admin, f.caminho, LADO_NIVEL2, a.orc);
+  const img = await baixarFoto(a.admin, f.caminho);
   if (!img) return null;
   const modelo = modeloPara(a.pol, "painel_foto");
   const r = await chamarIa({
@@ -1296,7 +1208,7 @@ async function nivel3(a: Ambiente, f: FotoItem, itemNome: string, contexto: stri
     a.funil.cache++;
     return c;
   }
-  const [img, ...imgsE] = await Promise.all([f, ...ent].map((x) => baixarFoto(a.admin, x.caminho!, LADO_NIVEL3, a.orc)));
+  const [img, ...imgsE] = await Promise.all([f, ...ent].map((x) => baixarFoto(a.admin, x.caminho!)));
   if (!img) return null;
   const conteudo: unknown[] = [];
   const entradaOk = imgsE.filter((x): x is { data: string; tipo: string } => !!x);
@@ -1663,8 +1575,8 @@ async function funilItem(a: Ambiente, c: Carga, itemId: string): Promise<SaidaFu
   const cfgProp = cxProp ? CORRECAO_FORTE.faixas[cxProp.faixa] : null;
   if (cxProp) console.log("painel-ia: texto proposto", itemId, cxProp.faixa, cxProp.pontos, cxProp.motivos.join("; "));
   const ft = pol.modo_efetivo === "minimo" ? null : cfgProp
-    ? await fotosDoTexto(admin, todasFotos, a.orc, cfgProp.fotos, cfgProp.lado)
-    : await fotosDoTexto(admin, todasFotos, a.orc);
+    ? await fotosDoTexto(admin, todasFotos, cfgProp.fotos)
+    : await fotosDoTexto(admin, todasFotos);
   const imagensTexto: ImgTexto[] = ft?.imagens ?? [];
   linhas.push(ft ? ft.nota : `Fotos do item: ${todasFotos.length} (não vêm neste pedido)${marcas.length ? `; marcações: ${marcas.join("; ")}` : ""}.`);
   // Inventário do ambiente (quando a revisão geral já o fez): para o texto não esquecer peça (inventario.ts).
@@ -1915,11 +1827,11 @@ async function gravarExecucao(admin: SupabaseClient, vistoriaId: string, itemId:
 }
 
 function novoAmbiente(admin: SupabaseClient, pol: Politica, vistoriaId: string, itemId: string | null, lote?: ColetorLote,
-                      orc: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS }, inicio = Date.now()): Ambiente {
+                      inicio = Date.now()): Ambiente {
   return {
     admin, pol, vistoriaId, itemId, gasto: { brl: 0, chamadas: 0 },
     funil: { modo: pol.modo_efetivo, texto: "vazio", nivel2: 0, nivel3: 0, cache: 0, sem_ia: 0, revisao_humana: 0 },
-    lote, orc, inicio,
+    lote, inicio,
   };
 }
 
@@ -1957,7 +1869,7 @@ async function revisarItem(admin: SupabaseClient, email: string, vistoriaId: str
   const execId = exec.data as string;
   try {
     const inicio = Date.now();
-    const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId, undefined, undefined, inicio);
+    const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId, undefined, inicio);
     // item sem texto: responde na hora com o apontamento de texto adiado e escreve o texto em segundo plano (tempo.ts);
     // sem o segundo plano da plataforma, como antes (espera o texto)
     a.adiarTextoVazio = podeSegundoPlano();
@@ -2368,13 +2280,13 @@ async function faixaDoItem(admin: SupabaseClient, vistoriaId: string, nomeItem: 
  *  Só aqui o inventário vai no modelo intermediário (rota descrever_medio); a revisão geral usa o mais barato. Acima de 60%
  *  do teto da vistoria, politicaDaVistoria volta ao modelo do texto. O que já está no cache (no intermediário) não é pago de
  *  novo; o resultado fica no cache e inventarioDoTexto o lê. Nunca lança. */
-async function inventarioAntesDaCorrecao(admin: SupabaseClient, c: Carga, vistoriaId: string, orc: OrcamentoCpu, inicio: number, prazo: number): Promise<number> {
+async function inventarioAntesDaCorrecao(admin: SupabaseClient, c: Carga, vistoriaId: string, inicio: number, prazo: number): Promise<number> {
   try {
     const base = await politicaIa();
     const daCorrecao: Politica = { ...base, modelos: { ...base.modelos, painel_inventario: modeloPara(base, "descrever_medio") } };
     const pol = await politicaDaVistoria(admin, daCorrecao, vistoriaId);
     if (pol.modo_efetivo === "minimo") return 0;
-    const a = novoAmbiente(admin, pol, vistoriaId, null, undefined, orc, inicio);
+    const a = novoAmbiente(admin, pol, vistoriaId, null, undefined, inicio);
     const tipoVist = NOME_TIPO[semAcento(texto(c.v.tipo))] ?? texto(c.v.tipo);
     const ambientes = lista(c.v.snapshot.ambientes);
     await emParalelo(ambientes, INVENTARIO_PARALELO, async (am) => {
@@ -2655,7 +2567,7 @@ async function revisarGeral(admin: SupabaseClient, email: string, vistoriaId: st
   if (exec.error || !exec.data) throw erroIniciar(exec.error);
   const execId = exec.data as string;
   try {
-    const saida = await funilGeral(novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, null, undefined, undefined, inicio), c);
+    const saida = await funilGeral(novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, null, undefined, inicio), c);
     const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
     if (g.error) {
       console.error("painel-ia: rv_ia_gravar", g.error);
@@ -2684,7 +2596,7 @@ interface LinhaLote {
 }
 
 /** Linha da fila: roda o funil em modo lote. Concluiu do cache → grava a execução; faltou IA → devolve os pedidos. */
-async function rodarLinhaLote(admin: SupabaseClient, pol: Politica, l: LinhaLote, memo: Memo, orc: OrcamentoCpu, inicio = Date.now()): Promise<{ pedidos: MetaChamada[]; coletor: ColetorLote } | "concluido" | "esperando"> {
+async function rodarLinhaLote(admin: SupabaseClient, pol: Politica, l: LinhaLote, memo: Memo, inicio = Date.now()): Promise<{ pedidos: MetaChamada[]; coletor: ColetorLote } | "concluido" | "esperando"> {
   const coletor: ColetorLote = { pedidos: new Map() };
   const c = await carregar(admin, l.vistoria_id, memo);
   // O gestor já revisou este item ("Revisar agora") depois de a linha entrar na fila? Então não repete.
@@ -2702,7 +2614,7 @@ async function rodarLinhaLote(admin: SupabaseClient, pol: Politica, l: LinhaLote
       .not("item_id", "is", null).in("situacao", ["fila", "enviado"]).limit(1);
     if (itensNoLote?.length) return "esperando";
   }
-  const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, l.vistoria_id), l.vistoria_id, l.item_id, coletor, orc, inicio);
+  const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, l.vistoria_id), l.vistoria_id, l.item_id, coletor, inicio);
   try {
     const saida = l.item_id === null ? await funilGeral(a, c) : await funilItem(a, c, l.item_id);
     const { execId } = await gravarExecucao(admin, l.vistoria_id, l.item_id, "lote", saida);
@@ -2725,7 +2637,6 @@ async function rodarLinhaLote(admin: SupabaseClient, pol: Politica, l: LinhaLote
 // pronta. É só sugestão: quem decide e grava é a equipe Renova (nada é salvo aqui).
 
 const MAX_FOTOS_CONTESTACAO = 3;
-const LADO_FOTO_CONTESTACAO = 768;
 const BUCKET_CONTESTACOES = "contestacoes";
 const PAPEL_CONTESTANTE: Record<string, string> = {
   inquilino: "locatário (inquilino)", locador: "locador (proprietário)", imobiliaria: "imobiliária", outro: "outra pessoa",
@@ -2790,8 +2701,7 @@ const ARTIGOS_PERMITIDOS = /^art\.? ?(22, ?(I|III|IV|V)|23, ?(II|III|IV|V|VI)|35
 
 /** Foto de um bucket em ~768 px: a versão da IA (fotos do app) ou a original, reduzida aqui. Sem a transformação de
  *  imagem do Storage (cobrada por foto). Falha = null (a análise segue sem ela). */
-async function fotoDoBucket(admin: SupabaseClient, bucket: string, caminho: string,
-                            orc: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS }): Promise<{ data: string; tipo: string } | null> {
+async function fotoDoBucket(admin: SupabaseClient, bucket: string, caminho: string): Promise<{ data: string; tipo: string } | null> {
   for (const p of bucket === BUCKET ? [versaoIa(caminho), caminho] : [caminho]) {
     const { data, error } = await admin.storage.from(bucket).download(p);
     if (error || !data) continue;
@@ -2803,8 +2713,6 @@ async function fotoDoBucket(admin: SupabaseClient, bucket: string, caminho: stri
       if (mini.error || !mini.data) continue;
       b = new Uint8Array(await mini.data.arrayBuffer()); t = tipoImagem(b); if (!t) continue;
     }
-    const menor = b.length > BYTES_FOTO_PESADA ? null : await reduzirNoServidor(b, LADO_FOTO_CONTESTACAO, orc);
-    if (menor) { b = menor; t = "image/jpeg"; }
     if (b.length <= MAX_BYTES_FOTO) return { data: base64(b), tipo: t };
   }
   return null;
@@ -2826,10 +2734,9 @@ async function sugerirContestacao(admin: SupabaseClient, vistoriaId: string, apo
 
   const doLaudo = ap.item_id ? ((await fotosPorItem(admin, v)).get(ap.item_id) ?? []).filter((f) => f.caminho).slice(0, MAX_FOTOS_CONTESTACAO) : [];
   const daPessoa = (Array.isArray(ap.fotos) ? ap.fotos : []).filter((c: unknown) => typeof c === "string" && c).slice(0, MAX_FOTOS_CONTESTACAO) as string[];
-  const orcFotos: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS * 2 }; // um teto só para todas as fotos da contestação
   const [imgsLaudo, imgsPessoa] = await Promise.all([
-    Promise.all(doLaudo.map((f) => fotoDoBucket(admin, BUCKET, f.caminho as string, orcFotos))),
-    Promise.all(daPessoa.map((c) => fotoDoBucket(admin, BUCKET_CONTESTACOES, c, orcFotos))),
+    Promise.all(doLaudo.map((f) => fotoDoBucket(admin, BUCKET, f.caminho as string))),
+    Promise.all(daPessoa.map((c) => fotoDoBucket(admin, BUCKET_CONTESTACOES, c))),
   ]);
   const conteudo: unknown[] = [{
     type: "text",
@@ -2870,20 +2777,70 @@ async function sugerirContestacao(admin: SupabaseClient, vistoriaId: string, apo
   });
 }
 
-/** lote_enviar: enfileira o que falta nas vistorias recém-concluídas, roda os itens da fila e manda UM lote à Anthropic. */
-async function loteEnviar(admin: SupabaseClient): Promise<Record<string, unknown>> {
+/** Tira da fila (cancela, sem apagar) o que é de vistoria fora da revisão: ler agora só gastaria. */
+async function tirarForaDaRevisao(admin: SupabaseClient): Promise<number> {
+  const { data } = await admin.from("rv_ia_lote").select("vistoria_id").eq("situacao", "fila").limit(1000);
+  const ids = [...new Set((data ?? []).map((x) => x.vistoria_id as string))];
+  if (!ids.length) return 0;
+  const { data: rev, error } = await admin.from("rv_revisoes").select("vistoria_id, situacao").in("vistoria_id", ids);
+  if (error) return 0; // sem saber a situação, ninguém sai
+  const fora = (rev ?? []).filter((r) => r.situacao !== "em_revisao").map((r) => r.vistoria_id as string);
+  if (!fora.length) return 0;
+  const { data: tirei } = await admin.from("rv_ia_lote")
+    .update({ situacao: "cancelado", erro: "vistoria fora da revisão", concluido_em: new Date().toISOString() })
+    .eq("situacao", "fila").in("vistoria_id", fora).select("id");
+  return tirei?.length ?? 0;
+}
+
+/** Marca as linhas como "sendo preparadas" por esta chamada e devolve só as que ficaram com ela. */
+async function pegarLinhas(admin: SupabaseClient, linhas: LinhaLote[]): Promise<LinhaLote[]> {
+  if (!linhas.length) return [];
+  const dono = crypto.randomUUID();
+  const pego_em = new Date().toISOString();
+  const vencida = new Date(Date.now() - LOTE_PEGA_VALE_MS).toISOString();
+  await emParalelo(linhas, 4, async (l) => {
+    const pedido = { ...(l.pedido ?? {}), pego_em, dono, pegas: vezesPegada(l) + 1 };
+    const { error } = await admin.from("rv_ia_lote").update({ pedido }).eq("id", l.id).eq("situacao", "fila")
+      .or(`pedido->>pego_em.is.null,pedido->>pego_em.lt."${vencida}"`);
+    if (error) console.error("painel-ia: marcar linha do lote", error.message);
+  });
+  // lê de volta: a linha que outra chamada marcou antes não tem este dono
+  const { data } = await admin.from("rv_ia_lote").select("id, pedido").in("id", linhas.map((l) => l.id)).eq("situacao", "fila").eq("pedido->>dono", dono);
+  const minhas = new Map((data ?? []).map((x) => [x.id as string, x.pedido]));
+  return linhas.filter((l) => minhas.has(l.id)).map((l) => ({ ...l, pedido: minhas.get(l.id) }));
+}
+
+/** Devolve à fila, sem marca nem tentativa contada, a linha que não chegou a ser preparada. */
+async function soltarLinha(admin: SupabaseClient, l: LinhaLote): Promise<void> {
+  const { pego_em: _p, dono: _d, pegas: _n, ...pedido } = (l.pedido ?? {}) as Record<string, unknown>;
+  await admin.from("rv_ia_lote").update({ pedido }).eq("id", l.id).eq("situacao", "fila");
+}
+
+/** lote_enviar: enfileira o que falta nas vistorias recém-concluídas, prepara as linhas da vez (poucas: lote.ts) e manda
+ *  UM lote à Anthropic. `continuar` = andou e ainda há fila. */
+async function loteEnviar(admin: SupabaseClient): Promise<Record<string, unknown> & { continuar?: boolean }> {
   const inicio = Date.now();
+  const tiradas = await tirarForaDaRevisao(admin);
   const pol = await politicaIa(true);
   // Orçamento (28/11/2026): cota do dia, reserva dos 10% finais ou teto do mês — nada novo vai para o lote.
-  if (pol.automatico_pausado || pol.bloqueado) return { pausado: true, motivo: pol.motivo };
+  if (pol.automatico_pausado || pol.bloqueado) return { pausado: true, motivo: pol.motivo, fora_da_revisao: tiradas };
   const { data: n, error: ee } = await admin.rpc("rv_ia_lote_enfileirar");
   if (ee) console.error("painel-ia: rv_ia_lote_enfileirar", ee.message);
   const { data: fila, error } = await admin.from("rv_ia_lote").select("id, vistoria_id, item_id, pedido, batch_id, situacao, criado_em, enviado_em")
-    .eq("situacao", "fila").order("criado_em", { ascending: true }).limit(LOTE_MAX_LINHAS);
+    .eq("situacao", "fila").order("criado_em", { ascending: true }).order("id", { ascending: true }).limit(LOTE_LER_FILA);
   if (error) throw new ErroHttp(500, "Não foi possível ler a fila do lote.");
-  const linhas = (fila ?? []) as LinhaLote[];
+  const todas = (fila ?? []) as LinhaLote[];
+  const { data: noLote } = await admin.from("rv_ia_lote").select("vistoria_id").eq("situacao", "enviado").not("item_id", "is", null).limit(1000);
+  const comItens = new Set([...todas.filter((l) => l.item_id !== null), ...(noLote ?? [])].map((l) => l.vistoria_id as string));
+  const vez = escolherLinhas(todas, comItens, Date.now());
+  if (vez.ocupado) return { ocupado: true, fora_da_revisao: tiradas };
+  if (vez.desistir.length) {
+    console.error("painel-ia: lote desistiu de", vez.desistir.length, "linhas que não couberam no processamento");
+    await admin.from("rv_ia_lote").update({ situacao: "erro", erro: "não coube no processamento da função", concluido_em: new Date().toISOString() })
+      .in("id", vez.desistir.map((l) => l.id));
+  }
+  const linhas = await pegarLinhas(admin, vez.pegar);
   const memo: Memo = new Map();
-  const orc: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS }; // um teto só para a chamada inteira (todas as linhas)
   const pedidos = new Map<string, { pedido: PedidoLote; meta: MetaChamada }>();
   const aguardando: { linha: LinhaLote; chamadas: MetaChamada[] }[] = [];
   let concluidos = 0;
@@ -2893,16 +2850,18 @@ async function loteEnviar(admin: SupabaseClient): Promise<Record<string, unknown
   for (const l of linhas) {
     if (Date.now() - inicio > LOTE_TEMPO_MS || pedidos.size >= LOTE_MAX_PEDIDOS) {
       semTempo++;
-      continue; // fica na fila para a próxima rodada (10 min)
+      await soltarLinha(admin, l);
+      continue; // fica na fila para a próxima chamada
     }
     try {
-      const r = await rodarLinhaLote(admin, pol, l, memo, orc, inicio);
+      const r = await rodarLinhaLote(admin, pol, l, memo, inicio);
       if (r === "concluido") {
         concluidos++;
         continue;
       }
       if (r === "esperando") {
         esperando++;
+        await soltarLinha(admin, l);
         continue; // revisão geral: fica na fila até os itens da vistoria saírem do lote
       }
       for (const [id, p] of r.coletor.pedidos) if (!pedidos.has(id)) pedidos.set(id, p);
@@ -2931,7 +2890,11 @@ async function loteEnviar(admin: SupabaseClient): Promise<Record<string, unknown
     }
     console.log("painel-ia: lote enviado", batchId, pedidos.size, "pedidos", aguardando.length, "itens");
   }
-  return { enfileirados: Number(n) || 0, linhas: linhas.length, concluidos, erros, aguardando: aguardando.length, pedidos: pedidos.size, batch_id: batchId, adiados: semTempo, esperando, ms: Date.now() - inicio };
+  // andou de verdade (senão ficaria chamando a si mesma sem parar) e ainda há linha que pode ser preparada
+  const usadas = new Set([...vez.desistir, ...linhas].map((l) => l.id));
+  const continuar = concluidos + erros + aguardando.length > 0 && todas.some((l) => !usadas.has(l.id) && (l.item_id !== null || !comItens.has(l.vistoria_id)));
+  return { enfileirados: Number(n) || 0, fora_da_revisao: tiradas, fila: todas.length, linhas: linhas.length, concluidos, erros, aguardando: aguardando.length,
+    pedidos: pedidos.size, batch_id: batchId, adiados: semTempo, esperando, continuar, ms: Date.now() - inicio };
 }
 
 /** lote_colher: para cada lote enviado e já encerrado, grava as respostas nos caches e o custo (preço de lote) e devolve
@@ -3040,6 +3003,11 @@ async function loteColher(admin: SupabaseClient): Promise<Record<string, unknown
 async function loteRodar(admin: SupabaseClient): Promise<Record<string, unknown>> {
   const colhido = await loteColher(admin);
   const enviado = await loteEnviar(admin);
+  // Ainda há fila: chama a próxima (cada chamada tem os seus 2 s de processamento), em vez de esperar o próximo horário.
+  if (enviado.continuar) {
+    const { error } = await admin.rpc("rv_ia_lote_disparar");
+    if (error) console.error("painel-ia: rv_ia_lote_disparar", error.message);
+  }
   return { colher: colhido, enviar: enviado };
 }
 
@@ -3066,7 +3034,7 @@ async function revisarNoServidor(admin: SupabaseClient, pol: Politica, c: Carga,
   if (exec.error || !exec.data) return "pulado"; // já em andamento (RV001) ou revisão fechada (RV002)
   const execId = exec.data as string;
   try {
-    const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId, undefined, undefined, inicio);
+    const a = novoAmbiente(admin, await politicaDaVistoria(admin, pol, vistoriaId), vistoriaId, itemId, undefined, inicio);
     a.adiarTextoVazio = !!op.adiarTextoVazio;
     const saida = itemId ? await funilItem(a, c, itemId) : await funilGeral(a, c);
     const g = await admin.rpc("rv_ia_gravar", { p_execucao_id: execId, p_resultado: saida.resultado });
@@ -3228,7 +3196,6 @@ async function descreverUmaVez(admin: SupabaseClient, email: string, vistoriaId:
 /** "Descrever com IA" na correção (Tiago, 27/11/2026): escreve o texto do item do zero pelas fotos e pelos campos, como o
  *  "Descrever" do app (mesmo núcleo, _compartilhado/vistoria.ts). Só devolve o texto: quem revisa confere e salva. */
 interface OpcoesDescrever {
-  orc?: OrcamentoCpu;
   timeoutMs?: number;
   /** Faixa forçada (nova passada). Sem valor: a faixa pela complexidade do item (faixaDoItem). */
   faixa?: Faixa;
@@ -3259,7 +3226,6 @@ function pecasQuePodemSair(c: Carga, item: Json, subChaves: Set<string>): Set<st
 
 async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, itemId: string, textoAtual = "", memo?: Memo,
                                    op: OpcoesDescrever = {}): Promise<Json> {
-  const orc = op.orc ?? { ms: ORCAMENTO_REDUCAO_MS };
   const c = await carregar(admin, vistoriaId, memo);
   const s = c.v.snapshot;
   const item = lista(s.itens).find((i) => texto(i?.id) === itemId);
@@ -3290,7 +3256,7 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
   const cx = CORRECAO_FORTE.ligado ? await faixaDoItem(admin, vistoriaId, nomeItem, itemId, todas.length, textoAtual, inv) : null;
   const faixa: Faixa | null = CORRECAO_FORTE.ligado ? op.faixa ?? cx!.faixa : null;
   const cfg = faixa ? CORRECAO_FORTE.faixas[faixa] : null;
-  const ft = cfg ? await fotosDoTexto(admin, todas, orc, cfg.fotos, cfg.lado) : await fotosDoTexto(admin, todas, orc);
+  const ft = cfg ? await fotosDoTexto(admin, todas, cfg.fotos) : await fotosDoTexto(admin, todas);
   if (!ft.imagens.length) throw new ErroHttp(400, "Este item ainda não tem fotos no servidor para a IA descrever.");
   const reforco = [molhada ? BLOCO_LEITURA_SANITARIA : "", blocoEssenciais(inv.essenciais), blocoManterPecas(manter), blocoPecaComItem(op.comSubitem ?? []), op.reforco ?? ""]
     .filter(Boolean).join("\n\n");
@@ -3347,7 +3313,7 @@ async function descreverItemPainel(admin: SupabaseClient, vistoriaId: string, it
 /** Texto do SUBITEM da peça essencial (correção completa, CORRECAO_FORTE.subitemIa): pedido "descrever" do item novo,
  *  com as fotos do ambiente que mostram a peça (de qualquer item), sempre na faixa complexo ("Sim, sempre no forte"). */
 async function descreverSubitemIa(admin: SupabaseClient, vistoriaId: string, ambienteId: string, e: EssencialSemItem, memo: Memo,
-                                  orc: OrcamentoCpu, timeoutMs: number, textoBase = ""): Promise<{ texto: string; avisos: string[]; fotoIds: string[]; nomeAmb: string; modelo: string }> {
+                                  timeoutMs: number, textoBase = ""): Promise<{ texto: string; avisos: string[]; fotoIds: string[]; nomeAmb: string; modelo: string }> {
   const c = await carregar(admin, vistoriaId, memo);
   const amb = lista(c.v.snapshot.ambientes).find((x) => texto(x?.id) === ambienteId) ?? {};
   const nomeAmb = [texto(amb.nome), texto(amb.complemento)].filter(Boolean).join(" ") || "Ambiente";
@@ -3363,7 +3329,7 @@ async function descreverSubitemIa(admin: SupabaseClient, vistoriaId: string, amb
   // sem foto específica da peça, não há subitem: ela é descrita no texto do item onde aparece (Tiago, 20/12/2026, 13:31)
   if (!fotos.length) throw new ErroHttp(400, `Sem foto específica que mostre ${e.nome}.`);
   const cfg = CORRECAO_FORTE.faixas.complexo;
-  const ft = await fotosDoTexto(admin, fotos, orc, cfg.fotos, cfg.lado);
+  const ft = await fotosDoTexto(admin, fotos, cfg.fotos);
   if (!ft.imagens.length) throw new ErroHttp(400, `Sem foto no servidor que mostre ${e.nome}.`);
   const pedido = validar({
     modo: "descrever", tipoVistoria: tipo, ambiente: nomeAmb.slice(0, 200), item: e.nomeItem, quantidade: 1,
@@ -3409,14 +3375,14 @@ function trechosDoAmbiente(c: Carga, ambienteId: string, chave: string): string 
 /** Cria os subitens das peças essenciais deste item (texto pelo modelo forte + fotos ligadas). Devolve os que ficaram
  *  prontos (os outros são descritos no texto do item, frase normal, sem cabeçalho). Nunca lança. */
 async function criarSubitensIa(admin: SupabaseClient, vistoriaId: string, ambienteId: string, nomeHost: string, lista: EssencialSemItem[],
-                               memo: Memo, orc: OrcamentoCpu, prazo: number, tempo: () => number): Promise<EssencialSemItem[]> {
+                               memo: Memo, prazo: number, tempo: () => number): Promise<EssencialSemItem[]> {
   const feitos: EssencialSemItem[] = [];
   const c = await carregar(admin, vistoriaId, memo);
   for (const e of lista) {
     if (prazo - Date.now() < COMPLETAR_PEDIDO_MIN_MS) break; // pedido forte só começa se couber inteiro
     try {
       const base = trechosDoAmbiente(c, ambienteId, e.chave);
-      const d = await descreverSubitemIa(admin, vistoriaId, ambienteId, e, memo, orc, tempo(), base);
+      const d = await descreverSubitemIa(admin, vistoriaId, ambienteId, e, memo, tempo(), base);
       if (!d.texto) continue;
       const motivo = `${e.nome} visto nas fotos de ${nomeHost} e sem item próprio`;
       const { data, error } = await admin.rpc("rv_ia_criar_subitem", {
@@ -3473,7 +3439,7 @@ const COMPLETAR_BAIXAR_MS = 20_000; // tempo reservado para baixar até 99 image
 // "Descrever com IA" (botão do painel) na faixa complexo: o modelo forte com até 99 imagens leva mais que o padrão
 const DESCREVER_FORTE_TIMEOUT_MS = 90_000;
 
-async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: string, memo: Memo, orc: OrcamentoCpu, prazo: number): Promise<"ok" | "igual"> {
+async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: string, memo: Memo, prazo: number): Promise<"ok" | "igual"> {
   const c = await carregar(admin, vistoriaId, memo);
   const item = lista(c.v.snapshot.itens).find((i) => texto(i?.id) === itemId);
   if (!item) throw new ErroHttp(404, "Item não encontrado nesta vistoria.");
@@ -3486,11 +3452,11 @@ async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: 
   const inv = await inventarioDoTexto(admin, await politicaIa(), c, item);
   const comFoto = inv.essenciais.filter((e) => e.fotosTodas.length > 0);
   const comSubitem = CORRECAO_FORTE.ligado && CORRECAO_FORTE.subitemIa && comFoto.length && await temSubitemNoBanco(admin)
-    ? await criarSubitensIa(admin, vistoriaId, texto(item.ambiente_id), texto(item.nome), comFoto, memo, orc, prazo, tempo)
+    ? await criarSubitensIa(admin, vistoriaId, texto(item.ambiente_id), texto(item.nome), comFoto, memo, prazo, tempo)
     : [];
   // o texto deste item só começa se couber um pedido inteiro (senão volta para a fila; o subitem já feito não se repete)
   if (comSubitem.length && prazo - Date.now() < COMPLETAR_PEDIDO_MIN_MS) throw new ErroHttp(503, "Sem tempo nesta chamada: o item volta para a fila.");
-  const opBase: OpcoesDescrever = { orc, inv, comSubitem };
+  const opBase: OpcoesDescrever = { inv, comSubitem };
   let r = await descreverItemPainel(admin, vistoriaId, itemId, vigente, memo, { ...opBase, timeoutMs: tempo() });
   let novo = texto(r.texto).trim();
   if (!novo) throw new ErroHttp(502, "A IA não devolveu texto para este item.");
@@ -3535,14 +3501,13 @@ async function completarItem(admin: SupabaseClient, vistoriaId: string, itemId: 
 
 async function completarLote(admin: SupabaseClient, vistoriaId: string, inicio = Date.now()): Promise<Json> {
   const memo: Memo = new Map();
-  const orc: OrcamentoCpu = { ms: ORCAMENTO_REDUCAO_MS }; // um teto de processamento só para a chamada inteira
   const prazo = inicio + LIMITE_FUNCAO_MS - COMPLETAR_FOLGA_MS;
   let ok = 0, igual = 0, falhou = 0; let vazia = false; let esperarAte = 0;
   const v = await carregarVistoria(admin, vistoriaId);
   if (/^(saida|revistoria)$/.test(semAcento(texto(v.tipo)))) throw new ErroHttp(400, "A correção completa pelas fotos vale para entrada e constatação.");
   // inventário de cada ambiente antes de reescrever os itens (vaso, assento, tampa, box, ralo, registros…)
   const inventarios = CORRECAO_FORTE.ligado && CORRECAO_FORTE.inventarioAntes
-    ? await inventarioAntesDaCorrecao(admin, await carregar(admin, vistoriaId, memo), vistoriaId, orc, inicio, Math.min(prazo, inicio + COMPLETAR_INVENTARIO_MS))
+    ? await inventarioAntesDaCorrecao(admin, await carregar(admin, vistoriaId, memo), vistoriaId, inicio, Math.min(prazo, inicio + COMPLETAR_INVENTARIO_MS))
     : 0;
   const trabalhador = async () => {
     while (!vazia) {
@@ -3554,7 +3519,7 @@ async function completarLote(admin: SupabaseClient, vistoriaId: string, inicio =
       const itemId = (Array.isArray(itens) ? itens : []).map((x) => texto(typeof x === "string" ? x : (x as Json)?.item_id ?? (x as Json)?.rv_completar_pegar)).filter(Boolean)[0];
       if (!itemId) { vazia = true; return; }
       let situacao = "ok"; let erro: string | null = null;
-      try { situacao = await completarItem(admin, vistoriaId, itemId, memo, orc, prazo); }
+      try { situacao = await completarItem(admin, vistoriaId, itemId, memo, prazo); }
       catch (e) {
         const st = e instanceof ErroHttp ? e.status : 500;
         erro = (e instanceof Error ? e.message : String(e)).slice(0, 300);
