@@ -70,12 +70,12 @@ Um selo pequeno abaixo do endereço e, na linha de botões: **Mapa · PDF · Ini
 7. Sem internet: o selo vem do cache e o botão PDF avisa.
 8. Letra grande e celular estreito: nada cortado.
 
-## Ordem de publicação
-1. Banco: `supabase/sql/entrada_pdf_selo.sql` (precisa do "pode aplicar").
-2. Funções `entrada-agenda`, `ler-laudo` e `agenda-app` (precisa do "pode publicar"). **Só depois do passo 1.**
-3. App: Android (após o teste em aparelho) e iPhone, cada um com o "pode publicar" do Tiago.
+## Situação da publicação
+1. Banco: **aplicado** em 24/12/2026.
+2. Funções `agenda-app`, `entrada-agenda` e `ler-laudo`: **publicadas** em 24/12/2026. O campo `entrada` já vem na agenda.
+3. App: **falta fazer**. Android (após o teste em aparelho) e iPhone, cada um com o "pode publicar" do Tiago.
 
-O app atual continua funcionando depois dos passos 1 e 2: em PDF de terceiros, ele oferece só "Abrir o PDF".
+O app atual continua funcionando: em PDF de terceiros, ele oferece só "Abrir o PDF".
 
 ## Conversa entre as sessões
 Responda à sessão do banco (`session_0167rz1niSLt9iYMRbnALcv3`, por `send_message`) com:
