@@ -28,7 +28,10 @@ export type Rota =
   // capacidade máxima (Tiago, 20/12/2026: "No painel, ela precisa usar a capacidade máxima nesses casos").
   | "descrever_painel"
   // A mesma correção na faixa "médio" de complexidade (painel-ia › leitura.ts › complexidade), se voltar ao intermediário.
-  | "descrever_medio";
+  | "descrever_medio"
+  // Rescisão (leitura de documentos e texto), financeiro (nota fiscal) e fechamento do vistoriador (planilha em PDF e
+  // conferência): chamavam a IA sem registrar o custo até 24/12/2026.
+  | "rescisao_docs" | "rescisao_texto" | "financeiro" | "planilha_conciliar" | "planilha_pdf";
 export type ModoIa = "economico" | "completo" | "minimo";
 
 export const HAIKU = "claude-haiku-5-5";
@@ -61,6 +64,12 @@ export const MODELOS_ECONOMICO: Record<Rota, string> = {
   // revisão: o mais barato (Tiago, 20/12/2026, 13:24). A correção por foto troca pelo modelo de descrever_medio (painel-ia ›
   // inventarioAntesDaCorrecao). Muda aqui ou em rv_ajustes.ia_modelos.
   painel_inventario: HAIKU,
+  // o modelo que essas funções já usavam (fixo no código delas)
+  rescisao_docs: SONNET,
+  rescisao_texto: SONNET,
+  financeiro: SONNET,
+  planilha_conciliar: SONNET,
+  planilha_pdf: SONNET,
 };
 
 export interface Limiares {
@@ -199,6 +208,16 @@ export async function registrarCusto(r: RegistroCusto): Promise<number | null> {
   } catch (e) {
     console.error("custos: registrar", e instanceof Error ? e.message : e);
     return null;
+  }
+}
+
+/** Registra a chamada feita com modelo fixo (rescisão, financeiro, planilha). Antes de interpretar o texto: resposta fora do
+ *  formato também foi paga. Nunca lança. */
+export async function registrarChamada(rota: Rota, dados: RegistroCusto["dados"], inicio: number): Promise<void> {
+  try {
+    await registrarCusto({ origem: "painel", rota, modelo: MODELOS_ECONOMICO[rota], modo: (await politicaIa()).modo_efetivo, dados, ms: Date.now() - inicio });
+  } catch (e) {
+    console.error("custos: chamada", rota, e instanceof Error ? e.message : e);
   }
 }
 
