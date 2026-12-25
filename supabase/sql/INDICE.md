@@ -206,7 +206,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `rescisao_whatsapp_fixin.sql`
 - `visao_geral.sql`
 
-## seguranca (8)
+## seguranca (10)
 - `auditoria_alteracoes.sql`
 - `erros_internos.sql`
 - `funcoes_sem_anon.sql`
@@ -215,3 +215,5 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `seguranca_1.sql`
 - `seguranca_2.sql`
 - `seguranca_20261220.sql`
+- `sentinela_riscos.sql` (sentinela que avisa por e-mail cada ocorrência suspeita: tabelas e funções rv_sentinela_*; só aditivo, nasce desligado; escrito em 24/12/2026, aguarda aplicar; testes em `testes/`)
+- `sentinela_riscos_ligar.sql` (define o destinatário e agenda as duas rotinas; escrito em 24/12/2026, aguarda aplicar)
