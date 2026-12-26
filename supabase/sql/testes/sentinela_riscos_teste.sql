@@ -10,6 +10,7 @@ create function pg_temp.passa(p interval) returns void language sql as $$
 begin;
 select pg_temp.confere('nasce desligado', (public.rv_sentinela_varrer() ->> 'ligado') = 'false');
 do $$ begin perform public.rv_sentinela_ligar(array['<E-MAIL DO DESTINATARIO>']); raise exception 'aceitou o marcador'; exception when raise_exception then if sqlerrm not like 'Informe%' then raise; end if; end $$;
+insert into public.portal_contas_receb (id, nome, banco) values (901, 'BANCO TESTE', 'X'), (902, 'BANCO TESTE', 'X'); -- nome repetido não pode impedir de ligar
 select public.rv_sentinela_ligar(array['destino@exemplo.test']);
 update public.rv_sentinela_config set ativado_em = now() - interval '3 days';
 select pg_temp.confere('toda regra roda sem erro', (public.rv_sentinela_varrer() ->> 'erros') = '0');

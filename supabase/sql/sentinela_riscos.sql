@@ -1,5 +1,5 @@
 -- Sentinela de riscos (Tiago, 24/12/2026: "crie um sentinela de riscos e me mande e-mail e cada coisa suspeita").
--- NÃO APLICADO. Espera o "pode aplicar" do Tiago. Só aditivo: tabelas e funções novas; nenhuma tabela existente muda,
+-- Aplicado em 26/12/2026. Só aditivo: tabelas e funções novas; nenhuma tabela existente muda,
 -- nenhum gatilho é criado em tabela de produção. Este arquivo NÃO agenda nada e NÃO manda e-mail: nasce desligado.
 -- Para ligar (agenda + destinatário), veja sentinela_riscos_ligar.sql.
 --
@@ -252,7 +252,7 @@ begin
            md5(concat_ws('|', d.pix_tipo, d.pix_chave, d.banco, d.agencia, d.conta, d.tipo_conta, d.titular))
       from public.portal_membros_dados d
     union all
-    select 'pix', 'conta de recebimento ' || coalesce(r.nome, r.id::text),
+    select 'pix', 'conta de recebimento ' || coalesce(r.nome || ' ', '') || '(cadastro ' || r.id || ')',   -- o nome pode se repetir
            md5(concat_ws('|', r.banco, r.tipo_chave, r.chave, r.titular, r.ativo, r.padrao)) from public.portal_contas_receb r;
   elsif p_grupo = 'dinheiro' then
     return query
