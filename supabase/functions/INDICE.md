@@ -43,3 +43,4 @@ Gerado a partir de `supabase/functions/`. Pastas que começam com `_` são códi
 - `sync-drive` → app
 - `treino-importar` → backup-teste
 - `whatsapp` → geral
+- `ao-vivo` → portal (tela Renova ao vivo)
