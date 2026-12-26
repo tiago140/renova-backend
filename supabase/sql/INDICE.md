@@ -214,7 +214,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `auditoria_alteracoes.sql`
 - `erros_internos.sql`
 - `funcoes_sem_anon.sql`
-- `renova_ao_vivo.sql` (tela Renova ao vivo; não aplicado)
+- `renova_ao_vivo.sql` (tela Renova ao vivo; aplicado em 25/12/2026)
 - `gestor_lista_explicita.sql`
 - `publico_limites.sql`
 - `seguranca_1.sql`
