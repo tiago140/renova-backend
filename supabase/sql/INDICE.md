@@ -209,8 +209,8 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `visao_geral.sql`
 
 ## seguranca (10)
-- `sentinela_riscos.sql` (sentinela que avisa por e-mail cada ocorrência suspeita: tabelas e funções rv_sentinela_*; só aditivo, nasce desligado; testes em `testes/`; **ainda não aplicado**)
-- `sentinela_riscos_ligar.sql` (define o destinatário e agenda as duas rotinas; **ainda não aplicado**)
+- `sentinela_riscos.sql` (sentinela que avisa por e-mail cada ocorrência suspeita: tabelas e funções rv_sentinela_*; só aditivo, nasce desligado; testes em `testes/`; aplicado em 26/12/2026)
+- `sentinela_riscos_ligar.sql` (define o destinatário e agenda as duas rotinas; aplicado em 26/12/2026)
 - `auditoria_alteracoes.sql`
 - `erros_internos.sql`
 - `funcoes_sem_anon.sql`
