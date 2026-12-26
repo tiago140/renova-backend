@@ -366,6 +366,9 @@ async function vistoriadoresDoLaudo(linha: Json, rev: Json): Promise<{ quem: Jso
 
 /** Mesma regra do app (miniaturaNoServidor): `{vistoria}/{foto}.mini.jpg`. */
 const mini = (c: string) => c.replace(/\.[^./]*$/, "") + ".mini.jpg";
+/** Cópia de ~1024 px gravada pelo app ao lado da foto. O PDF usa no máximo 640 px: baixa esta (~82 KB) em vez da
+ *  original (~350 KB) e volta para a original se ela não existir (egress, 24/12/2026). */
+const versaoIa = (c: string) => c.replace(/\.[^./]*$/, "") + ".ia.jpg";
 
 /** Código do contrato (o código da imobiliária, ex.: CA0028) do agendamento. Desde 25/11/2026 o laudo mostra os DOIS:
  *  o da Renova (REVIST) no título e no rodapé, e este no cartão ("Código do contrato"). Antes ele substituía o REVIST.
@@ -460,8 +463,8 @@ async function dados(acesso: Acesso, finalidade: string): Promise<Json> {
     imobId ? sel(admin.from("portal_imobiliarias").select("nome,cidade,regiao,prazos_contestacao").eq("id", imobId).maybeSingle())
       .catch(() => sel(admin.from("portal_imobiliarias").select("nome,cidade").eq("id", imobId).maybeSingle())) : Promise.resolve(null),
     imobId ? admin.rpc("rv_personalizacao", { p_imob_id: imobId }) : Promise.resolve({ data: null, error: null }),
-    // PDF: também o poster frame dos vídeos (`<vídeo>.mini.jpg`, se existir — createSignedUrls ignora o que não existe)
-    assinarVarios(BUCKET_FOTOS, caminhos.flatMap((c) => (web || /\.mp4$/i.test(c) ? [c, mini(c)] : [c])), validade),
+    // PDF: também a cópia leve de cada foto e o poster frame dos vídeos (`<vídeo>.mini.jpg`, se existir — createSignedUrls ignora o que não existe)
+    assinarVarios(BUCKET_FOTOS, caminhos.flatMap((c) => (web || /\.mp4$/i.test(c) ? [c, mini(c)] : [c, versaoIa(c)])), validade),
     ult?.caminho ? assinar(BUCKET_LAUDOS, ult.caminho, VALIDADE_WEB_S) : Promise.resolve(null),
   ]);
   if (ult?.caminho) ult.url = ultUrl;

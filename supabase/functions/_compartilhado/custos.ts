@@ -14,7 +14,24 @@ export type Rota =
   | "corrigir" | "descrever" | "comparar" | "comparar_texto" | "ler_laudo"
   | "painel_texto" | "painel_foto" | "painel_critico" | "painel_geral"
   // Inteligência de dados (intel-dados): classificar os problemas dos itens de uma vistoria liberada (só texto)
-  | "intel";
+  | "intel"
+  // Conversa livre com a NOVA no portal (nova-conversa): só texto
+  | "nova_conversa"
+  // Segunda passada da conversa da NOVA (pergunta difícil, dúvida dela, consulta vazia ou com falha): mais raciocínio
+  | "nova_conversa_dificil"
+  // Inventário do ambiente (painel-ia): todas as fotos do ambiente em miniatura, lista o que aparece (vaso, box, tomadas,
+  // eletrodomésticos…) para comparar com os itens e os textos. Na revisão (geral/automática) vai no modelo mais barato;
+  // na correção por foto (completar_lote) o painel-ia usa o modelo da rota descrever_medio (Tiago, 20/12/2026: "esse custo
+  // só é para existir na função correção por foto, a de texto continua na mais barata possível").
+  | "painel_inventario"
+  // Correção por foto no painel (completar_lote, "Descrever com IA") e texto proposto pela revisão para item sem texto:
+  // capacidade máxima (Tiago, 20/12/2026: "No painel, ela precisa usar a capacidade máxima nesses casos").
+  | "descrever_painel"
+  // A mesma correção na faixa "médio" de complexidade (painel-ia › leitura.ts › complexidade), se voltar ao intermediário.
+  | "descrever_medio"
+  // Rescisão (leitura de documentos e texto), financeiro (nota fiscal) e fechamento do vistoriador (planilha em PDF e
+  // conferência): chamavam a IA sem registrar o custo até 24/12/2026.
+  | "rescisao_docs" | "rescisao_texto" | "financeiro" | "planilha_conciliar" | "planilha_pdf";
 export type ModoIa = "economico" | "completo" | "minimo";
 
 export const HAIKU = "claude-haiku-5-5";
@@ -36,6 +53,23 @@ export const MODELOS_ECONOMICO: Record<Rota, string> = {
   painel_critico: SONNET,
   painel_geral: HAIKU,
   intel: HAIKU,
+  nova_conversa: SONNET,
+  nova_conversa_dificil: OPUS,
+  // faixa "complexo" (muita informação nas fotos, em qualquer cômodo, ou peça essencial sem item): o modelo mais forte
+  // (Tiago, 20/12/2026). Muda só aqui: rv_ia_salvar_config (Ajustes → Custo da IA) não aceita esta rota em ia_modelos.
+  descrever_painel: OPUS,
+  // faixa "médio" se voltar ao intermediário (hoje o médio usa a rota "descrever") e o inventário da correção por foto
+  // (painel-ia › inventarioAntesDaCorrecao); muda só aqui, como a de cima
+  descrever_medio: SONNET,
+  // revisão: o mais barato (Tiago, 20/12/2026, 13:24). A correção por foto troca pelo modelo de descrever_medio (painel-ia ›
+  // inventarioAntesDaCorrecao). Muda aqui ou em rv_ajustes.ia_modelos.
+  painel_inventario: HAIKU,
+  // o modelo que essas funções já usavam (fixo no código delas)
+  rescisao_docs: SONNET,
+  rescisao_texto: SONNET,
+  financeiro: SONNET,
+  planilha_conciliar: SONNET,
+  planilha_pdf: SONNET,
 };
 
 export interface Limiares {
@@ -174,6 +208,16 @@ export async function registrarCusto(r: RegistroCusto): Promise<number | null> {
   } catch (e) {
     console.error("custos: registrar", e instanceof Error ? e.message : e);
     return null;
+  }
+}
+
+/** Registra a chamada feita com modelo fixo (rescisão, financeiro, planilha). Antes de interpretar o texto: resposta fora do
+ *  formato também foi paga. Nunca lança. */
+export async function registrarChamada(rota: Rota, dados: RegistroCusto["dados"], inicio: number): Promise<void> {
+  try {
+    await registrarCusto({ origem: "painel", rota, modelo: MODELOS_ECONOMICO[rota], modo: (await politicaIa()).modo_efetivo, dados, ms: Date.now() - inicio });
+  } catch (e) {
+    console.error("custos: chamada", rota, e instanceof Error ? e.message : e);
   }
 }
 

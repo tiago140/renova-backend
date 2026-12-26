@@ -2,6 +2,7 @@
 // e devolve as linhas no mesmo formato da leitura de Excel, para o portal comparar.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { fetchIa } from "../_compartilhado/anthropic.ts"; // chave sem workspace: o servidor resolve sozinho (25/11/2026)
+import { registrarChamada } from "../_compartilhado/custos.ts";
 import { mfaOk, MSG_MFA } from "../_compartilhado/mfa.ts";
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
@@ -32,9 +33,11 @@ async function conciliar(b: any) {
   const A = (Array.isArray(b.a) ? b.a : []).slice(0, 150), B = (Array.isArray(b.b) ? b.b : []).slice(0, 300);
   if (!A.length || !B.length) return { ok: true, pares: [] };
   const key = await chave(); if (!key) return { ok: false, motivo: "IA sem chave configurada." };
+  const inicio = Date.now();
   const r = await fetchIa("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
     body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 8000, system: SYS_CONC, messages: [{ role: "user", content: `Mês do fechamento: ${b.mes || "?"}\nRegião onde o vistoriador trabalha: ${b.regiao_vistoriador || "não informada"}\nLista A (planilha do vistoriador):\n${JSON.stringify(A)}\nLista B (portal):\n${JSON.stringify(B)}` }] }) });
   const j = await r.json().catch(() => ({})); if (!r.ok) return { ok: false, motivo: "IA: " + (j?.error?.message || r.status) };
+  await registrarChamada("planilha_conciliar", j, inicio);
   const txt = (j.content || []).map((c: any) => c.text || "").join(""); const i = txt.indexOf("{"), f = txt.lastIndexOf("}");
   let out: any; try { out = JSON.parse(txt.slice(i, f + 1)); } catch { return { ok: false, motivo: "A IA não devolveu a conferência." }; }
   const ids = new Set(B.map((x: any) => String(x.id))), is = new Set(A.map((x: any) => Number(x.i)));
@@ -60,11 +63,13 @@ Deno.serve(async (req) => {
     if (!pdf || pdf.length > 14_000_000) return json({ ok: false, motivo: "Envie um PDF de até 10 MB." }, 400);
     if (!atob(pdf.slice(0, 8)).startsWith("%PDF")) return json({ ok: false, motivo: "O arquivo não é um PDF." }, 400);
     const key = await chave(); if (!key) return json({ ok: false, motivo: "Leitura de PDF indisponível (IA sem chave)." }, 500);
+    const inicio = Date.now();
     const r = await fetchIa("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 16000, system: SYSTEM, messages: [{ role: "user", content: [
         { type: "document", source: { type: "base64", media_type: "application/pdf", data: pdf } },
         { type: "text", text: `Transcreva as vistorias deste PDF${b.mes ? ` (o fechamento é de ${b.mes})` : ""}.` }] }] }) });
     const j = await r.json().catch(() => ({})); if (!r.ok) return json({ ok: false, motivo: "IA: " + (j?.error?.message || r.status) }, 502);
+    await registrarChamada("planilha_pdf", j, inicio);
     const txt = (j.content || []).map((c: any) => c.text || "").join(""); const i = txt.indexOf("{"), f = txt.lastIndexOf("}");
     let out: any; try { out = JSON.parse(txt.slice(i, f + 1)); } catch { return json({ ok: false, motivo: "Não consegui ler a tabela do PDF. Tente a planilha em Excel." }, 422); }
     const num = (v: any) => v == null || v === "" || !Number.isFinite(+v) ? null : Math.round(+v * 100) / 100;

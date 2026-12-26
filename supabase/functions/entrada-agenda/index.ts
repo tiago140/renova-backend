@@ -10,11 +10,15 @@
 //   200 {ok: true, laudo_lido_id, ambientes, itens, confianca, endereco_lido, aviso_endereco?}
 //   200 {ok: true, sem_pdf: true}          — a rescisão ainda não tem o PDF da entrada (o painel mostra o lembrete)
 //   200 {ok: true, ja_lido: true}          — o mesmo PDF já foi lido (forcar: true lê de novo)
+//   200 {ok: true, terceiros: true, selo: "terceiros", ambientes: 0, itens: 0, aviso_endereco?} — PDF que não é do layout
+//     padrão: fica guardado para abrir no app, sem montagem e sem IA (ajuste laudo_terceiros_ia liga a montagem por IA)
+// Selo em portal_agenda.entrada_pdf_selo: renova (layout padrão, qualquer imobiliária na capa) | terceiros.
 // Quem pode e qual PDF: rv_entrada_agenda_pdf (no banco). O PDF fica onde está (bucket rescisoes); a leitura vai para
 // app_laudos_lidos e o id para portal_agenda.entrada_laudo_lido. Custo da IA em rv_ia_custos (origem "painel").
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { chaveIa, ehFalha } from "../_compartilhado/anthropic.ts";
-import { executarLeitura, validarEntradaLaudo } from "../_compartilhado/laudo.ts";
+import { executarLeitura, type Laudo, validarEntradaLaudo } from "../_compartilhado/laudo.ts";
+import { lerPdfPadrao, montaTerceirosComIa } from "../_compartilhado/leitor_pdf.ts";
 import { enderecoConfere } from "./endereco.ts";
 
 const CORS = {
@@ -55,7 +59,7 @@ Deno.serve(async (req) => {
   const email = (u?.user?.email ?? "").toLowerCase();
   if (!email) return json(401, { erro: "Entre de novo no painel." });
 
-  let corpo: { agenda_id?: string; rescisao_id?: string; forcar?: boolean; path?: string };
+  let corpo: { agenda_id?: string; rescisao_id?: string; forcar?: boolean; path?: string; so_conferir?: boolean };
   try {
     corpo = await req.json();
   } catch {
@@ -93,23 +97,85 @@ Deno.serve(async (req) => {
   if (!i?.path) return json(200, { ok: true, sem_pdf: true });
   if (i.ja_lido && !corpo.forcar) return json(200, { ok: true, ja_lido: true });
   // O link do PDF já vale para o app ("Abrir o PDF"), mesmo que a leitura abaixo falhe.
-  if (agendaId) await admin.from("portal_agenda").update({ entrada_pdf_path: i.path }).eq("id", agendaId);
+  // so_conferir (Importar entrada, Tiago 14/12/2026): lê o PDF só para bater o endereço, sem anexar nem guardar nada.
+  const soConferir = corpo.so_conferir === true;
+  if (agendaId && !soConferir) await admin.from("portal_agenda").update({ entrada_pdf_path: i.path }).eq("id", agendaId);
 
-  return await lerEGuardar({ path: i.path, nome: i.nome, imovel: i.imovel }, agendaId, rescisaoId, rev, nomeTipo, u!.user!.id);
+  return await lerEGuardar({ path: i.path, nome: i.nome, imovel: i.imovel }, agendaId, rescisaoId, rev, nomeTipo, u!.user!.id, soConferir);
 });
 
 /** Lê o PDF e guarda a leitura no agendamento (e na rescisão, se for entrada). Usado pelo painel e pela nova tentativa
  *  automática (cron, Tiago 05/12/2026: PDF anexado cuja leitura falhou ou passou do tempo é lido de novo, até 3 vezes). */
 async function lerEGuardar(i: { path: string; nome: string | null; imovel: string | null }, agendaId: string, rescisaoId: string,
-  rev: boolean, nomeTipo: string, criadoPor: string) {
+  rev: boolean, nomeTipo: string, criadoPor: string, soConferir = false) {
   const { data: arq, error: e2 } = await admin.storage.from("rescisoes").download(i.path);
   if (e2 || !arq) return json(404, { erro: `Não achei o PDF da ${nomeTipo} no armazenamento.` });
   const bytes = new Uint8Array(await arq.arrayBuffer());
   if (bytes.byteLength > 30 * 1024 * 1024) return json(413, { erro: "PDF maior que 30 MB." });
 
+  // Laudo no layout padrão da Renova (qualquer imobiliária na capa): leitor fixo, sem IA e sem custo.
+  const padrao = await lerPdfPadrao(bytes);
+  const selo = padrao.ok || padrao.reconhecido ? "renova" : "terceiros";
+  if (selo === "terceiros" && !(await montaTerceirosComIa())) {
+    const bate = enderecoConfere(padrao.texto, i.imovel ?? "");
+    const aviso = bate ? {} : { aviso_endereco: `Não achei o endereço do agendamento ("${i.imovel}") no PDF. Confira se é o laudo certo.` };
+    if (soConferir) {
+      return json(200, { ok: true, conferencia: true, terceiros: true, confere: bate, endereco_lido: "", endereco_agenda: i.imovel ?? "", tipo: "outro", ...aviso });
+    }
+    // Sem a leitura de um PDF anterior: o app não pode montar pelo laudo que foi trocado.
+    if (agendaId) {
+      const { error } = await admin.from("portal_agenda").update({ entrada_laudo_lido: null, entrada_pdf_path: i.path, entrada_pdf_selo: selo }).eq("id", agendaId);
+      if (error) { console.error("entrada-agenda: selo terceiros", error.message); return json(500, { erro: "Não foi possível guardar o PDF no agendamento." }); }
+    }
+    return json(200, { ok: true, terceiros: true, selo, ambientes: 0, itens: 0, ...aviso });
+  }
+  let l: Laudo;
+  if (padrao.ok) l = padrao.laudo;
+  else {
+    console.log("entrada-agenda: leitura por IA,", padrao.reconhecido ? "layout padrão incompleto:" : "outro layout:", padrao.motivo);
+    const r = await lerComIa(bytes, i.nome, nomeTipo);
+    if (r instanceof Response) return r;
+    l = r;
+  }
+
+  // Só conferir (Importar entrada): devolve o endereço lido e se bate com o do agendamento, sem guardar a leitura.
+  if (soConferir) {
+    const bate = enderecoConfere(l.endereco, i.imovel ?? "");
+    return json(200, {
+      ok: true, conferencia: true, confere: bate, endereco_lido: l.endereco, endereco_agenda: i.imovel ?? "", tipo: l.tipo,
+      ...(bate ? {} : { aviso_endereco: `O endereço do PDF ("${l.endereco}") parece diferente do agendamento ("${i.imovel}"). Confira se é a entrada certa.` }),
+    });
+  }
+
+  const { data: lido, error: e3 } = await admin.from("app_laudos_lidos").insert({
+    criado_por: criadoPor, nome_arquivo: i.nome ?? "entrada.pdf", tipo: l.tipo, endereco: l.endereco,
+    codigo_imovel: l.codigoImovel, data_laudo: l.data, dados: l, confianca: l.confianca,
+  }).select("id").single();
+  if (e3 || !lido) { console.error("entrada-agenda: não guardou a leitura", e3?.message); return json(500, { erro: "Leu, mas não conseguiu guardar a leitura." }); }
+  if (agendaId) await admin.from("portal_agenda").update({ entrada_laudo_lido: lido.id, entrada_pdf_path: i.path, entrada_pdf_selo: selo }).eq("id", agendaId);
+  // A mesma leitura serve o checklist de devolução do inquilino (link da rescisão) — só a da entrada.
+  if (!rev) {
+    if (rescisaoId) await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("id", rescisaoId);
+    else await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("agenda_id", agendaId);
+  }
+
+  const itens = l.ambientes.reduce((t, a) => t + a.itens.length, 0);
+  const confere = enderecoConfere(l.endereco, i.imovel ?? "");
+  return json(200, {
+    ok: true, laudo_lido_id: lido.id, ambientes: l.ambientes.length, itens, confianca: l.confianca, tipo: l.tipo,
+    endereco_lido: l.endereco, selo,
+    ...(confere ? {} : { aviso_endereco: `O endereço do PDF ("${l.endereco}") parece diferente do agendamento ("${i.imovel}"). Confira se é a entrada certa.` }),
+    ...(rev
+      ? (l.tipo !== "saida" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de saída.` } : {})
+      : (l.tipo !== "entrada" && l.tipo !== "constatacao" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de entrada.` } : {})),
+  });
+}
+
+/** Leitura por IA (laudo fora do layout padrão). */
+async function lerComIa(bytes: Uint8Array, nome: string | null, nomeTipo: string): Promise<Laudo | Response> {
   // PDF acima de ~11 MB (o limite da leitura é ~15 MB em base64): a Nova lê só o TEXTO do laudo, sem as fotos
   // (Tiago, 05/12/2026: laudos de entrada com fotos embutidas passavam do limite e ficavam sem leitura).
-  let corpoLeitura: Record<string, unknown> = { pdfBase64: b64(bytes), nomeArquivo: i.nome ?? "entrada.pdf" };
+  let corpoLeitura: Record<string, unknown> = { pdfBase64: b64(bytes), nomeArquivo: nome ?? "entrada.pdf" };
   if (bytes.byteLength > 11 * 1024 * 1024) {
     try {
       const { extractText, getDocumentProxy } = await import("npm:unpdf@0.12.1");
@@ -117,7 +183,7 @@ async function lerEGuardar(i: { path: string; nome: string | null; imovel: strin
       const { text } = await extractText(doc, { mergePages: true });
       const t = String(Array.isArray(text) ? text.join("\n") : text ?? "").replace(/[ \t]+/g, " ").trim();
       if (t.length < 200) return json(422, { erro: `O PDF da ${nomeTipo} é grande demais e não tem texto para ler (parece ser só imagem).` });
-      corpoLeitura = { texto: t.slice(0, 180_000), nomeArquivo: i.nome ?? "entrada.pdf" };
+      corpoLeitura = { texto: t.slice(0, 180_000), nomeArquivo: nome ?? "entrada.pdf" };
     } catch (e) {
       console.error("entrada-agenda: texto do PDF grande", e instanceof Error ? e.message : e);
       return json(413, { erro: `O PDF da ${nomeTipo} passa do limite de leitura e não deu para tirar o texto dele.` });
@@ -129,28 +195,5 @@ async function lerEGuardar(i: { path: string; nome: string | null; imovel: strin
   if (!ia) return json(500, { erro: "Servidor sem a chave da IA." });
   const r = await executarLeitura(ia, entrada, { origem: "painel" });
   if (ehFalha(r)) return json(r.status, { erro: r.mensagem });
-  const l = r.laudo;
-
-  const { data: lido, error: e3 } = await admin.from("app_laudos_lidos").insert({
-    criado_por: criadoPor, nome_arquivo: i.nome ?? "entrada.pdf", tipo: l.tipo, endereco: l.endereco,
-    codigo_imovel: l.codigoImovel, data_laudo: l.data, dados: l, confianca: l.confianca,
-  }).select("id").single();
-  if (e3 || !lido) { console.error("entrada-agenda: não guardou a leitura", e3?.message); return json(500, { erro: "Leu, mas não conseguiu guardar a leitura." }); }
-  if (agendaId) await admin.from("portal_agenda").update({ entrada_laudo_lido: lido.id, entrada_pdf_path: i.path }).eq("id", agendaId);
-  // A mesma leitura serve o checklist de devolução do inquilino (link da rescisão) — só a da entrada.
-  if (!rev) {
-    if (rescisaoId) await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("id", rescisaoId);
-    else await admin.from("portal_rescisoes").update({ entrada_laudo_lido: lido.id }).eq("agenda_id", agendaId);
-  }
-
-  const itens = l.ambientes.reduce((t, a) => t + a.itens.length, 0);
-  const confere = enderecoConfere(l.endereco, i.imovel ?? "");
-  return json(200, {
-    ok: true, laudo_lido_id: lido.id, ambientes: l.ambientes.length, itens, confianca: l.confianca, tipo: l.tipo,
-    endereco_lido: l.endereco,
-    ...(confere ? {} : { aviso_endereco: `O endereço do PDF ("${l.endereco}") parece diferente do agendamento ("${i.imovel}"). Confira se é a entrada certa.` }),
-    ...(rev
-      ? (l.tipo !== "saida" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de saída.` } : {})
-      : (l.tipo !== "entrada" && l.tipo !== "constatacao" && l.tipo !== "outro" ? { aviso_tipo: `O PDF parece ser de ${l.tipo}, não de entrada.` } : {})),
-  });
+  return r.laudo;
 }

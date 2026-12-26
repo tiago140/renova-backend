@@ -13,23 +13,27 @@ Gerado a partir de `supabase/functions/`. Pastas que começam com `_` são códi
 - `cadastro-cliente` → geral
 - `cadastro-imob-link` → portal
 - `campo` → app
+- `claude` → geral (Comparativo antigo; sem uso desde 18/10/2026; versão sem chave no código no ar desde 26/12/2026)
 - `comparativo-nova` → geral
 - `corretora` → portal
 - `descrever-item` → geral
 - `devolucao` → geral
 - `email-envio` → geral
-- `entrada-agenda` → painel-rv
+- `entrada-agenda` → painel-rv (laudo no layout padrão: `_compartilhado/leitor_padrao.ts`, sem IA; outro layout: IA)
 - `equipe` → painel-rv
 - `financeiro` → financeiro
 - `fixin` → geral
+- `fotos-brilho` → app (mede fotos escuras; chamada pela rotina renova-fotos-pretas)
 - `geocodificar` → geral
 - `identificar-item` → geral
 - `imob-usuarios` → portal
+- `importar-vistoria-facilita` → painel-rv (escrita em 21/12/2026, aguarda o SQL `importar_facilita.sql` e publicar)
 - `integracao-parceiros` → geral
 - `intel-dados` → geral
 - `ler-foto` → app
 - `ler-laudo` → painel-rv
 - `nova-api` → geral
+- `nova-anexos-limpeza` → geral (escrita, aguarda publicar)
 - `painel-ia` → ia
 - `painel-laudo-dados` → painel-rv
 - `painel-publico` → painel-rv
@@ -39,3 +43,4 @@ Gerado a partir de `supabase/functions/`. Pastas que começam com `_` são códi
 - `sync-drive` → app
 - `treino-importar` → backup-teste
 - `whatsapp` → geral
+- `ao-vivo` → portal (tela Renova ao vivo)

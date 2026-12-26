@@ -2,13 +2,17 @@
 
 Os arquivos não foram movidos (outros documentos citam os caminhos). A área foi definida pelo nome do arquivo e revisada à mão para os scripts que não eram óbvios. Se um script estiver na área errada, corrija aqui.
 
-## app (17)
+## app (20)
 - `app_desempenho.sql`
 - `app_limpeza_dia_calendario.sql`
+- `app_sync_estado.sql`
 - `aviso_cadastros.sql`
 - `avisos_app.sql`
 - `avisos_leitura_rapida.sql`
 - `cancelar_pelo_app.sql`
+- `foto_alerta_leitura.sql`
+- `alerta_ia_lote_parado.sql` (avisa a equipe quando a fila da revisão da IA para; aplicado em 26/12/2026)
+- `fotos_pretas_conserto.sql` (medição de fotos escuras volta a rodar; aplicado em 26/12/2026)
 - `fotos_conferencia_servidor.sql`
 - `frustrada_desfazer.sql`
 - `geocodificar.sql`
@@ -34,7 +38,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 ## geral (1)
 - `pacote_2026_11_28_tarde.sql`
 
-## ia (26)
+## ia (28)
 - `api_nova_reserva_uso.sql`
 - `correcao_nova_lote.sql`
 - `ia_agora_chave_valida.sql`
@@ -42,6 +46,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `ia_custo_ajuste.sql`
 - `ia_custos.sql`
 - `ia_custos_2.sql`
+- `ia_criar_subitem.sql` (subitem da peça essencial criado pela correção completa, com as fotos ligadas por referência; escrito, aguarda aplicar)
 - `ia_mobilia.sql` (mobília e planejados detectados pela IA; view portal_vistorias_vid; aplicado em 11/12/2026)
 - `ia_descrever_uma_vez.sql`
 - `ia_intervencao.sql`
@@ -58,12 +63,14 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `ia_validar_estado.sql`
 - `ia_vazamento.sql`
 - `inteligencia_dados.sql`
+- `nova_acoes_auditoria.sql` (colunas antes, modo e desfeito_em em rv_nova_acoes; escrito, aguarda aplicar)
 - `nova_autonomia.sql`
 - `nova_biblioteca.sql`
 - `nova_menos_apontamentos.sql`
+- `nova_tudo.sql` (feedback, sugestões e suporte, anexos por 30 dias; escrito, aguarda aplicar)
 - `padrao_escrita_miguel.sql`
 
-## painel-rv (99)
+## painel-rv (101)
 - `aceite_vistoria.sql`
 - `agenda_app.sql`
 - `agenda_cores_pintura.sql`
@@ -106,6 +113,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `correcao_concluida_libera.sql`
 - `correcao_liberacao_equipe.sql`
 - `correcoes_empate.sql`
+- `desfazer_restaura_anterior.sql` (aplicado em 20/12/2026, migração `desfazer_restaura_anterior`)
 - `data_laudo_gestor.sql`
 - `edicao_apos_liberar.sql`
 - `equipe_historico_app.sql`
@@ -118,6 +126,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `garantia_credaluga.sql`
 - `garantia_do_laudo.sql`
 - `garantia_editar.sql`
+- `importar_facilita.sql` (importar vistoria da Facilita: tabelas rv_importacoes e rv_importacao_fotos e funções rv_importacao_*; só aditivo; escrito em 21/12/2026, aguarda aplicar)
 - `imovel_obrigatorio.sql`
 - `itens_novos.sql`
 - `juntar_vistoriador.sql`
@@ -125,6 +134,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `laudo_fora_do_automatico.sql`
 - `laudo_pdf_versao_reservada.sql`
 - `laudo_pregerado.sql`
+- `entrada_pdf_selo.sql` (PDF da vistoria inicial: RENOVA ou terceiros; aplicado em 24/12/2026)
 - `liberacao_baixos_medios.sql`
 - `liberacao_ia_partes_garantia.sql`
 - `liberar_nao_concluida_controle.sql`
@@ -146,6 +156,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `painel_rv.sql`
 - `partes_cpf_completo.sql`
 - `pre_orcamento_classificado.sql`
+- `qualidade_grave_linear.sql` (rv_qualidade_grave em uma passada; aplicado em 20/12/2026, migração `qualidade_grave_linear`)
 - `refazer_correcoes.sql`
 - `refazer_feito_reabrir.sql`
 - `regioes_vistoriadores.sql`
@@ -156,6 +167,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `restaurar_vistoria.sql`
 - `rv_escrita_so_por_rpc.sql`
 - `saida_classificacao_conferida.sql`
+- `situacao_item_painel.sql`
 - `substituir_textos.sql`
 - `treino_vistoriador.sql`
 - `vistoria_controle.sql`
@@ -196,11 +208,15 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `rescisao_whatsapp_fixin.sql`
 - `visao_geral.sql`
 
-## seguranca (7)
+## seguranca (10)
+- `sentinela_riscos.sql` (sentinela que avisa por e-mail cada ocorrência suspeita: tabelas e funções rv_sentinela_*; só aditivo, nasce desligado; testes em `testes/`; aplicado em 26/12/2026)
+- `sentinela_riscos_ligar.sql` (define o destinatário e agenda as duas rotinas; aplicado em 26/12/2026)
 - `auditoria_alteracoes.sql`
 - `erros_internos.sql`
 - `funcoes_sem_anon.sql`
+- `renova_ao_vivo.sql` (tela Renova ao vivo; aplicado em 25/12/2026)
 - `gestor_lista_explicita.sql`
 - `publico_limites.sql`
 - `seguranca_1.sql`
 - `seguranca_2.sql`
+- `seguranca_20261220.sql`

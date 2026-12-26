@@ -6,9 +6,10 @@
 //  - nova-api (API pública com chave; formato público próprio, ver docs/API_NOVA.md).
 // Nada aqui grava o conteúdo dos pedidos (texto, fotos): só loga o uso (tokens, tempo).
 
+import { tipoSemReparoNoTexto, tirarReparoDaEntrada } from "./sem_reparo_entrada.ts";
 import { blocoPadraoImob, termosDoPadrao } from "./padrao_imob.ts";
 import { chamarAnthropic, ehFalha, falha, type FalhaIa, MODELO, sha256Curto, textoBruto, type Uso, usoDe } from "./anthropic.ts";
-import { gravarCacheComparar, HAIKU, lerCacheComparar, modeloPara, type Origem, politicaIa, registrarCusto, sha256Hex } from "./custos.ts";
+import { gravarCacheComparar, HAIKU, lerCacheComparar, modeloPara, type Origem, politicaIa, registrarCusto, type Rota, sha256Hex } from "./custos.ts";
 
 export { MODELO };
 export const TIMEOUT_MS = 50_000;
@@ -249,6 +250,15 @@ export interface Pedido {
   padraoImob?: string;
   /** Bloco pronto com a cor/tintas do locador para este item (cores.ts: blocoCoresLocador). */
   coresLocador?: string;
+  /** Só o servidor (painel-ia, correção por foto) preenche, depois de validar(): fotos já rotuladas ("Foto 7",
+   *  "Foto 12 (miniatura)") que vão NO LUGAR de `fotos`, sem o corte de MAX_FOTOS_DESCREVER (o servidor escolhe quantas). */
+  imagensServidor?: { data: string; tipo: string; rotulo: string }[];
+  /** Linha que descreve as fotos de imagensServidor (substitui "Fotos do item: N (acima)."). */
+  notaFotos?: string;
+  /** Bloco pronto com o inventário do ambiente para este item (painel-ia/inventario.ts: blocoInventarioItem). */
+  inventario?: string;
+  /** Instruções extras do servidor (painel-ia: leitura de peças sanitárias, peça essencial sem item, nova passada). */
+  reforco?: string;
 }
 
 export interface Alteracao {
@@ -566,11 +576,14 @@ export function montarMensagem(p: Pedido): string {
   const padraoImob = blocoPadraoImob(p.padraoImob ?? "");
   if (padraoImob) linhas.push(padraoImob);
   if (p.coresLocador) linhas.push(p.coresLocador);
+  if (p.inventario) linhas.push(p.inventario);
+  if (p.reforco) linhas.push(p.reforco);
+  const nFotos = p.imagensServidor?.length ?? p.fotos.length;
 
   if (p.modo === "corrigir") {
     linhas.push(
-      p.fotos.length
-        ? `Fotos do item: ${p.fotos.length} (acima). Use só para conferir e contar; divergências vão em "avisos", nunca no texto.`
+      nFotos
+        ? `${p.notaFotos || `Fotos do item: ${nFotos} (acima).`} Use só para conferir e contar; divergências vão em "avisos", nunca no texto.`
         : "Sem fotos.",
     );
     // Delimitado para a IA não confundir o texto do vistoriador com instruções.
@@ -583,8 +596,8 @@ export function montarMensagem(p: Pedido): string {
   } else {
     if (p.textoAtual) linhas.push(`Texto já escrito pelo vistoriador (aproveite o que for correto):\n<texto>\n${p.textoAtual}\n</texto>`);
     linhas.push(
-      p.fotos.length
-        ? `Fotos do item: ${p.fotos.length} (acima).`
+      nFotos
+        ? p.notaFotos || `Fotos do item: ${nFotos} (acima).`
         : "Sem fotos: descreva só com os campos e a ficha, e avise que faltam fotos.",
     );
     linhas.push(`Escreva a descrição no padrão ${padraoImob ? "da imobiliária (acima)" : "Renova"}, preencha contagem e avisos, e responda só com o JSON.`);
@@ -733,6 +746,12 @@ const MSG_RECUSADO = "A IA não aceitou o pedido (fotos ou campos inválidos).";
 /** Quem chamou (para o log de custo). Opcional: sem ele, "app". */
 export interface Contexto {
   origem?: Origem;
+  /** Teto de tempo do pedido à IA (padrão TIMEOUT_MS). O servidor passa o que cabe no orçamento da chamada. */
+  timeoutMs?: number;
+  /** Rota do modelo no lugar da do modo (painel-ia: "descrever_painel", o modelo mais forte). */
+  rota?: Rota;
+  /** Esforço de raciocínio no lugar do padrão do modo. */
+  esforco?: "low" | "medium" | "high";
 }
 
 /** Fotos mandadas à IA no modo corrigir (o texto é o principal; as fotos só conferem). O pedido aceita até 8. */
@@ -855,7 +874,7 @@ export function dicaVazamento(texto: string, tipo: TipoVistoria): string | null 
 /** Modos descrever e corrigir. */
 export async function executarItem(chave: string, original: Pedido, ctx: Contexto = {}): Promise<Resultado | FalhaIa> {
   const pol = await politicaIa();
-  const modelo = modeloPara(pol, original.modo);
+  const modelo = modeloPara(pol, ctx.rota ?? original.modo);
   const minimo = pol.modo_efetivo === "minimo";
 
   // Corrigir texto curtíssimo sem fotos: não vale uma chamada (o app já não manda a correção automática disso).
@@ -871,12 +890,14 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
 
   // Fotos: no corrigir, só as 3 primeiras (conferência); no descrever, 4; no mínimo, nenhuma.
   const maxFotos = minimo ? 0 : original.modo === "corrigir" ? MAX_FOTOS_CORRIGIR : MAX_FOTOS_DESCREVER;
-  const pedido: Pedido = original.fotos.length > maxFotos
+  let pedido: Pedido = original.fotos.length > maxFotos
     ? { ...original, fotos: original.fotos.slice(0, maxFotos), legendas: original.legendas.slice(0, maxFotos) }
     : original;
-  const cortouPorOrcamento = minimo && original.fotos.length > 0;
+  // fotos escolhidas pelo servidor (correção por foto): vão todas; no mínimo, nenhuma
+  if (minimo && pedido.imagensServidor?.length) pedido = { ...pedido, imagensServidor: [], notaFotos: "" };
+  const cortouPorOrcamento = minimo && (original.fotos.length > 0 || (original.imagensServidor?.length ?? 0) > 0);
 
-  const repeticao = !pedido.fotos.length ? await sha256Hex(`${modelo}|${JSON.stringify(pedido)}`) : null;
+  const repeticao = !pedido.fotos.length && !pedido.imagensServidor?.length ? await sha256Hex(`${modelo}|${JSON.stringify(pedido)}`) : null;
   if (repeticao) {
     const r = jaRespondido(repeticao);
     if (r) return { corpo: r, uso: { entrada: 0, saida: 0 } };
@@ -888,6 +909,10 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
     conteudo.push({ type: "text", text: legenda ? `Foto ${i + 1}: ${legenda}` : `Foto ${i + 1}` });
     conteudo.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } });
   });
+  for (const im of pedido.imagensServidor ?? []) {
+    conteudo.push({ type: "text", text: im.rotulo });
+    conteudo.push({ type: "image", source: { type: "base64", media_type: im.tipo || "image/jpeg", data: im.data } });
+  }
   conteudo.push({ type: "text", text: montarMensagem(pedido) });
 
   const inicio = Date.now();
@@ -896,12 +921,12 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
     modelo,
     system: SYSTEM,
     esquema: ESQUEMA,
-    esforco: modelo === HAIKU ? "low" : ESFORCO[pedido.modo],
+    esforco: ctx.esforco ?? (modelo === HAIKU ? "low" : ESFORCO[pedido.modo]),
     // Corrigir só texto no Haiku: sem raciocínio longo (a resposta gastava ~5x mais tokens do que o texto corrigido).
     // Com fotos ou nos outros modelos, o raciocínio continua. A revisão do painel confere tudo de novo depois.
     pensamento: modelo === HAIKU && pedido.modo === "corrigir" && !pedido.fotos.length ? "desligado" : undefined,
     conteudo,
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: ctx.timeoutMs ?? TIMEOUT_MS,
     maxTokens: 16000,
     msgTempo: MSG_TEMPO,
     recusados: [400],
@@ -911,7 +936,7 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
   const ms = Date.now() - inicio;
   // Para conferir o cache nos logs: cache_read_input_tokens > 0 = acerto.
   if (dados.usage) console.log("uso", pedido.modo, pedido.tipoVistoria, modelo, `${ms}ms`, JSON.stringify(dados.usage));
-  await registrarCusto({ origem: ctx.origem ?? "app", rota: pedido.modo, modelo, modo: pol.modo_efetivo, dados, ms });
+  await registrarCusto({ origem: ctx.origem ?? "app", rota: ctx.rota ?? pedido.modo, modelo, modo: pol.modo_efetivo, dados, ms });
   if (dados.stop_reason === "refusal") {
     return falha(502, pedido.modo === "corrigir"
       ? "A IA não conseguiu corrigir este texto. Revise à mão."
@@ -920,11 +945,19 @@ export async function executarItem(chave: string, original: Pedido, ctx: Context
   if (dados.stop_reason === "max_tokens") return falha(502, "A resposta da IA veio incompleta. Tente de novo.");
 
   const json = textoDaResposta(dados);
-  const resultado = texto(json?.texto);
+  let resultado = texto(json?.texto);
   if (!resultado) return falha(502, "A IA respondeu fora do formato esperado. Tente de novo.");
 
   const alteracoes = pedido.modo === "corrigir" ? listaDeAlteracoes(json?.alteracoes) : [];
   const avisos = listaDeTextos(json?.avisos);
+  // ENTRADA nunca leva reparo no texto (Tiago, 14/12/2026): o defeito fica, a ordem de reparo sai.
+  if (tipoSemReparoNoTexto(pedido.tipoVistoria)) {
+    const sem = tirarReparoDaEntrada(resultado);
+    if (sem.removidos.length) {
+      resultado = sem.texto;
+      avisos.push(`Entrada não leva reparo: tirei "${sem.removidos.join('"; "')}" do texto. O defeito continua descrito.`);
+    }
+  }
   if (cortouPorOrcamento) avisos.unshift(AVISO_MINIMO);
   if (pedido.modo === "corrigir") {
     for (const n of numerosPerdidos(pedido.textoAtual, resultado)) {

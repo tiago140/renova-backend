@@ -12,7 +12,8 @@
 //   — id/salvo: com o JWT de um usuário logado, a leitura é gravada em
 //     public.app_laudos_lidos (RLS: cada um insere/lê as suas; gestor lê todas).
 //     Com a chave anon, só devolve a leitura. O PDF nunca é guardado.
-// Erro: {"erro": "mensagem em pt-BR"} com status 4xx/5xx.
+// Erro: {"erro": "mensagem em pt-BR"} com status 4xx/5xx. 422 com codigo "laudo_terceiros": PDF fora do layout padrão da
+//   Renova, com a montagem por IA desligada (rv_ajustes.laudo_terceiros_ia).
 //
 // Quem pode: vistoriador ou gestor da Renova logado (app_pode_baixar() com o JWT de quem chamou — conta de
 // imobiliária recebe 403). Teto diário por pessoa: rv_ia_contar_uso_rota(email, 'ler_laudo', 40) (muda em
@@ -28,6 +29,7 @@
 
 import { chaveIa, ehFalha } from "../_compartilhado/anthropic.ts";
 import { executarLeitura, type Laudo, validarEntradaLaudo } from "../_compartilhado/laudo.ts";
+import { lerPdfPadrao, montaTerceirosComIa } from "../_compartilhado/leitor_pdf.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -190,11 +192,21 @@ Deno.serve(async (req) => {
   const entrada = validarEntradaLaudo(corpo);
   if (ehFalha(entrada)) return erro(entrada.status, entrada.mensagem);
 
-  const chave = await chaveIa();
-  if (!chave) return erro(500, "Servidor sem a chave da IA. Cadastre ANTHROPIC_API_KEY nos Secrets ou no Vault do Supabase.");
-
-  const r = await executarLeitura(chave, entrada);
-  if (ehFalha(r)) return erro(r.status, r.mensagem);
+  // Laudo no layout padrão da Renova (qualquer imobiliária na capa): leitor fixo, sem IA e sem custo.
+  const padrao = entrada.pdf ? await lerPdfPadrao(Uint8Array.from(atob(entrada.pdf), (c) => c.charCodeAt(0))) : null;
+  let r: { laudo: Laudo; modelo: string };
+  if (padrao?.ok) r = { laudo: padrao.laudo, modelo: "leitor-padrao" };
+  else {
+    if (padrao && !padrao.reconhecido && !(await montaTerceirosComIa())) {
+      return responder(422, { codigo: "laudo_terceiros", erro: "Este PDF é de terceiros: a montagem automática está desligada. Abra o PDF para consultar e monte os ambientes no app." });
+    }
+    if (padrao) console.log("ler-laudo: leitura por IA:", padrao.motivo);
+    const chave = await chaveIa();
+    if (!chave) return erro(500, "Servidor sem a chave da IA. Cadastre ANTHROPIC_API_KEY nos Secrets ou no Vault do Supabase.");
+    const lida = await executarLeitura(chave, entrada);
+    if (ehFalha(lida)) return erro(lida.status, lida.mensagem);
+    r = lida;
+  }
 
   const token = tokenDeUsuario(req);
   const id = token ? await salvar(token, entrada.nomeArquivo, r.laudo) : null;
