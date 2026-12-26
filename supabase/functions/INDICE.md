@@ -13,6 +13,7 @@ Gerado a partir de `supabase/functions/`. Pastas que começam com `_` são códi
 - `cadastro-cliente` → geral
 - `cadastro-imob-link` → portal
 - `campo` → app
+- `claude` → geral (Comparativo antigo; sem uso desde 18/10/2026; versão sem chave no código aguarda publicar)
 - `comparativo-nova` → geral
 - `corretora` → portal
 - `descrever-item` → geral
