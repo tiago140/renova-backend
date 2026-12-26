@@ -22,6 +22,7 @@ Gerado a partir de `supabase/functions/`. Pastas que começam com `_` são códi
 - `equipe` → painel-rv
 - `financeiro` → financeiro
 - `fixin` → geral
+- `fotos-brilho` → app (mede fotos escuras; chamada pela rotina renova-fotos-pretas)
 - `geocodificar` → geral
 - `identificar-item` → geral
 - `imob-usuarios` → portal

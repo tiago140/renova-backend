@@ -12,6 +12,7 @@ Os arquivos não foram movidos (outros documentos citam os caminhos). A área fo
 - `cancelar_pelo_app.sql`
 - `foto_alerta_leitura.sql`
 - `alerta_ia_lote_parado.sql` (avisa a equipe quando a fila da revisão da IA para; aplicado em 26/12/2026)
+- `fotos_pretas_conserto.sql` (medição de fotos escuras volta a rodar; **ainda não aplicado**)
 - `fotos_conferencia_servidor.sql`
 - `frustrada_desfazer.sql`
 - `geocodificar.sql`
